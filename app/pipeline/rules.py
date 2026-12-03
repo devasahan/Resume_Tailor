@@ -8,8 +8,9 @@
     unless it holds a must-have's only mention
   * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43): the posting's
     terms first, its must-haves leading (job sites scan the skills list), then what the summary or a bullet shows,
-    then the related tools no bullet shows; a quality, soft skill or whole field goes unless the posting asks for it
-    or a bullet shows it
+    then the related tools no bullet shows; a posting term cut for room, that no other item lists, stays in the room
+    left on its row's line or takes the place of related tools in another row (never into or out of a languages
+    row); a quality, soft skill, whole field or certification goes unless the posting asks for it or a bullet shows it
 
 and the checks that ask for the rewrite pass, or warn the admin, when the model broke one: weak opening verbs ("Used",
 "Supported", "Run"), bullets of 3 lines, a summary of 4 lines, self-praise, a summary that lists the skills, more than
@@ -27,7 +28,10 @@ from .numerals import normal
 from .page_fit import design_style
 from .spelling import us_word
 from .validate import (
+    _CREDENTIAL_SUFFIX,
     _QUALITY_WORDS,
+    AMBIGUOUS_CREDENTIALS,
+    CREDENTIAL_ABBREVIATIONS,
     _sentence_pieces,
     evidence_text,
     has_figure,
@@ -340,19 +344,63 @@ def _rank(item: str, analysis: JDAnalysis | None) -> int:
 
 MAX_SKILL_ITEMS = 27  # 3 full rows of about 8 (prompt v43: 21-27 in total)
 SHOWN, RELATED = 3, 4  # in a row, after the posting's terms (_rank 0-2): what a bullet shows, then the rest
-# Soft skills and whole fields: something a person has or works in, not a tool or method they use. Like a quality
-# (validate._QUALITY_WORDS), one stays in the skills only when the posting asks for it or a bullet shows it
-_SOFT_OR_FIELD = re.compile(
-    r"(?:communication|leadership|teamwork|team\s+work|collaboration|problem[\s-]+solving|critical\s+thinking"
-    r"|time\s+management|attention\s+to\s+detail|adaptability|creativity|interpersonal|work\s+ethic"
-    r"|stakeholder\s+management|engineering|accounting|marketing|finance|sales|business)(?:\s+skills?)?",
+# Soft skills and traits: something a person has, not a tool or method they use, wherever its words stand in the item
+# ('Technical Leadership', 'Cross-functional Collaboration', 'Strong Communication Skills', 'Team Player'). A word that
+# also names something technical counts only as the whole item ('Communication', 'Ownership'), so 'Inter-service
+# Communication' and 'Code Ownership' stay. Like a quality (validate._QUALITY_WORDS), one stays in the skills only
+# when the posting asks for it or a bullet shows it
+_SOFT = re.compile(
+    r"\b(?:leadership|teamwork|team\s+work|team\s+player|collaboration|mentor(?:ing|ship)|interpersonal"
+    r"|problem[\s-]+solving|critical\s+thinking|analytical\s+(?:skills?|thinking)|strategic\s+thinking"
+    r"|decision[\s-]+making|time\s+management|attention\s+to\s+detail|detail[\s-]+oriented"
+    r"|results[\s-]+(?:driven|oriented)|self[\s-]+(?:motivated|starter)|(?:fast|quick)\s+learner|adaptability"
+    r"|creativity|work\s+ethic|public\s+speaking|emotional\s+intelligence|growth\s+mindset|business\s+acumen"
+    r"|(?:presentation|organi[sz]ational|people|soft)\s+skills?|stakeholder\s+(?:management|communication|engagement)"
+    r"|(?:written|verbal|oral|strong|excellent|effective|clear|team|cross[\s-]+(?:functional|team))\s+communication)\b"
+    r"|^\s*(?:(?:communication|conflict\s+resolution|negotiations?)(?:\s+skills?)?"
+    r"|(?:(?:end[\s-]+to[\s-]+end|full)\s+)?ownership)\s*$",
     re.IGNORECASE)
+# Whole fields, as the whole item: what a person works in ('Engineering', 'Software Engineering', 'Business Skills');
+# 'Data Engineering' and 'Business Intelligence' stay
+_FIELD = re.compile(r"(?:(?:(?:software|computer)\s+)?engineering|computer\s+science|information\s+technology"
+                    r"|accounting|marketing|finance|sales|business)(?:\s+skills?)?", re.IGNORECASE)
+
+
+# Certifications the run does not name, which a model filling its rows may still list. validate's
+# remove_certification_skills has already taken out the run's own names (the model's picks, the person's own, the
+# posting's abbreviations) and phrases such as 'Certified ScrumMaster'. These are the others: a word of a
+# certification's name ('Terraform Associate', 'Azure Fundamentals', 'CompTIA Security+', 'Azure Solutions Architect
+# Expert', 'ITIL 4 Foundation', 'Six Sigma Green Belt'), a CompTIA name alone ('Security+'), an abbreviation that names
+# nothing else wherever it stands ('CKA', 'CKA/CKAD', 'OSCP+'), and one that also names other things only as the
+# whole item ('PMP', 'CISA', 'CEHv12'; 'PMP Deals' is ad tech). 'ITIL', 'PRINCE2' and 'Six Sigma' are methods, and
+# 'MCP' is the Model Context Protocol: they stay
+_ONLY_CREDENTIALS = CREDENTIAL_ABBREVIATIONS + ("PMI-ACP", "CSPO", "MCSA", "MCSE", "MCSD")
+_CREDENTIAL = re.compile(
+    r"(?i:\b(?:associate|professional|fundamentals|practitioner|specialist|comptia|isc2|isaca|giac)\b"
+    r"|\b(?:architect|engineer|administrator|developer)\s+expert\b"
+    r"|\b(?:itil|prince2)(?:\s+v?\d+(?:\.\d+)?)?\s+foundation\b|\b(?:yellow|green|black)\s+belt\b"
+    r"|^\s*(?:a|network|security|linux|cloud|server|project|data|cysa|pentest|casp)\+\s*$)"
+    r"|(?<![A-Za-z0-9])(?:" + "|".join(map(re.escape, _ONLY_CREDENTIALS)) + ")" + _CREDENTIAL_SUFFIX
+    + r"(?![A-Za-z0-9+#])|^\s*(?:" + "|".join(AMBIGUOUS_CREDENTIALS) + ")" + _CREDENTIAL_SUFFIX + r"\s*$")
 
 
 def _no_tool(item: str) -> bool:
-    """A quality ('High-Quality Code'), a soft skill ('Communication', 'Teamwork') or a whole field ('Engineering',
-    'Accounting'): something a person is or works in, never a tool or method they use."""
-    return bool(_QUALITY_WORDS.search(item) or _SOFT_OR_FIELD.fullmatch(item.strip()))
+    """A quality ('High-Quality Code'), a soft skill or trait ('Communication', 'Technical Leadership', 'Team Player'),
+    a whole field ('Engineering', 'Computer Science') or a certification ('CKA', 'Terraform Associate'): something a
+    person is, works in or holds, never a tool or method they use."""
+    return bool(_QUALITY_WORDS.search(item) or _SOFT.search(item) or _FIELD.fullmatch(item.strip())
+                or _CREDENTIAL.search(item))
+
+
+# A row of programming languages ('Languages', 'Programming Languages'): only a language belongs there, so it neither
+# takes a posting term another row has no room for nor gives one ('Languages: Python, Amazon CloudWatch' is a mistake)
+_LANGUAGES_ROW = re.compile(r"\blanguages?\b", re.IGNORECASE)
+
+
+def _lists(item: str, term: str) -> bool:
+    """The skills item lists the posting's term for a job site's scan: the same words, or the item holds them ('AWS
+    Lambda' lists 'AWS'; 'Kubernetes' does not list 'Azure Kubernetes Service')."""
+    return item.lower() == term.lower() or mentions(item, term)
 
 
 def _listed(items: list[str]) -> str:
@@ -389,8 +437,8 @@ def _shown(evidence: str, item: str) -> bool:
 
 def _place(item: str, analysis: JDAnalysis | None, evidence: str) -> int | None:
     """Where an item goes in its row: _rank's 0-2 for the posting's terms, SHOWN for what the summary or a bullet
-    shows, RELATED for a tool, platform or method no bullet shows; None for a quality, soft skill or whole field no
-    bullet shows and the posting does not ask for (_no_tool)."""
+    shows, RELATED for a tool, platform or method no bullet shows; None for a quality, soft skill, whole field or
+    certification no bullet shows and the posting does not ask for (_no_tool)."""
     rank = _rank(item, analysis)
     if rank < SHOWN or _shown(evidence, item):
         return rank
@@ -402,11 +450,16 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
     (the run's own; the design's sizes on Letter when not given), at most 27 items. A row lists the posting's
     must-haves, then its nice-to-haves and keywords (they stay for the job sites' scans, shown or not), then what the
     summary or a bullet shows, then the related tools, platforms and methods no bullet shows, the model's order within
-    each; the rows follow their first item in that order. A quality, soft skill or whole field ('High-Quality Code',
-    'Communication', 'Engineering') goes, unless the posting asks for it or a bullet shows it; when every item would
-    go, none does. A 4th row's items join the 3rd, in that order. A row too long for one line as the PDF draws it
-    (items_on_one_line) loses its last items, never its first; past 27 items, the least relevant go first, from the
-    row with the most. Changes the resume; returns notes naming what was left out."""
+    each; the rows follow their first item in that order. A quality, soft skill, whole field or certification
+    ('High-Quality Code', 'Communication', 'Engineering', 'CKA') goes, unless the posting asks for it or a bullet
+    shows it; when every item would go, none does. A 4th row's items join the 3rd, in that order. A row too long for
+    one line as the PDF draws it (items_on_one_line) loses its last items, never its first. A posting term it loses
+    that no item left lists ('Databricks'; not 'AWS Glue' while 'AWS Lambda' lists 'AWS') then stays when it fits in
+    the room left on that line ('dbt' after a longer name that did not fit), else takes the place of related tools no
+    bullet shows at the end of another row, when it fits on that row's line there ('Practices: Terraform,
+    Databricks, ...'), the must-haves first: across the rows too, the posting's terms come before the related tools.
+    A languages row neither takes one from another row nor gives one. Past 27 items, the least relevant go first, from
+    the row with the most. Changes the resume; returns notes naming what was left out, and what moved."""
     style = style or design_style("Letter")
     evidence = evidence_text(resume)
     placed = [(group, [(_place(item, analysis, evidence), item) for item in group.skills]) for group in resume.skills]
@@ -433,10 +486,45 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
         rows = rows[:MAX_SKILL_ROWS]
     for group, kept in rows:
         group.skills = [item for _place_, item in kept]
-    too_long: list[str] = []
-    for (_group, kept), count in zip(rows, items_on_one_line([group for group, _kept in rows], style)):
-        too_long += [item for _place_, item in kept[count:]]
-        del kept[count:]
+    cut: list[tuple[int, str]] = []  # what a row's line does not hold
+    terms: list[tuple[int, tuple[int, str]]] = []  # the posting's terms among them, by the row each was cut from
+    counts = items_on_one_line([group for group, _kept in rows], style)
+    for index, (group, kept) in enumerate(rows):
+        cut += kept[counts[index]:]
+        terms += [(index, pair) for pair in kept[counts[index]:] if pair[0] < SHOWN]
+        del kept[counts[index]:]
+        group.skills = [item for _place_, item in kept]
+    # a posting term cut for room that lists a term no item left lists (the must-haves first, at most 27: no more can
+    # stay) stays when it fits in the room left on its own row's line (only the posting's terms are left there, and a
+    # shorter one may fit after one that did not), else takes the place of related tools no bullet shows at the end of
+    # another row, when it then fits on that row's line, the row with the most related tools first; never into or out
+    # of a languages row
+    wanted = [] if analysis is None or not terms else [*analysis.must_have_skills, *analysis.nice_to_have_skills,
+                                                       *analysis.keywords]
+    others = [index for index, (group, _kept) in enumerate(rows) if not _LANGUAGES_ROW.search(group.category)]
+    moved: dict[str, list[str]] = {}  # the items moved, by the row they went to
+    for source, pair in sorted(terms, key=lambda term: term[1][0])[:MAX_SKILL_ITEMS]:
+        listed = [item for _group, kept in rows for _place_, item in kept]
+        if all(any(_lists(item, term) for item in listed) for term in wanted if _lists(pair[1], term)):
+            continue  # every posting term it lists is listed already ('AWS' by 'AWS Lambda')
+        rivals = [index for index in others if index != source] if source in others else []
+        for index in [source, *sorted(rivals, key=lambda i: -sum(place == RELATED for place, _item in rows[i][1]))]:
+            group, kept = rows[index]
+            trial = sorted([*kept, pair], key=lambda pair: pair[0])  # stable: after that row's terms of its rank
+            group.skills = [item for _place_, item in trial]
+            count = items_on_one_line([group for group, _kept in rows], style)[index]
+            fits = count >= sum(place < RELATED for place, _item in trial)  # only related tools give way
+            if fits:
+                cut.remove(pair)
+                cut += trial[count:]
+                kept[:] = trial[:count]
+                if index != source:  # back on its own row's line, it did not move
+                    moved.setdefault(group.category, []).append(pair[1])
+            group.skills = [item for _place_, item in kept]
+            if fits:
+                break
+    rows.sort(key=lambda row: row[1][0][0])  # a must-have moved in may now lead its row
+    too_long = [item for _place_, item in cut]
     over: list[str] = []
     total = sum(len(kept) for _group, kept in rows)
     while total > MAX_SKILL_ITEMS:  # every row keeps its first item, so a row of more than one gives
@@ -451,10 +539,16 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
         group.skills = [item for _place_, item in kept]
     resume.skills = [group for group, _kept in rows]
     notes = []
+    held = [item for item in left_out if _CREDENTIAL.search(item)]  # certifications get a note of their own
+    left_out = [item for item in left_out if not _CREDENTIAL.search(item)]
     if left_out:
         notes.append(f"Skills: left out qualities, soft skills and fields that no bullet shows: {_listed(left_out)}.")
+    if held:
+        notes.append(f"Skills: left out certifications that no bullet shows: {_listed(held)}.")
     if too_long:
         notes.append(f"Skills: kept each row to one line, so left out {_listed(too_long)}.")
+    for category, items in moved.items():
+        notes.append(f"Skills: moved {_listed(items)} to the {category} row, so each row keeps one line.")
     if over:
         notes.append(f"Skills: kept {MAX_SKILL_ITEMS} items, so left out {_listed(over)}.")
     return notes

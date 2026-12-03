@@ -1,7 +1,9 @@
 """A fuller Skills section (prompt v43): 3 rows that each fill one full line, about 24 skills. The job post's most
 important skills come first, then the related tools, platforms and methods that the work at each job needs. Code keeps
-each row to one line as the PDF draws it (the label with its colon, the labels' column or in line, the paper), keeps a
-related tool no bullet shows, and still leaves out qualities, soft skills and whole fields. Every person, employer and
+each row to one line as the PDF draws it (the label with its colon, the labels' column or in line, the paper, the size
+it is printed at), keeps a posting term cut for room in the room left on its line or moves it to another row in place
+of related tools, keeps a related tool no bullet shows, and still leaves out qualities, soft skills, whole fields and
+certifications; the notes name what it left out or moved, after the rewrite pass too. Every person, employer and
 product here is invented."""
 import asyncio
 import io
@@ -14,7 +16,7 @@ from app.llm.fake_client import FakeClient
 from app.pipeline import rules, validate
 from app.pipeline.fit import styles
 from app.pipeline.page_fit import _PLAN_SKILLS, design_style
-from app.pipeline.tailor import run_checks, run_tailor
+from app.pipeline.tailor import first_draft_notes, run_checks, run_tailor
 from app.prompts import PROMPT_VERSION, tailor_system
 from app.render import pdf
 from app.schemas import (
@@ -482,3 +484,465 @@ def test_a_models_rows_too_long_for_the_runs_paper_keep_one_line_each(router, db
     assert [line.split(": ", 1)[0] for line in lines] == [group.category for group in result.resume.skills]
     [note] = [note for note in result.notes if note.startswith("Skills:")]
     assert note.startswith("Skills: kept each row to one line, so left out ")
+
+
+# ------------------------------------------------------------------ soft skills, traits and fields in other words
+SOFT_PADDING = ["Technical Leadership", "Cross-functional Collaboration", "Mentoring", "Strong Communication Skills",
+                "Team Player", "Results-Driven", "Software Engineering", "Computer Science"]
+
+
+@pytest.mark.parametrize("item", [
+    "Technical Leadership", "Cross-functional Collaboration", "Mentoring", "Written Communication",
+    "Strong Communication Skills", "Team Player", "Results-Driven", "Detail-Oriented", "Quick Learner",
+    "Presentation Skills", "End-to-End Ownership", "Software Engineering", "Computer Science", "Business Skills"])
+def test_soft_skills_traits_and_fields_in_other_words_still_go(item):
+    resume = resume_with([SkillGroup(category="Practices", skills=["Python", item, "Pydantic"])])
+    notes = rules.shape_skills(resume, posting(must=["Python"]))
+    assert listed(resume) == [["Python", "Pydantic"]]  # the related tool stays
+    assert notes == [f"Skills: left out qualities, soft skills and fields that no bullet shows: {item}."]
+
+
+@pytest.mark.parametrize("item", [
+    "Inter-service Communication", "Real-time Communication", "Communication Protocols", "Site Reliability Engineering",
+    "Data Engineering", "Business Intelligence", "Code Ownership", "Total Cost of Ownership", "Collaborative Filtering",
+    "Team Foundation Server", "Microsoft Teams"])
+def test_a_tool_or_method_whose_name_has_a_soft_word_stays(item):
+    resume = resume_with([SkillGroup(category="Practices", skills=["Python", item, "Pydantic"])])
+    assert rules.shape_skills(resume, posting(must=["Python"])) == []
+    assert listed(resume) == [["Python", item, "Pydantic"]]
+
+
+def test_a_soft_skill_the_posting_asks_for_or_a_bullet_shows_stays():
+    resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Pydantic", "Technical Leadership"])])
+    assert rules.shape_skills(resume, posting(must=["Python"], keywords=["leadership"])) == []
+    assert listed(resume) == [["Python", "Technical Leadership", "Pydantic"]]  # the post asks for leadership
+    resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Pydantic", "Mentoring"])])
+    resume.experience[0].bullets[1] = ("Lead weekly mentoring sessions for 6 engineers on the order service, cutting "
+                                       "review rounds from 4 to 2.")
+    assert rules.shape_skills(resume, posting(must=["Python"])) == []
+    assert listed(resume) == [["Python", "Mentoring", "Pydantic"]]  # a bullet shows it: before the related tool
+
+
+class SoftPadding(LLMClient):
+    """The demo model, its last skills row padded with soft skills, traits and fields, as a model filling 3 rows of
+    about 8 may still do."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            rows = result.data["sections"]["skills"]
+            rows[-1]["skills"] = rows[-1]["skills"][:2] + SOFT_PADDING + ["Pydantic"]
+        return result
+
+
+@pytest.mark.parametrize("paper,spelling", [("Letter", "us"), ("A4", "eu")])
+def test_a_run_prints_none_of_the_soft_skills_a_model_pads_its_rows_with(router, db, registry, paper, spelling):
+    db.set_settings({"paper_size": paper})
+    router.overrides["demo-concise"] = SoftPadding(FakeClient(registry.get("demo-concise")))
+    result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=PYTHON_POST,
+                                    model_id="demo-concise", save=False, spelling=spelling))
+    printed = " ".join(pdf_skill_lines(result.resume, result.style))
+    assert not [item for item in SOFT_PADDING if item in printed]
+    assert len(result.resume.skills) == 3 and drawn_rows(result.resume, result.style) == [1, 1, 1]
+    [note] = [note for note in result.notes if note.startswith("Skills: left out qualities")]
+    assert set(SOFT_PADDING) <= set(note.split(": ", 2)[2].rstrip(".").split(", "))
+
+
+# ------------------------------------------------------------------ certifications the run does not name
+@pytest.mark.parametrize("item", [
+    "CKA", "PMP", "CISSP", "CompTIA Security+", "Terraform Associate", "Azure Fundamentals",
+    "Google Cloud Professional Data Engineer", "Security+", "OSCP+", "CEHv12", "CKA/CKAD", "PMI-ACP", "CSPO", "MCSE",
+    "ITIL 4 Foundation", "Six Sigma Green Belt", "Azure Solutions Architect Expert"])
+def test_a_certification_the_run_does_not_name_never_stays_as_a_related_skill(item):
+    resume = resume_with([SkillGroup(category="Cloud and Data", skills=["Python", item, "Pydantic"])])
+    assert validate.remove_certification_skills(resume, []) == []  # not one of the run's names
+    notes = rules.shape_skills(resume, posting(must=["Python"]))
+    assert listed(resume) == [["Python", "Pydantic"]]  # the related tool stays
+    assert notes == [f"Skills: left out certifications that no bullet shows: {item}."]
+
+
+@pytest.mark.parametrize("item", [
+    "ITIL", "PRINCE2", "Six Sigma", "Model Context Protocol", "MCP", "PMP Deals", "CPA Bidding", "C++", "Notepad++",
+    "Expert Systems", "Foundation Models", "Association Rule Mining", "Fundamental Analysis", "Network Security",
+    "Linux Administration"])
+def test_a_tool_or_method_that_shares_a_word_with_a_certification_stays(item):
+    resume = resume_with([SkillGroup(category="Practices", skills=["Python", item, "Pydantic"])])
+    assert rules.shape_skills(resume, posting(must=["Python"])) == []
+    assert listed(resume) == [["Python", item, "Pydantic"]]
+
+
+def test_a_certification_word_the_posting_asks_for_or_a_bullet_shows_stays_and_each_kind_has_its_note():
+    resume = resume_with([SkillGroup(category="Ad Tech", skills=["Python", "Pydantic", "PMP"])])
+    assert rules.shape_skills(resume, posting(must=["Python"], keywords=["PMP"])) == []  # a private marketplace
+    assert listed(resume) == [["Python", "PMP", "Pydantic"]]
+    resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Pydantic", "Professional Services"])])
+    resume.experience[0].bullets[1] = ("Move 9 Professional Services onboarding jobs to the order service, cutting "
+                                       "setup time for new merchants from 6 days to 2.")
+    assert rules.shape_skills(resume, posting(must=["Python"])) == []
+    assert listed(resume) == [["Python", "Professional Services", "Pydantic"]]  # a bullet shows it
+    resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Communication", "CKA", "Pydantic"])])
+    assert rules.shape_skills(resume, posting(must=["Python"])) == [
+        "Skills: left out qualities, soft skills and fields that no bullet shows: Communication.",
+        "Skills: left out certifications that no bullet shows: CKA."]
+    assert listed(resume) == [["Python", "Pydantic"]]
+
+
+CERTIFICATIONS = ["CKA", "CKAD", "PMP", "CISSP", "CompTIA Security+", "Azure Fundamentals"]
+
+
+class CertificationPadding(LLMClient):
+    """The demo model, its last skills row padded with certifications the post does not name, as a model filling 3
+    rows of about 8 may still do, though the prompt says never to."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            rows = result.data["sections"]["skills"]
+            rows[-1]["skills"] = rows[-1]["skills"][:2] + CERTIFICATIONS + ["Pydantic"]
+        return result
+
+
+@pytest.mark.parametrize("paper,spelling", [("Letter", "us"), ("A4", "eu")])
+def test_a_run_prints_none_of_the_certifications_a_model_pads_its_rows_with(router, db, registry, paper, spelling):
+    db.set_settings({"paper_size": paper})  # the Certifications section is off, as by default
+    router.overrides["demo-concise"] = CertificationPadding(FakeClient(registry.get("demo-concise")))
+    result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=PYTHON_POST,
+                                    model_id="demo-concise", save=False, spelling=spelling))
+    lines = pdf_skill_lines(result.resume, result.style)
+    printed = {item for line in lines for item in line.split(": ", 1)[1].split(", ")}
+    assert not printed & set(CERTIFICATIONS)
+    assert len(result.resume.skills) == 3 and drawn_rows(result.resume, result.style) == [1, 1, 1]
+    assert f"Skills: left out certifications that no bullet shows: {', '.join(CERTIFICATIONS)}." in result.notes
+
+
+# ------------------------------------------------------------------ a posting term cut for room
+DATA_MUST = ["Python", "SQL", "Apache Spark", "Apache Airflow", "dbt", "Snowflake", "Apache Kafka", "Amazon Redshift",
+             "Databricks", "Terraform"]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_posting_term_cut_for_room_takes_the_place_of_related_tools_in_another_row(paper):
+    """A data post's must-haves fill the 'Cloud and Data' row past its line: the one that does not fit goes to the
+    'Practices' row in place of its last related tools, so no must-have is left out while a related tool stays."""
+    style = design_style(paper)
+    resume = resume_with([
+        SkillGroup(category="Languages", skills=["Python", "SQL", "Scala", "Bash", "TypeScript"]),
+        SkillGroup(category="Cloud and Data", skills=[*DATA_MUST[2:9], "Amazon S3"]),
+        SkillGroup(category="Practices", skills=["Terraform", "CI/CD", "Git", "Great Expectations", "Docker Compose",
+                                                 "pytest", "Data Quality"])])
+    notes = rules.shape_skills(resume, posting(must=DATA_MUST, nice=["Scala"], keywords=["data quality"]), style)
+    languages, cloud, practices = listed(resume)
+    assert cloud == DATA_MUST[2:2 + len(cloud)] and len(cloud) < 7  # the row's line holds only some must-haves
+    assert set(DATA_MUST) <= {item for row in listed(resume) for item in row}  # every must-have stays
+    # the cut must-haves go after that row's must-have, before its keyword and its related tools; the last gave way
+    moved = DATA_MUST[2 + len(cloud):9]
+    assert practices[:len(moved) + 2] == ["Terraform", *moved, "Data Quality"] and "pytest" not in practices
+    assert languages == ["Python", "SQL", "Scala", "Bash", "TypeScript"]  # a row with room keeps its own
+    assert drawn_rows(resume, style) == [1, 1, 1]
+    note, move = notes  # what was left out: only related tools, Amazon S3, then what gave way; and what moved
+    assert note.startswith("Skills: kept each row to one line, so left out Amazon S3, ") and note.endswith("pytest.")
+    assert not [term for term in DATA_MUST if term in note]
+    assert move == f"Skills: moved {', '.join(moved)} to the Practices row, so each row keeps one line."
+
+
+CLOUD_MUST = ["Python", "Amazon Web Services", "AWS Lambda", "Amazon DynamoDB", "Amazon EventBridge",
+              "AWS Step Functions", "Amazon CloudWatch", "Terraform"]
+LANGUAGES = ["Python", "Go", "Java", "TypeScript", "Bash", "SQL", "Kotlin", "Rust"]  # a bullet shows Go and Java
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_languages_row_never_takes_a_cloud_service_cut_for_room(paper):
+    """The 'Languages' row has the most related items, but a cloud service in it would read as a mistake: the cut
+    must-haves go to 'Practices' instead."""
+    style = design_style(paper)
+    resume = resume_with([SkillGroup(category="Languages", skills=list(LANGUAGES)),
+                          SkillGroup(category="Cloud", skills=[*CLOUD_MUST[1:7], "Amazon SQS", "Amazon S3"]),
+                          SkillGroup(category="Practices", skills=["Terraform", "Docker", "GitHub Actions"])])
+    notes = rules.shape_skills(resume, posting(must=CLOUD_MUST), style)
+    languages, cloud, practices = listed(resume)
+    assert languages == LANGUAGES  # nothing moved in, nothing cut
+    assert len(cloud) < 6 and set(CLOUD_MUST) <= set(languages + cloud + practices)
+    assert practices[0] == "Terraform" and set(practices[1:]) - {"Docker", "GitHub Actions"} <= set(CLOUD_MUST)
+    assert drawn_rows(resume, style) == [1, 1, 1]
+    moved = [item for item in practices if item in CLOUD_MUST[1:7]]  # after Terraform, in the post's order
+    assert moved == [item for item in CLOUD_MUST[1:7] if item not in cloud] and len(moved) == 6 - len(cloud)
+    assert notes == ["Skills: kept each row to one line, so left out Amazon SQS, Amazon S3.",
+                     f"Skills: moved {', '.join(moved)} to the Practices row, so each row keeps one line."]
+
+
+def test_a_languages_row_neither_takes_nor_gives_a_term_cut_for_room():
+    """When only the 'Languages' row has room, the must-have that does not fit stays out, and the note names it; and a
+    language cut from a languages row never goes under another label."""
+    resume = resume_with([SkillGroup(category="Languages", skills=list(LANGUAGES)),
+                          SkillGroup(category="Cloud", skills=CLOUD_MUST[1:7])])
+    notes = rules.shape_skills(resume, posting(must=CLOUD_MUST))
+    languages, cloud = listed(resume)
+    assert languages == LANGUAGES and len(cloud) < 6
+    assert notes == ["Skills: kept each row to one line, so left out " + ", ".join(CLOUD_MUST[1 + len(cloud):7]) + "."]
+    many = [f"Language{i}" for i in range(30)]
+    resume = resume_with([SkillGroup(category="Programming Languages", skills=["Python", *many]),
+                          SkillGroup(category="Cloud", skills=["Amazon S3", "Amazon SQS"])])
+    rules.shape_skills(resume, posting(must=["Python", *many]))
+    assert listed(resume)[1] == ["Amazon S3", "Amazon SQS"] and len(listed(resume)[0]) < 31
+
+
+def test_an_item_whose_posting_term_another_item_still_lists_is_not_moved():
+    """'AWS Secrets Manager' names the post's 'AWS', which 'AWS Lambda' still lists: cut for room, it stays out, and the
+    other rows keep their own (never 'Azure: AWS Secrets Manager, Azure Functions')."""
+    aws = ["AWS Lambda", "AWS Step Functions", "AWS Glue", "AWS Fargate", "AWS CloudFormation", "AWS CodePipeline",
+           "AWS Secrets Manager", "AWS Batch", "AWS Elastic Beanstalk"]
+    resume = resume_with([SkillGroup(category="AWS", skills=list(aws)),
+                          SkillGroup(category="Azure", skills=["Azure Functions", "Azure Monitor"]),
+                          SkillGroup(category="Practices", skills=["CI/CD", "Git"])])
+    notes = rules.shape_skills(resume, posting(must=["Python", "AWS"]))
+    kept, azure, practices = listed(resume)
+    assert kept == aws[:len(kept)] and len(kept) < len(aws)
+    assert azure == ["Azure Functions", "Azure Monitor"] and practices == ["CI/CD", "Git"]
+    assert notes == ["Skills: kept each row to one line, so left out " + ", ".join(aws[len(kept):]) + "."]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_term_another_item_holds_only_part_of_still_moves(paper):
+    """'Kubernetes' does not list the post's 'Azure Kubernetes Service' for a job site's scan, so the cut service still
+    takes the place of related tools in the other row."""
+    style = design_style(paper)
+    azure = ["Azure Functions", "Azure Cosmos DB", "Azure Event Hubs", "Azure Monitor", "Azure Key Vault",
+             "Azure Kubernetes Service"]
+    resume = resume_with([SkillGroup(category="Cloud", skills=list(azure)),
+                          SkillGroup(category="Platform", skills=["Kubernetes", "Helm", "Argo CD", "Git", "Grafana"])])
+    notes = rules.shape_skills(resume, posting(must=azure), style)
+    cloud, platform = listed(resume)
+    assert set(azure) <= set(cloud + platform) and platform[0] == "Kubernetes"
+    assert drawn_rows(resume, style) == [1, 1]
+    assert notes[-1].startswith("Skills: moved ") and notes[-1].endswith(
+        "Azure Kubernetes Service to the Platform row, so each row keeps one line.")
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_shorter_term_cut_for_room_stays_in_the_room_left_on_its_own_line(paper):
+    """A must-have after one too long for the room left on its row's line stays there when it fits, under its own
+    label and with no note (it did not move), before it would take a related tool's place in another row; the long
+    one moves."""
+    style = design_style(paper)
+    data = ["Apache Spark", "Apache Kafka", "Snowflake", "Amazon Managed Workflows for Apache Airflow", "dbt"]
+    resume = resume_with([SkillGroup(category="Data", skills=list(data)),
+                          SkillGroup(category="Practices", skills=["Terraform", "Great Expectations", "Docker Compose",
+                                                                   "pytest", "Helm", "Argo CD"])])
+    notes = rules.shape_skills(resume, posting(must=[*data, "Terraform"]), style)
+    data_row, practices = listed(resume)
+    assert data_row == [*data[:3], "dbt"]  # in the room the long one left
+    assert practices[:2] == ["Terraform", data[3]]  # the long one takes related tools' place in the other row
+    assert drawn_rows(resume, style) == [1, 1]
+    assert notes[-1] == f"Skills: moved {data[3]} to the Practices row, so each row keeps one line."
+    assert not [note for note in notes if "dbt" in note]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_languages_row_keeps_a_shorter_term_in_the_room_left_and_gives_none(paper):
+    """A posting language after one too long for the room left on the 'Languages' line stays there, with no note; the
+    long one never goes under another label, though the other row has related tools to give way."""
+    style = design_style(paper)
+    long = "Northwind Query Language for Partner Webhooks, Event Ingestion Pipelines and Nightly Stock Loads"
+    languages = ["Python", "SQL", "Go", "Java", long, "R"]
+    resume = resume_with([SkillGroup(category="Languages", skills=list(languages)),
+                          SkillGroup(category="Cloud", skills=["Amazon S3", "Amazon SQS", "AWS Lambda"])])
+    notes = rules.shape_skills(resume, posting(must=languages), style)
+    assert listed(resume) == [["Python", "SQL", "Go", "Java", "R"], ["Amazon S3", "Amazon SQS", "AWS Lambda"]]
+    assert notes == [f"Skills: kept each row to one line, so left out {long}."]
+    assert drawn_rows(resume, style) == [1, 1]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_term_cut_for_room_never_takes_the_place_of_a_tool_the_summary_shows(paper):
+    """Only related tools no bullet shows give way: a row full of tools the summary shows keeps them, and the cut
+    must-haves stay out, named in the note."""
+    style = design_style(paper)
+    shown = ["FastAPI", "Celery", "Pydantic", "SQLAlchemy", "Redis", "RabbitMQ", "Nginx", "Grafana", "Prometheus",
+             "Sentry", "Gunicorn", "Alembic", "Uvicorn", "Jinja", "Flower", "Loki"]
+    resume = resume_with([SkillGroup(category="Cloud", skills=CLOUD_MUST[1:7]),
+                          SkillGroup(category="Tools", skills=list(shown))])
+    resume.summary += " Runs " + ", ".join(shown) + "."
+    notes = rules.shape_skills(resume, posting(must=CLOUD_MUST), style)
+    cloud, tools = listed(resume)
+    assert cloud == CLOUD_MUST[1:1 + len(cloud)] and len(cloud) < 6  # the row's line holds only some must-haves
+    assert tools == shown[:len(tools)] and len(tools) < len(shown)  # its own line is full: nothing gave way
+    left = [*CLOUD_MUST[1 + len(cloud):7], *shown[len(tools):]]
+    assert notes == [f"Skills: kept each row to one line, so left out {rules._listed(left)}."]  # and no move
+    assert drawn_rows(resume, style) == [1, 1]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_row_a_must_have_moved_into_takes_its_place_in_the_rows_order(paper):
+    """The rows follow their first item: the must-haves moved to the front of the related tools' row bring that row
+    before the row a nice-to-have leads, as a second call orders them, and a second call changes nothing."""
+    style, analysis = design_style(paper), posting(must=CLOUD_MUST, nice=["Apache Kafka"])
+    resume = resume_with([SkillGroup(category="Cloud", skills=CLOUD_MUST[1:7]),
+                          SkillGroup(category="Data", skills=["Apache Kafka", "Redis"]),
+                          SkillGroup(category="Practices", skills=["Helm", "Argo CD", "Grafana", "Istio", "Envoy"])])
+    notes = rules.shape_skills(resume, analysis, style)
+    cloud, practices, data = listed(resume)
+    assert [group.category for group in resume.skills] == ["Cloud", "Practices", "Data"]
+    moved = [item for item in CLOUD_MUST[1:7] if item not in cloud]
+    assert moved and practices[:len(moved)] == moved and data == ["Apache Kafka", "Redis"]
+    assert notes[-1] == f"Skills: moved {', '.join(moved)} to the Practices row, so each row keeps one line."
+    shaped = listed(resume)
+    assert rules.shape_skills(resume, analysis, style) == [] and listed(resume) == shaped
+
+
+# ------------------------------------------------------------------ the rewrite pass keeps the notes of what was cut
+def test_the_rewrite_pass_keeps_the_first_drafts_notes_of_skills_cut_for_room():
+    """first_draft_notes: the revision starts from the first draft's skills as they were kept (apply_revision), so the
+    notes of the skills cut for room stay while it brings in no skill the first draft did not keep, and the note of a
+    skill moved to another row while it changes no skill; the note of qualities no bullet shows goes, as the bullets
+    may have changed."""
+    draft = resume_with([SkillGroup(category="Languages", skills=["Python", "Go"]),
+                         SkillGroup(category="Cloud", skills=["AWS Lambda", "Amazon SQS"])])
+    notes = ["Skills: left out qualities, soft skills and fields that no bullet shows: Teamwork.",
+             "Skills: kept each row to one line, so left out Amazon Kinesis, AWS Glue.",
+             "Skills: moved Amazon SQS to the Cloud row, so each row keeps one line.",
+             "Skills: kept 27 items, so left out JSON."]
+    fixed = draft.model_copy(deep=True)
+    assert first_draft_notes(notes, draft, fixed) == notes[1:]
+    fixed.skills[1].skills = ["AWS Lambda"]  # the moved skill removed: the ones cut are still out, its move goes
+    assert first_draft_notes(notes, draft, fixed) == [notes[1], notes[3]]
+    fixed.skills[1].skills = ["AWS Lambda", "Amazon Kinesis"]  # one brought back: the notes may not be true now
+    assert first_draft_notes(notes, draft, fixed) == []
+
+
+WEAK_BULLET = ("Used Python and SQL on the partner order pipeline for 613 stores, cutting failed nightly loads from 63 "
+               "to 51 a month.")
+
+
+class LongRowsToRewrite(LongRows):
+    """LongRows, and two older jobs' last bullets open with a weak verb, so the one rewrite pass runs. Its revision
+    makes `changes` to the skills it was shown (none: as a model does when it is not asked to)."""
+
+    def __init__(self, inner, changes=None):
+        super().__init__(inner)
+        self.changes = changes
+
+    async def generate_structured(self, **kwargs):
+        result = await super().generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            for job in result.data["sections"]["experience"][1:3]:
+                job["bullets"][-1] = WEAK_BULLET
+        if kwargs["schema_name"] == "tailor_revision":
+            shown = [item for group in kwargs["context"]["draft"]["skills"] for item in group["skills"]]
+            result.data["skill_changes"] = self.changes(shown) if self.changes else []
+        return result
+
+
+def test_the_notes_name_the_skills_cut_for_room_after_the_rewrite_pass(router, db, registry):
+    def run(client: LLMClient):
+        router.overrides["demo-concise"] = client
+        return asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=PYTHON_POST,
+                                      model_id="demo-concise", save=False))
+
+    def skills_notes(result) -> list[str]:
+        return [note for note in result.notes if note.startswith("Skills:")]
+
+    first = run(LongRows(FakeClient(registry.get("demo-concise"))))
+    [note] = skills_notes(first)
+    assert first.retries == 0 and note.startswith("Skills: kept each row to one line, so left out ")
+    # the rewrite pass fixed the weak openings and changed no skill: the same skills, and the same note
+    rewritten = run(LongRowsToRewrite(FakeClient(registry.get("demo-concise"))))
+    assert rewritten.retries == 1 and WEAK_BULLET not in str(rewritten.resume.experience)
+    assert listed(rewritten.resume) == listed(first.resume) and skills_notes(rewritten) == [note]
+    # it removed a skill: the ones cut for room are still out
+    removed = run(LongRowsToRewrite(FakeClient(registry.get("demo-concise")),
+                                    lambda shown: [{"old": shown[-1], "new": ""}]))
+    assert removed.retries == 1 and skills_notes(removed) == [note]
+    # it brought one cut for room back in place of the last row's last skill: the note goes
+    back = min((item for item in AZURE if item not in listed(first.resume)[2]), key=len)
+    returned = run(LongRowsToRewrite(FakeClient(registry.get("demo-concise")),
+                                     lambda shown: [{"old": shown[-1], "new": back}]))
+    assert returned.retries == 1 and back in listed(returned.resume)[2] and skills_notes(returned) == []
+
+
+class DataRowsToRewrite(LLMClient):
+    """The demo model with a data post's must-haves, its 'Cloud and Data' row too long for one line, and two older
+    jobs' last bullets that open with a weak verb, so the one rewrite pass runs; its revision changes no skill."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            result.data["jd_analysis"]["must_have_skills"] = list(DATA_MUST)
+            result.data["sections"]["skills"] = [
+                {"category": "Languages", "skills": ["Python", "SQL", "Scala", "Bash", "Java", "Go", "TypeScript"]},
+                {"category": "Cloud and Data", "skills": [*DATA_MUST[2:9], "Amazon S3"]},
+                {"category": "Practices", "skills": ["Terraform", "CI/CD", "Git", "Great Expectations",
+                                                     "Docker Compose", "pytest", "Data Quality"]}]
+            for job in result.data["sections"]["experience"][1:3]:
+                job["bullets"][-1] = WEAK_BULLET
+        if kwargs["schema_name"] == "tailor_revision":
+            result.data["skill_changes"] = []
+        return result
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_the_notes_name_a_must_have_moved_for_room_after_the_rewrite_pass(router, db, registry, paper):
+    """A must-have the 'Cloud and Data' row has no room for moves to 'Practices'; the rewrite pass changes no skill,
+    so the first draft's notes of what moved and what was cut stay true, and stay."""
+    db.set_settings({"paper_size": paper})
+    router.overrides["demo-concise"] = DataRowsToRewrite(FakeClient(registry.get("demo-concise")))
+    result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=PYTHON_POST,
+                                    model_id="demo-concise", save=False))
+    assert result.retries == 1 and WEAK_BULLET not in str(result.resume.experience)
+    rows = {group.category: group.skills for group in result.resume.skills}
+    moved = [item for item in DATA_MUST[2:9] if item not in rows["Cloud and Data"]]
+    assert moved and set(DATA_MUST) <= {item for items in rows.values() for item in items}
+    assert drawn_rows(result.resume, result.style) == [1, 1, 1]
+    cut, move = [note for note in result.notes if note.startswith("Skills:")]
+    assert cut.startswith("Skills: kept each row to one line, so left out Amazon S3")
+    assert move == f"Skills: moved {', '.join(moved)} to the Practices row, so each row keeps one line."
+
+
+# ------------------------------------------------------------------ the size ladder's smaller steps
+class WideLabel(LLMClient):
+    """The demo model, its middle skills row named so long that the labels go in line at the design's own sizes (over
+    LABEL_COLUMN_LIMIT of the line) and fit a column at the size ladder's smaller steps."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            result.data["sections"]["skills"] = [
+                {"category": "Languages", "skills": ["Python", "Go", "SQL", "TypeScript", "Kotlin", "Rust", "Java",
+                                                     "Scala", "Bash", "Ruby", "PHP", "Swift", "Elixir", "Haskell"]},
+                {"category": "Machine Learning and Data Platform Work", "skills": ["PostgreSQL", "Docker"]},
+                {"category": "Practices", "skills": ["CI/CD", "Git"]}]
+        return result
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_rows_stay_on_one_line_at_the_smaller_step_a_long_career_is_printed_at(router, db, registry, paper):
+    """24 short jobs do not fit two pages at the design's own sizes even with every bullet that may go gone, so the
+    size ladder lays out the whole draft (no bullet removed). The long label is in line at the design's sizes and fits
+    a column at the smaller step, where a row filled in line has less room: each row is measured again there."""
+    db.set_settings({"paper_size": paper})
+    names = ["Northwind Labs", "Bluefin Commerce", "Contoso", "Fabrikam", "Tailspin Toys"]
+    profile = person()
+    profile.companies = [Company(name=f"{names[i % 5]} {i}", start=f"Jan {2025 - i}",
+                                 end="Present" if i == 0 else f"Dec {2025 - i}", mode="Remote") for i in range(24)]
+    router.overrides["demo-concise"] = WideLabel(FakeClient(registry.get("demo-concise")))
+    result = asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=PYTHON_POST,
+                                    model_id="demo-concise", save=False))
+    style, design, rows = result.style, design_style(paper), result.resume.skills
+    assert result.status == "ok" and style.paper == paper and style.font_pt < design.font_pt  # the size ladder
+    assert not any(note.startswith("Removed") for note in result.notes)  # the whole draft
+    assert pdf.skills_column(rows, design.font_pt, pdf._resume_page(design).width) is None  # in line there
+    assert pdf.skills_column(rows, style.font_pt, pdf._resume_page(style).width) is not None  # a column here
+    assert drawn_rows(result.resume, style) == [1, 1, 1]
+    lines = pdf_skill_lines(result.resume, style)
+    assert [line.split(": ", 1)[0] for line in lines] == [group.category for group in rows]

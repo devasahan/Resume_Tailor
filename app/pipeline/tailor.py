@@ -211,7 +211,11 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
     it, before build(), by company_index): one it wrote anew that build() brings back to the same title has build()'s
     own notes, which say where it came from ('AI Engineer II' to 'Machine Learning Engineer II', never also the first
     draft's 'AI Engineer' to 'Machine Learning Engineer'). Other notes about bullets (a closing teamwork clause) go, as
-    the rewrite may have replaced those bullets: build() notes what it changes in the fixed draft."""
+    the rewrite may have replaced those bullets: build() notes what it changes in the fixed draft. A note of skills cut
+    for room ('Skills: kept each row to one line, so left out ...') stays while the revision brought in no skill the
+    first draft did not keep: those skills are still out, and build() has nothing to cut again. A note of a skill moved
+    to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision changed no skill.
+    The notes of qualities and certifications that no bullet shows go with the bullets."""
     pairs = [(draft.profile.companies[a.company_index].name, a, b) for a, b in zip(draft.experience, fixed.experience)]
 
     def left_as_shown(exp) -> bool:  # the revision left its title as shown, or wrote it the same as build() reads it
@@ -222,11 +226,19 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
     # by name, so a job is kept only while every job of that name kept its bullets
     tensed = {name for name, _a, _b in pairs} - {name for name, a, b in pairs if a.bullets != b.bullets}
     fields = {field.title() for field in ("headline", "summary") if getattr(fixed, field) == getattr(draft, field)}
+    # the revision starts from the first draft's skills as build() kept them (apply_revision): while it brings in no
+    # skill the first draft did not keep, the ones cut for room are still out, and only the first draft's notes name
+    # them ('Skills: kept each row to one line, so left out ...', 'Skills: kept 27 items, so left out ...'); while it
+    # changes no skill, a skill moved to another row is still there ('Skills: moved Databricks to the Practices row')
+    before, after = ({item.lower() for group in resume.skills for item in group.skills} for resume in (draft, fixed))
+    room, same = after <= before, after == before  # once, not for each note
     kept = []
     for note in notes:
         head, _colon, rest = note.partition(": ")
         if (head in fields or (head in titles and rest.startswith(validate.TITLE_NOTE))
-                or (head in tensed and validate.TENSE_NOTE.match(rest))):
+                or (head in tensed and validate.TENSE_NOTE.match(rest))
+                or (head == "Skills" and ((room and rest.startswith("kept "))
+                                          or (same and rest.startswith("moved "))))):
             kept.append(note)
     return kept
 
@@ -981,8 +993,11 @@ async def run_tailor(
             steps.mark("shorter draft")
         resume, style, pages = fitted.resume, fitted.style, fitted.pages
         notes += fitted.notes
-        if fitted.removed:  # a quality only a removed bullet showed leaves the skills too, and a tool only it showed
-            # moves after the ones still shown; each row is measured at the style the resume is printed at
+        if fitted.removed or style != design_style(paper):
+            # a quality only a removed bullet showed leaves the skills too, and a tool only it showed moves after the
+            # ones still shown. Each row is measured again at the style it is printed at: on a smaller step of the
+            # size ladder, labels too wide for a column at the design's sizes can fit one, and a row filled in line
+            # there would take two lines in the column
             notes += rules.shape_skills(resume, output.jd_analysis, style)
         tip = rules.notes_figure_tip(profile)
         if tip:
