@@ -6,7 +6,7 @@ is template-based and is NOT a measure of what real models write. Its bullets na
 could have used during its dates, are 15-22 words with a strong opening verb, in the present tense for the current
 job and the past tense for every other, as the prompt asks; its summary has 2-3 sentences, and its skills are 3 rows
 that each fill one line (v43): the posting's terms first, then related tools from a small fixed map (RELATED), short
-names only, the first row "Languages" when the work uses a language (v44: the post's languages and SQL, then their
+names only, the first row "Languages" for work built in code (v44: the post's languages and SQL, then their
 frameworks from another small map, FRAMEWORKS). As the prompt asks (v39), its titles climb into the posting's field
 (Junior Software Engineer, Software Engineer, Platform Engineer, AI Platform Engineer, Senior AI Platform Engineer),
 its headline and its summary's first words are the most recent title, and the current job names the post's most wanted
@@ -119,9 +119,11 @@ def languages_row(items: list[str], language: str | None) -> list[str]:
     """The demo's Languages row (prompt v44): the post's languages (`language`, the one it wants most, first; then the
     items that are only a language name, the posting's terms before their related tools) and SQL when the work uses
     a language, then their main frameworks (FRAMEWORKS), written as `items` write them ('Pandas'), once each:
-    'Python' -> Python, SQL, FastAPI, Pydantic, pytest, SQLAlchemy, pandas, NumPy. [] when there is no language."""
-    names = [language] if language else []
-    names += [item for item in items if languages.only_language(item)] + (["SQL"] if language else [])
+    'Python' -> Python, SQL, FastAPI, Pydantic, pytest, SQLAlchemy, pandas, NumPy. [] when there is no language (work
+    not built in code: a marketing analyst's 'SQL' stays with its tools)."""
+    if not language:
+        return []
+    names = [language, *[item for item in items if languages.only_language(item)], "SQL"]
     spelled = {item.lower(): item for item in items}
     frameworks = [spelled.get(name.lower(), name) for lang in names for name in FRAMEWORKS.get(lang, ())]
     row: list[str] = []
@@ -602,8 +604,9 @@ class FakeClient(LLMClient):
         if language in must[6:]:
             must = must[:5] + [language] + [term for term in must[5:] if term != language]
         # 3 rows that each fill one line, as the prompt asks (v43): the posting's own keywords (the must-haves first)
-        # and the current job's language when they lack it, then the related tools the work needs; the first row is
-        # 'Languages' (v44): the post's languages and SQL, then their frameworks, and the other two rows the rest
+        # and the current job's language when they lack it, then the related tools the work needs; for work built in
+        # code the first row is 'Languages' (v44): the post's languages and SQL, then their frameworks, and the other
+        # two rows the rest
         listed = must + [term for term in keywords if term not in must] or k[:6]
         if language and language not in listed:
             listed = [language] + listed

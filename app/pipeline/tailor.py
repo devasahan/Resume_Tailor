@@ -215,8 +215,10 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
     for room ('Skills: kept each row to one line, so left out ...') stays while the revision brought in no skill the
     first draft did not keep: those skills are still out, and build() has nothing to cut again. A note of a skill moved
     to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision changed no skill.
-    The notes of qualities and certifications that no bullet shows, and of phrases the bullets show ('Skills: left out
-    phrases the bullets already show: ...'), go with the bullets."""
+    A note of phrases the bullets show ('Skills: left out phrases the bullets already show: ...') keeps the phrases
+    the fixed draft's summary or bullets still show and its skills do not list (rules.phrases_still_shown): they are
+    still out of the skills, and build() no longer sees them. The notes of qualities and certifications that no bullet
+    shows go with the bullets."""
     pairs = [(draft.profile.companies[a.company_index].name, a, b) for a, b in zip(draft.experience, fixed.experience)]
 
     def left_as_shown(exp) -> bool:  # the revision left its title as shown, or wrote it the same as build() reads it
@@ -241,6 +243,10 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
                 or (head == "Skills" and ((room and rest.startswith("kept "))
                                           or (same and rest.startswith("moved "))))):
             kept.append(note)
+        elif note.startswith(rules.PHRASES_NOTE):  # the phrases the fixed draft still shows, or none
+            still = rules.phrases_still_shown(note, fixed)
+            if still:
+                kept.append(still)
     return kept
 
 

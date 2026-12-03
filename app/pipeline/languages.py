@@ -275,8 +275,28 @@ def only_language(term: str) -> bool:
     """Whether a skill is one language and nothing else ('SQL', 'Python 3', 'golang', 'T-SQL'), not one among other
     words ('SQL or Python', 'Python scripting', 'Hepatitis C testing'), a database ('SQL Server') or a word that only
     starts like one ('Go-to-market'): what wanted_languages reads in a must-have, and the items rules.shape_skills puts
-    in a Languages row of their own when no row names languages."""
+    in a Languages row of their own when no row names languages, for work built in code."""
     return _ONLY.fullmatch(term) is not None and len(mentioned(term)) == 1
+
+
+# Each language's main frameworks and libraries, as a resume lists them: they may follow it into the Languages row
+# that rules.shape_skills makes (the demo model keeps its own shorter list of what it writes, fake_client.FRAMEWORKS)
+_WEB = ("Node.js", "React", "Next.js", "Angular", "Vue.js", "Express", "NestJS", "Jest")
+FRAMEWORKS: dict[str, tuple[str, ...]] = {
+    "Python": ("FastAPI", "Django", "Flask", "Pydantic", "pytest", "SQLAlchemy", "pandas", "NumPy", "PySpark",
+               "PyTorch", "TensorFlow", "scikit-learn", "asyncio", "Celery"),
+    "TypeScript": _WEB, "JavaScript": _WEB, "Java": ("Spring Boot", "Spring", "JUnit", "Hibernate"),
+    "Kotlin": ("Spring Boot", "Ktor", "JUnit", "Jetpack Compose"), "Go": ("gRPC", "Gin"),
+    "C#": (".NET", "ASP.NET Core", "ASP.NET", "Entity Framework", "xUnit", "NUnit"),
+    "Ruby": ("Ruby on Rails", "Rails", "RSpec"), "PHP": ("Laravel", "Symfony", "PHPUnit"),
+    "Swift": ("SwiftUI", "UIKit", "XCTest"), "Dart": ("Flutter",), "Elixir": ("Phoenix",), "Rust": ("Tokio",),
+}
+
+
+def frameworks_of(items: list[str]) -> set[str]:
+    """The main frameworks and libraries (FRAMEWORKS) of the languages the items name, in lower case: ['Python 3',
+    'SQL'] -> {'fastapi', 'django', ..., 'celery'}."""
+    return {name.lower() for item in items for found in mentioned(item) for name in FRAMEWORKS.get(found, ())}
 
 
 def wanted_languages(analysis: JDAnalysis | None, jd: str = "") -> list[str]:
