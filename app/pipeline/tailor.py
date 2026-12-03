@@ -278,10 +278,11 @@ SPELLING_NAMES = {"us": "American", "eu": "British"}
 def run_checks(result: TailorResult, jd_text: str) -> None:
     """(Re)compute coverage, ATS warnings and claim flags from the current resume text. A run saved before the
     one-page rule (page_target 0, prompt v36) keeps that prompt's limits and gets no one-page warnings, nor the notes on
-    the job post's language at the current job (prompt v39: a warning while it is missing, a flag to confirm it)."""
+    the job post's language at the current job (prompt v39: a warning while it is missing, a flag to confirm it); a run
+    made before the fuller skills rows (prompt v43) keeps its own aim for the number of skills."""
     assert result.resume is not None and result.analysis is not None
     result.coverage = validate.keyword_coverage(result.resume, result.analysis)
-    result.ats_warnings = validate.ats_lint(result.resume, result.page_target)
+    result.ats_warnings = validate.ats_lint(result.resume, result.page_target, result.prompt_version)
     result.ats_warnings += validate.era_problems(result.resume)
     copied = validate.copied_posting_spans(result.resume, jd_text, result.analysis)
     if copied:
@@ -551,7 +552,7 @@ async def run_tailor(
         target, budget = await asyncio.to_thread(plan_bullets)  # pages (1 unless it cannot be), bullets per employer
         steps.mark("bullet plan")
         context = {"profile": profile.model_dump(), "jd": jd, "hints": hints, "bullets": budget, "metrics": metrics_mode,
-                   "spelling": spelling, "certifications_section": certifications_on}
+                   "spelling": spelling, "certifications_section": certifications_on, "paper": paper}
         # what the person gave as true: the hints, the facts and their project notes (as the model reads them)
         own_notes = validate.project_notes(profile)
         own_text = f"{hints}\n{facts}\n{own_notes}"
@@ -561,9 +562,10 @@ async def run_tailor(
             job's title is one of its time (era_title_fixes: 'Machine Learning Engineer', not 'AI Engineer', at a job
             that ended before 2023, unless the person's notes for it name that title), the headline and the summary's
             first words are the current job's title (same_title: one title in three places), and figures and their
-            bases are written in varied shapes (a base in brackets at most once), on every draft, for free. Last, every
+            bases are written in varied shapes (a base in brackets at most once), on every draft, for free. Then every
             word follows the spelling style (after the title fixes, which match the posting's own spelling), the same
-            way in the three places."""
+            way in the three places. Last, the skills get their 3 rows of one line each, measured at the run's design
+            style as they are printed, so in their final spelling (rules.shape_skills)."""
             validate.clean_analysis(out.jd_analysis, certification_names(out))
             resume = validate.build_resume(profile, out)
             if certifications_on:  # off: nothing is printed, whatever the model picked
@@ -588,9 +590,10 @@ async def run_tailor(
             notes += validate.trim_teamwork_tails(resume, out.jd_analysis)  # no bullet ends on who it was done with
             notes += rules.fix_numbers(resume, out.jd_analysis)  # '7 schools', '500K+': before the figure checks
             notes += rules.summary_trim(resume, out.jd_analysis)  # no self-praise, at most 3 sentences
-            notes += rules.shape_skills(resume, out.jd_analysis)  # at most 3 rows, what the bullets show
             validate.vary_figures(resume, own_text)  # the candidate's own figures are never dropped
             validate.spell_resume(resume, spelling, out.jd_analysis, (company_name, hiring_manager))
+            # 3 rows, each one line as printed: the posting's terms, what the bullets show, then related tools
+            notes += rules.shape_skills(resume, out.jd_analysis, design_style(paper))
             return out, resume, notes
 
         def parse(data: dict):
@@ -978,8 +981,9 @@ async def run_tailor(
             steps.mark("shorter draft")
         resume, style, pages = fitted.resume, fitted.style, fitted.pages
         notes += fitted.notes
-        if fitted.removed:  # a tool only a removed bullet showed leaves the skills too
-            notes += rules.shape_skills(resume, output.jd_analysis)
+        if fitted.removed:  # a quality only a removed bullet showed leaves the skills too, and a tool only it showed
+            # moves after the ones still shown; each row is measured at the style the resume is printed at
+            notes += rules.shape_skills(resume, output.jd_analysis, style)
         tip = rules.notes_figure_tip(profile)
         if tip:
             notes.append(tip)

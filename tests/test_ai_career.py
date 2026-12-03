@@ -926,7 +926,7 @@ def test_the_prompt_asks_for_titles_of_their_time_and_middle_jobs_that_fit_their
             'Engineer"), unless its project notes name its title (for example "joined as an AI Engineer").') in text
     assert ("each job names only tools that were in common use during its dates (or that its notes name) and that its "
             "title fits those dates (or that its notes name it).") in text
-    assert PROMPT_VERSION == "v42"
+    assert PROMPT_VERSION == "v43"
 
 
 # ------------------------------------------------------------------ long crafted titles

@@ -15,7 +15,7 @@ from app.pipeline.fit import (
     smaller_budget,
     try_styles,
 )
-from app.pipeline.page_fit import job_relevance, plan_pages
+from app.pipeline.page_fit import job_relevance, plan_pages, planned_removals
 from app.pipeline.tailor import run_checks, run_tailor
 from app.prompts import (
     RETRY_MARKER,
@@ -125,7 +125,7 @@ def test_rules_ask_for_specific_bullets_and_a_full_summary():
     assert "15-22 words" in text and "WHAT, specifically" in text and "HOW" in text and "RESULT" in text
     assert "one page" in text and "about 450 words" in text and "TECH STACK" not in text
     assert "a must-have listed only in SKILLS does not count" in text and "tech line" not in text
-    assert "12-18 items" in text and "Do NOT invent client or product names, certifications" in text
+    assert "21-27 in total" in text and "Do NOT invent client or product names, certifications" in text
     assert '"Build and maintain"' in text and "Weak:" in text and "Strong (the current job):" in text
     assert "Never write a string of short fragments" in text
     assert "Check before answering" in text
@@ -181,9 +181,14 @@ def test_a_thin_draft_is_rewritten_once(router, db, registry, profile, jd):
 def test_demo_run_follows_the_budget_without_shortening(router, db, profile, jd):
     result = asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=jd, model_id="demo-concise"))
     assert result.status == "ok" and result.fits and result.retries == 0
-    assert [len(e.bullets) for e in result.resume.experience] == plan_pages(
-        profile, "Letter", date.today(), job_relevance(profile, jd))[1]
-    assert not any("shortened" in n or "Removed" in n for n in result.notes)
+    target, plan = plan_pages(profile, "Letter", date.today(), job_relevance(profile, jd))
+    counts = [len(e.bullets) for e in result.resume.experience]
+    removed = sum(int(n.split()[1]) for n in result.notes if n.startswith("Removed ") and " bullet(s) to fit " in n)
+    # the draft held every planned bullet; the fit took at most the one a draft as long as its plan loses by design
+    # (planned_removals: its 3 full skills rows, prompt v43, fill the plan's 3 lines), and no shorter draft was asked
+    assert all(count <= planned for count, planned in zip(counts, plan)) and sum(counts) + removed == sum(plan)
+    assert removed <= planned_removals(profile, plan, target)
+    assert not any("shortened" in n for n in result.notes)
 
 
 # ------------------------------------------------------------------ plain words, not machine-written ones

@@ -1,0 +1,484 @@
+"""A fuller Skills section (prompt v43): 3 rows that each fill one full line, about 24 skills. The job post's most
+important skills come first, then the related tools, platforms and methods that the work at each job needs. Code keeps
+each row to one line as the PDF draws it (the label with its colon, the labels' column or in line, the paper), keeps a
+related tool no bullet shows, and still leaves out qualities, soft skills and whole fields. Every person, employer and
+product here is invented."""
+import asyncio
+import io
+
+import pytest
+from pypdf import PdfReader
+
+from app.llm.base import LLMClient
+from app.llm.fake_client import FakeClient
+from app.pipeline import rules, validate
+from app.pipeline.fit import styles
+from app.pipeline.page_fit import _PLAN_SKILLS, design_style
+from app.pipeline.tailor import run_checks, run_tailor
+from app.prompts import PROMPT_VERSION, tailor_system
+from app.render import pdf
+from app.schemas import (
+    Company,
+    Contact,
+    Education,
+    FitStyle,
+    JDAnalysis,
+    Profile,
+    Resume,
+    ResumeExperience,
+    SkillGroup,
+    TailorResult,
+)
+
+
+def person(jobs: int = 3) -> Profile:
+    companies = [Company(name="Northwind Labs", start="Mar 2022", end="Present", mode="Remote"),
+                 Company(name="Bluefin Commerce", start="Jun 2019", end="Feb 2022", mode="Hybrid",
+                         location="Austin, TX"),
+                 Company(name="Contoso", start="Jul 2016", end="May 2019", mode="Onsite")]
+    return Profile(name="Taylor Quinn",
+                   contact=Contact(email="taylor@example.com", phone="(555) 010-4477", location="Austin, TX"),
+                   companies=companies[:jobs],
+                   education=[Education(school="Tailspin University", degree="B.S.", field="Computer Science",
+                                        end="2016")])
+
+
+def posting(must=(), nice=(), keywords=()) -> JDAnalysis:
+    return JDAnalysis(target_role="Senior Python Engineer", seniority="Senior", domain="E-commerce",
+                      must_have_skills=list(must), nice_to_have_skills=list(nice), keywords=list(keywords))
+
+
+SUMMARY = ("Senior Python Engineer with 9+ years of experience across retail and logistics platforms. At Northwind "
+           "Labs, build the order service behind checkout for 4.6K merchants.")
+BULLETS = [
+    [("Build the FastAPI order service in Python on PostgreSQL for 4.6K merchants, cutting failed checkouts from "
+      "41 to 28 a week."),
+     "Move nightly stock loads to Amazon DynamoDB streams, so merchants see stock changes within 2 minutes."],
+    [("Built the partner webhook ingestion service in Go with idempotent retries, cutting lost partner orders "
+      "from 63 to 51 a month.")],
+    ["Wrote the Java pricing jobs behind weekly promotions for 613 stores, replacing hand-edited price sheets."],
+]
+
+
+def resume_with(skills: list[SkillGroup], profile: Profile | None = None) -> Resume:
+    profile = profile or person()
+    return Resume(profile=profile, headline="Senior Python Engineer", summary=SUMMARY, skills=skills,
+                  experience=[ResumeExperience(company_index=i, job_title="Senior Python Engineer",
+                                               bullets=list(BULLETS[i])) for i in range(len(profile.companies))])
+
+
+def listed(resume: Resume) -> list[list[str]]:
+    return [list(group.skills) for group in resume.skills]
+
+
+def drawn_rows(resume: Resume, style: FitStyle) -> list[int]:
+    """Each skills row's lines as the PDF draws them: the lines between the SKILLS and EXPERIENCE headings, where a
+    row starts at each line that opens with its label (SemiBold)."""
+    sheet = pdf.resume_sheet(resume, style)
+    lines: list[tuple[int, float, str]] = []  # (page, y, the weight of the line's first text)
+    page, inside = 1, False
+    for note in sheet._notes:
+        if note[0] == "page":
+            page += 1
+        if note[0] != "text":
+            continue
+        first_text, (weight, _color, _tracking), _width = note[1][0]
+        if first_text in ("SKILLS", "EXPERIENCE"):
+            inside = first_text == "SKILLS"
+            continue
+        if inside and (page, note[3]) not in {(p, y) for p, y, _w in lines}:
+            lines.append((page, note[3], weight))
+    rows: list[int] = []
+    for _page, _y, weight in lines:
+        if weight == pdf.SEMIBOLD:
+            rows.append(1)
+        else:
+            rows[-1] += 1
+    return rows
+
+
+def pdf_skill_lines(resume: Resume, style: FitStyle) -> list[str]:
+    """The text lines a PDF reader finds between the SKILLS and EXPERIENCE headings."""
+    text = PdfReader(io.BytesIO(pdf.render_resume_pdf(resume, style)[0])).pages[0].extract_text()
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    return [line for line in lines[lines.index("SKILLS") + 1:lines.index("EXPERIENCE")] if line]
+
+
+# ------------------------------------------------------------------ the prompt
+def test_the_prompt_asks_for_three_full_rows_of_about_24_skills():
+    text = tailor_system("estimate")
+    assert ("SKILLS: exactly 3 groups (rows), each filled to one full line: about 8 items a row, 21-27 in total "
+            "(shorter names fit more; the app keeps each row to one line).") in text
+    assert ("Order the groups, and the items in each, by relevance to the JD: first the JD's most important skills "
+            "(its must-have skills, then its nice-to-have skills and keywords), in the JD's spelling; then the related "
+            "tools, platforms and methods that the work in the candidate's bullets needs (for example \"Pydantic\" "
+            "and \"SQLAlchemy\" next to FastAPI services, \"Airflow\" next to data pipelines), in common use during "
+            "those jobs' dates. No unrelated or trendy filler, no soft skills, no proficiency ratings. Write tools "
+            "with their official names, as their makers write them (PostgreSQL, pytest, GitHub Actions, "
+            "Node.js).") in text
+    # the rest of the rule stays word for word
+    assert ('never a quality or outcome such as "High-Quality Code" or "Scalable and Maintainable Applications", even '
+            "when the JD requires it; show those qualities in the bullets instead.") in text
+    assert ('never as a phrase from the JD ("advanced SQL statements", "AWS-hosted systems", "AI tools like Copilot, '
+            'Cursor, or Claude Code")') in text
+    assert ('Never list a certification or license as a skill ("AWS Certified Developer", "PMP"): certifications have '
+            "their own section.") in text
+    # no longer only what a bullet shows, in the rule or in the check before answering
+    assert "never an item no bullet supports" not in text and "12-18 items" not in text
+    assert "the skills hold only what the bullets or the summary show" not in text
+    assert ("and that the skills fill 3 rows of about 8 items: the JD's most important skills first, then the related "
+            "tools the work in the bullets needs.") in text
+    assert "a must-have listed only in SKILLS does not count" in text  # unchanged: a listed skill is not shown
+    assert PROMPT_VERSION == "v43"
+
+
+# ------------------------------------------------------------------ what stays, and in what order
+def test_a_related_tool_no_bullet_shows_stays_after_the_posts_terms_and_the_shown_ones():
+    resume = resume_with([SkillGroup(category="Languages and Frameworks",
+                                     skills=["SQLAlchemy", "FastAPI", "Pydantic", "Docker", "Python", "PostgreSQL"])])
+    notes = rules.shape_skills(resume, posting(must=["Python"], nice=["PostgreSQL"], keywords=["Docker"]))
+    # the must-have, the nice-to-have and the keyword (shown or not), then what a bullet shows (FastAPI), then the
+    # related tools no bullet shows, in the model's order
+    assert listed(resume) == [["Python", "PostgreSQL", "Docker", "FastAPI", "SQLAlchemy", "Pydantic"]]
+    assert notes == []
+
+
+def test_a_row_of_related_tools_comes_last():
+    resume = resume_with([SkillGroup(category="Data", skills=["Celery", "Pydantic"]),
+                          SkillGroup(category="Cloud", skills=["Amazon S3", "Amazon DynamoDB"]),
+                          SkillGroup(category="Languages", skills=["Go", "Python"])])
+    assert rules.shape_skills(resume, posting(must=["Python"])) == []
+    # the row with the must-have, then the one a bullet shows (DynamoDB), then the row no bullet shows
+    assert [group.category for group in resume.skills] == ["Languages", "Cloud", "Data"]
+    assert listed(resume) == [["Python", "Go"], ["Amazon DynamoDB", "Amazon S3"], ["Celery", "Pydantic"]]
+
+
+def test_qualities_soft_skills_and_whole_fields_still_go_unless_asked_for_or_shown():
+    resume = resume_with([SkillGroup(category="Practices", skills=[
+        "High-Quality Code", "Communication", "Teamwork", "Python", "Engineering", "Accounting", "Pydantic",
+        "Scalable Systems", "Marketing", "Leadership", "Collaboration", "Stakeholder Management"])])
+    notes = rules.shape_skills(resume, posting(must=["Python"], keywords=["Collaboration"]))
+    # the post asks for Collaboration: it stays; a related tool stays after the shown ones
+    assert listed(resume) == [["Python", "Collaboration", "Pydantic"]]
+    assert notes == [("Skills: left out qualities, soft skills and fields that no bullet shows: High-Quality Code, "
+                      "Communication, Teamwork, Engineering, Accounting, Scalable Systems, Marketing, Leadership "
+                      "and 1 more.")]
+    resume.experience[0].bullets[1] = ("Coach 9 engineers in weekly leadership reviews of the order service, cutting "
+                                       "review rounds from 4 to 2.")
+    resume.skills = [SkillGroup(category="Practices", skills=["Leadership", "Pydantic", "Python"])]
+    assert rules.shape_skills(resume, posting(must=["Python"])) == []
+    assert listed(resume) == [["Python", "Leadership", "Pydantic"]]  # a bullet shows it: it stays, as before
+
+
+def test_a_fourth_row_joins_the_third_the_posts_terms_first():
+    resume = resume_with([SkillGroup(category="Languages", skills=["Python", "Go"]),
+                          SkillGroup(category="Data", skills=["PostgreSQL", "Amazon DynamoDB"]),
+                          SkillGroup(category="Frameworks", skills=["Celery", "FastAPI", "Docker"]),
+                          SkillGroup(category="Cloud", skills=["Amazon S3", "Kafka", "Go"])])
+    notes = rules.shape_skills(resume, posting(must=["Python"], nice=["PostgreSQL"], keywords=["Docker", "Kafka"]))
+    assert [group.category for group in resume.skills] == ["Languages", "Data", "Frameworks"]
+    # the 4th row's keyword goes before the 3rd row's shown and related items, its related tool after them, and
+    # 'Go' is listed once
+    assert listed(resume) == [["Python", "Go"], ["PostgreSQL", "Amazon DynamoDB"],
+                              ["Docker", "Kafka", "FastAPI", "Celery", "Amazon S3"]]
+    assert notes == []
+
+
+def test_the_list_holds_at_most_27_items_the_least_relevant_going_first():
+    rows = {"Languages": ["Go", "Rust", "Java", "Ruby", "Perl", "Bash", "Lua", "Dart", "Elm", "PHP", "SQL", "Zig"],
+            "Cloud and Data": ["AWS", "GCP", "Helm", "Kafka", "Redis", "Flink", "Spark", "Hive", "Solr", "etcd",
+                               "Trino", "Druid"],
+            "Practices": ["dbt", "Jest", "Vite", "Yarn", "npm", "Git", "Make", "Nix", "gRPC", "REST", "YAML", "JSON"]}
+    resume = resume_with([SkillGroup(category=name, skills=list(items)) for name, items in rows.items()])
+    resume.summary = "Senior Python Engineer with 9+ years of experience. " + ", ".join(rows["Cloud and Data"]) + "."
+    notes = rules.shape_skills(resume, posting(must=rows["Languages"]))
+    # the must-haves and the shown items stay; the related tools go first, from the end of their row
+    assert listed(resume) == [rows["Languages"], rows["Cloud and Data"], rows["Practices"][:3]]
+    assert notes == ["Skills: kept 27 items, so left out JSON, YAML, REST, gRPC, Nix, Make, Git, npm and 1 more."]
+
+    resume = resume_with([SkillGroup(category=name, skills=list(items)) for name, items in rows.items()])
+    for exp in resume.experience:  # no bullet shows any of them
+        exp.bullets = ["Cut failed checkouts from 41 to 28 a week for 4.6K merchants on the order service."]
+    notes = rules.shape_skills(resume, posting())
+    # all of one kind: the longest row gives first, the later one on a tie, so the rows stay as full as they can
+    assert listed(resume) == [items[:9] for items in rows.values()]
+    assert notes == ["Skills: kept 27 items, so left out JSON, Druid, Zig, YAML, Trino, SQL, REST, etcd and 1 more."]
+    assert pdf.skills_row_lines(resume.skills, design_style("Letter")) == [1, 1, 1]  # the cap, not the line, cut them
+
+
+# ------------------------------------------------------------------ each row on one line, as the PDF draws it
+CLOUD = ["AWS Lambda", "Amazon SQS", "Amazon DynamoDB", "Amazon EventBridge", "AWS Step Functions", "Amazon CloudWatch",
+         "AWS Glue", "Amazon Athena", "Amazon Redshift", "AWS Fargate", "Amazon ECS", "Amazon Kinesis"]
+MORE_CLOUD = CLOUD + ["Amazon Aurora", "Amazon ElastiCache", "AWS CloudFormation", "AWS CodePipeline",
+                      "Amazon Route 53", "AWS IAM", "Amazon VPC", "AWS KMS", "Amazon SNS", "AWS Batch", "Amazon EMR",
+                      "AWS Secrets Manager"]
+WIDE = "Cloud Infrastructure, Platform Engineering and Site Reliability"  # over 40% of the line: labels in line
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+@pytest.mark.parametrize("labels", [("Languages", "Cloud and Data", "Practices"), ("Languages", WIDE, "Practices")],
+                         ids=["column", "in line"])
+def test_a_row_too_long_for_one_line_loses_its_last_items(paper, labels):
+    style = design_style(paper)
+    rows = [["Python", "Go", "Java"], list(CLOUD), ["Code Review", "TDD", "CI/CD"]]
+    resume = resume_with([SkillGroup(category=label, skills=list(items)) for label, items in zip(labels, rows)])
+    notes = rules.shape_skills(resume, posting(must=["Python", "AWS Lambda"], keywords=["Amazon SQS"]), style)
+    kept = resume.skills[1].skills
+    # the post's terms, then what a bullet shows (DynamoDB), then the related tools: the last of them went
+    assert kept == CLOUD[:len(kept)] and 2 <= len(kept) < len(CLOUD)
+    assert notes == ["Skills: kept each row to one line, so left out " + ", ".join(CLOUD[len(kept):][:8])
+                     + (f" and {len(CLOUD) - len(kept) - 8} more" if len(CLOUD) - len(kept) > 8 else "") + "."]
+    assert listed(resume)[0::2] == [rows[0], rows[2]]  # rows that fit lose nothing
+    assert drawn_rows(resume, style) == [1, 1, 1]
+    lines = pdf_skill_lines(resume, style)
+    assert [line.split(": ", 1)[0] for line in lines] == list(labels)  # one line each, the label with its colon
+    resume.skills[1].skills = CLOUD[:len(kept) + 1]  # the most that fit: one more takes a second line
+    assert drawn_rows(resume, style) == [1, 2, 1]
+
+
+def test_the_in_line_step_and_a_smaller_size_are_measured_as_drawn():
+    """The ladder's last step puts each label in line with its values; a smaller step fits more on a line."""
+    ladder, counts = styles("Letter", 1), []
+    order = ["Amazon DynamoDB"] + [item for item in MORE_CLOUD if item != "Amazon DynamoDB"]  # a bullet shows it
+    for style in (ladder[0], ladder[3], ladder[-2], ladder[-1]):
+        # a short label: in line, its values start well before the labels' column
+        resume = resume_with([SkillGroup(category="Cloud", skills=list(MORE_CLOUD))])
+        rules.shape_skills(resume, posting(), style)
+        counts.append(len(resume.skills[0].skills))
+        assert resume.skills[0].skills == order[:counts[-1]] and drawn_rows(resume, style) == [1]
+        resume.skills[0].skills = order[:counts[-1] + 1]
+        assert drawn_rows(resume, style) == [2]
+    assert counts[0] < counts[1] < counts[2] < counts[3]  # smaller type, then the label in line, fit more
+    assert ladder[-1].inline_skills and not ladder[-2].inline_skills
+
+
+def test_a_row_keeps_its_first_item_even_when_it_alone_does_not_fit():
+    label = "Platform " * 22 + "Engineering"  # about 200 characters: in line, and too long for one line on its own
+    resume = resume_with([SkillGroup(category=label, skills=["Kubernetes", "Helm", "Argo CD"])])
+    notes = rules.shape_skills(resume, posting())
+    assert listed(resume) == [["Kubernetes"]]
+    assert notes == ["Skills: kept each row to one line, so left out Helm, Argo CD."]
+
+
+def test_the_labels_colon_takes_room_in_the_measure():
+    """In line, the label's colon takes room on the first line too: here it leaves room for 2 of these items, where
+    the label without it would leave room for 3."""
+    style, items = design_style("Letter"), MORE_CLOUD[9:]
+    sheet = pdf.resume_sheet(resume_with([]), style)
+
+    def lines(label: str, count: int) -> int:
+        runs = [pdf.Run(label, weight=pdf.SEMIBOLD), pdf.Run(" " + ", ".join(items[:count]))]
+        return len(sheet.wrap(runs, sheet.width, sheet.size))
+
+    assert lines(f"{WIDE}:", 2) == 1 and lines(f"{WIDE}:", 3) == 2 and lines(WIDE, 3) == 1  # the colon decides
+    resume = resume_with([SkillGroup(category=WIDE, skills=list(items))])
+    assert rules.shape_skills(resume, posting(), style) == [
+        "Skills: kept each row to one line, so left out " + ", ".join(items[2:10]) + f" and {len(items) - 10} more."]
+    assert listed(resume) == [items[:2]] and drawn_rows(resume, style) == [1]
+
+
+@pytest.mark.parametrize("style", [design_style("Letter"), design_style("A4"), styles("Letter", 1)[-1],
+                                   styles("A4", 1)[-2], styles("Letter", 1)[2]],
+                         ids=["Letter", "A4", "Letter in line", "A4 compact", "Letter 9.05 pt"])
+def test_the_measure_is_how_the_pdf_draws_the_rows(style):
+    cases = [
+        [SkillGroup(category="Languages", skills=["Python", "Go"]),
+         SkillGroup(category="Cloud and Data", skills=CLOUD),
+         SkillGroup(category="Practices", skills=CLOUD * 3)],
+        [SkillGroup(category=WIDE, skills=CLOUD), SkillGroup(category="Languages", skills=["Python"])],
+        [SkillGroup(category=WIDE, skills=MORE_CLOUD[9:12])],  # on Letter, the label's colon takes it to 2 lines
+        [SkillGroup(category="Data", skills=["Amazon Kinesis Data Firehose/Kinesis Data Analytics/Amazon MSK" * 3]),
+         SkillGroup(category="Links", skills=["northwind" * 30, "Go"])],  # a run longer than a line: split by letters
+        [SkillGroup(category="Languages", skills=["Python"] * 40), SkillGroup(category="Tools", skills=["dbt"])],
+    ]
+    for groups in cases:
+        assert pdf.skills_row_lines(groups, style) == drawn_rows(resume_with(groups), style)
+    assert pdf.skills_row_lines(_PLAN_SKILLS, design_style("Letter")) == [1, 1, 1]  # the page plan's rows: one line
+
+
+def test_the_one_line_search_is_linear_in_the_rows_length(monkeypatch):
+    """A crafted row of hundreds of long items and a label of 200 characters: each row is wrapped whole once, then at
+    most about two lines' worth of its items a few times, so four times the items cost about four times the work."""
+    real, calls = pdf.text_width, []
+
+    def counted(text, *args, **kwargs):
+        calls.append(len(text))
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(pdf, "text_width", counted)
+
+    def work(n: int) -> int:
+        items = [f"Northwind Event Ingestion Pipeline Tool {i}" for i in range(n)]
+        resume = resume_with([SkillGroup(category="Platform " * 22 + "Engineering", skills=items[: n // 2]),
+                              SkillGroup(category="Data", skills=items[n // 2:])])
+        resume.summary += " Runs " + ", ".join(items[n // 2:]) + "."  # shown: the whole row stays until it is measured
+        calls.clear()
+        rules.shape_skills(resume, posting(keywords=["Northwind Event Ingestion Pipeline Tool 7"]))
+        assert len(resume.skills[0].skills) == 1 and len(resume.skills[1].skills) < 10  # one line's worth
+        return sum(calls)
+
+    small, large = work(250), work(1000)
+    assert large < 5 * small
+
+
+# ------------------------------------------------------------------ the format notes' aim
+def skills_of(count: int) -> list[SkillGroup]:
+    items = [f"Tool{i}" for i in range(count)]
+    return [SkillGroup(category=name, skills=items[i::3]) for i, name in enumerate(("Languages", "Data", "Practices"))]
+
+
+def skills_warnings(count: int, *args) -> list[str]:
+    return [w for w in validate.ats_lint(resume_with(skills_of(count)), *args) if "skills listed" in w]
+
+
+def test_the_lint_aims_for_about_24_skills_in_3_full_rows_from_v43():
+    assert skills_warnings(17) == ["17 skills listed (aim for about 24 in 3 full rows)."]  # a new run
+    for count in (18, 24, 27):
+        assert skills_warnings(count, 1, "v43") == [] and skills_warnings(count, 2, "v44") == []
+    assert skills_warnings(17, 1, "v43") == ["17 skills listed (aim for about 24 in 3 full rows)."]
+    assert skills_warnings(28, 1, "v43") == ["28 skills listed (aim for about 24 in 3 full rows)."]
+    # runs made with an older prompt keep its aim, so their notes stay as they were
+    for count in (8, 16, 24):
+        assert skills_warnings(count, 1, "v42") == []
+    assert skills_warnings(25, 1, "v42") == ["25 skills listed (aim for 12-18 in at most 3 rows)."]
+    assert skills_warnings(7, 1, "v38") == ["7 skills listed (aim for 12-18 in at most 3 rows)."]
+    assert skills_warnings(24, 0, "v36") == [] and skills_warnings(10, 0, "v36") == [
+        "10 skills listed (aim for roughly 24-32)."]
+    # a version it cannot read is an older run's, even one of 5,000 digits (more than Python turns into a number)
+    for version in ("", "draft", "v" + "9" * 5000):
+        assert skills_warnings(7, 1, version) == ["7 skills listed (aim for 12-18 in at most 3 rows)."]
+
+
+def test_the_checks_read_each_run_by_its_own_prompt():
+    def checked(version: str) -> list[str]:
+        result = TailorResult(requested_model="demo-concise", resume=resume_with(skills_of(16)),
+                              analysis=posting(must=["Python"]), jd="Senior Python Engineer. Python, FastAPI.",
+                              page_target=1, style=design_style("Letter"), metrics_mode="estimate", spelling="us",
+                              prompt_version=version)
+        run_checks(result, result.jd)
+        return [w for w in result.ats_warnings if "skills listed" in w]
+
+    assert checked("v43") == ["16 skills listed (aim for about 24 in 3 full rows)."]
+    assert checked("v42") == []  # saved before: its own aim
+
+
+# ------------------------------------------------------------------ the demo model, end to end
+PYTHON_POST = (
+    "Senior Python Engineer at Bluefin Commerce (Remote, US). You will design and build Python services and REST APIs "
+    "for the checkout platform. Requirements: 6+ years with Python, SQL and PostgreSQL; Docker and Kubernetes on AWS; "
+    "CI/CD with Git; testing and code review. Nice to have: Kafka, Redis, Terraform, GraphQL. We work in Agile teams."
+)
+AI_POST = (
+    "Senior AI Engineer at Contoso. Build LLM agents and retrieval (RAG) features in Python for the support assistant. "
+    "Requirements: 5+ years of Python, Machine Learning in production, PyTorch, evaluation of LLM systems, AWS, "
+    "Docker and SQL. Nice to have: Kubernetes, Airflow, Spark."
+)
+
+
+class Rows(LLMClient):
+    """The demo model, keeping the bullet plan of each draft it is asked for; with `old`, the skills it wrote before
+    prompt v43: only the post's own terms, 6 to a row."""
+
+    def __init__(self, inner, old: bool = False):
+        self.inner, self.old, self.budgets = inner, old, []
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            self.budgets.append(kwargs["context"]["bullets"])
+            analysis = result.data["jd_analysis"]
+            terms = list(dict.fromkeys(analysis["must_have_skills"] + analysis["keywords"]))
+            if self.old:
+                result.data["sections"]["skills"] = [
+                    {"category": name, "skills": terms[i:i + 6]}
+                    for name, i in (("Core Skills", 0), ("Tools and Platforms", 6), ("Practices", 12))
+                    if terms[i:i + 6]]
+        return result
+
+
+@pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
+@pytest.mark.parametrize("paper,spelling", [("Letter", "us"), ("A4", "eu")])
+def test_a_demo_run_fills_3_rows_with_about_24_skills_and_keeps_its_page(router, db, registry, model, paper,
+                                                                         spelling):
+    db.set_settings({"paper_size": paper})
+    profile = person()
+
+    def run(old: bool):
+        client = Rows(FakeClient(registry.get(model)), old)
+        router.overrides[model] = client
+        return client, asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=PYTHON_POST,
+                                              model_id=model, save=False, spelling=spelling))
+
+    client, result = run(old=False)
+    assert result.status == "ok"
+    rows, style = result.resume.skills, result.style
+    assert len(rows) == 3 and 21 <= sum(len(group.skills) for group in rows) <= 27
+    assert drawn_rows(result.resume, style) == [1, 1, 1]
+    lines = pdf_skill_lines(result.resume, style)
+    assert len(lines) == 3 and all(line.startswith(f"{group.category}: ") for line, group in zip(lines, rows))
+    assert not [w for w in result.ats_warnings if "skills" in w]
+    assert not any(note.startswith("Skills:") for note in result.notes)  # each row filled, nothing cut
+    # the same page as with the old rows (3 rows of 6, one line each): the plan, the bullets, the pages and the
+    # rewrite passes are the same
+    old_client, old = run(old=True)
+    assert drawn_rows(old.resume, old.style) == [1, 1, 1]
+    assert client.budgets == old_client.budgets
+    assert [exp.bullets for exp in result.resume.experience] == [exp.bullets for exp in old.resume.experience]
+    assert (result.resume.summary, result.resume.headline, result.pages, result.retries, result.style) == (
+        old.resume.summary, old.resume.headline, old.pages, old.retries, old.style)
+    assert result.prompt_version == "v43"
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_the_demo_lists_the_posts_terms_then_related_tools(router, db, paper):
+    db.set_settings({"paper_size": paper})
+    result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=AI_POST,
+                                    model_id="demo-concise", save=False))
+    # it fills each row to one line on the run's own paper (A4 is narrower), so the app cuts nothing
+    assert not any(note.startswith("Skills:") for note in result.notes)
+    assert drawn_rows(result.resume, result.style) == [1, 1, 1]
+    items = [item for group in result.resume.skills for item in group.skills]
+    terms = [*result.analysis.must_have_skills, *result.analysis.nice_to_have_skills, *result.analysis.keywords]
+    posts = [item for item in items if any(item.lower() == term.lower() for term in terms)]
+    related = [item for item in items if item not in posts]
+    assert items[:len(result.analysis.must_have_skills)] == result.analysis.must_have_skills  # the must-haves lead
+    assert len(posts) >= 9 and {"Pydantic", "Docker Compose", "Helm"} <= set(related)
+    assert 21 <= len(items) <= 27 and len(result.resume.skills) == 3
+    # each related tool is flagged for the person to keep only if they have it
+    flagged = {flag.text for flag in result.flags if flag.section == "skills"}
+    assert set(related) <= flagged
+
+
+AZURE = ["Azure Kubernetes Service", "Azure Functions", "Azure Cosmos DB", "Azure Event Hubs", "Azure Data Factory",
+         "Azure Monitor", "Azure Key Vault", "Azure Service Bus", "Azure Blob Storage", "Azure SQL Database",
+         "Azure DevOps", "Azure Container Apps"]
+
+
+class LongRows(LLMClient):
+    """The demo model, but its skills are 3 rows far too long for one line, as a model may still write them."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            result.data["sections"]["skills"] = [
+                {"category": name, "skills": list(items)}
+                for name, items in (("Cloud", CLOUD), ("More Cloud", MORE_CLOUD[len(CLOUD):]), ("Azure", AZURE))]
+        return result
+
+
+@pytest.mark.parametrize("paper,spelling", [("Letter", "us"), ("A4", "eu")])
+def test_a_models_rows_too_long_for_the_runs_paper_keep_one_line_each(router, db, registry, paper, spelling):
+    """build() measures each row on the run's own paper (A4 is narrower than Letter) and names what it left out."""
+    db.set_settings({"paper_size": paper})
+    router.overrides["demo-concise"] = LongRows(FakeClient(registry.get("demo-concise")))
+    result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=PYTHON_POST,
+                                    model_id="demo-concise", save=False, spelling=spelling))
+    assert result.status == "ok" and result.style.paper == paper and result.retries == 0
+    assert drawn_rows(result.resume, result.style) == [1, 1, 1]
+    lines = pdf_skill_lines(result.resume, result.style)
+    assert [line.split(": ", 1)[0] for line in lines] == [group.category for group in result.resume.skills]
+    [note] = [note for note in result.notes if note.startswith("Skills:")]
+    assert note.startswith("Skills: kept each row to one line, so left out ")

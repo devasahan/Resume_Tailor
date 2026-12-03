@@ -1,7 +1,7 @@
 """The reviewer's rules for a one-page resume that code keeps for free (app/pipeline/rules.py, numerals.py): numbers as
-numerals written one way, official tool names, a short summary without praise, at most 3 skill rows of what the bullets
-show; and the checks that ask for the one rewrite pass (weak openings, 3-line bullets, a long summary, praise, "so"
-endings, a current job without figures). Every person, employer and product here is invented."""
+numerals written one way, official tool names, a short summary without praise, at most 3 skill rows of one line each,
+the posting's terms first; and the checks that ask for the one rewrite pass (weak openings, 3-line bullets, a long
+summary, praise, "so" endings, a current job without figures). Every person, employer and product here is invented."""
 import asyncio
 
 import pytest
@@ -10,8 +10,10 @@ from app.llm.base import LLMClient
 from app.llm.fake_client import FakeClient
 from app.pipeline import rules, validate
 from app.pipeline.numerals import figure_format, normal, numerals
+from app.pipeline.page_fit import design_style
 from app.pipeline.tailor import run_tailor
 from app.prompts import RETRY_MARKER
+from app.render import pdf
 from app.schemas import Company, JDAnalysis, Profile, SkillGroup
 
 from .test_validate import make_output
@@ -389,15 +391,15 @@ def test_a_summary_naming_more_than_three_skills_is_found(profile):
 
 
 # ------------------------------------------------------------------ the skills
-def test_skills_keep_what_the_bullets_show_and_the_postings_terms_first(profile):
+def test_skills_keep_the_postings_terms_first_and_an_unshown_tool_last(profile):
     resume = resume_of(profile, [["Built Airflow loads in Python and SQL"], ["Moved reports to dbt"]], skills=[
-        SkillGroup(category="Tools", skills=["dbt", "Jira", "Airflow"]),
+        SkillGroup(category="Tools", skills=["Jira", "dbt", "Teamwork", "Airflow"]),
         SkillGroup(category="Languages", skills=["SQL", "Python", "Rust"])])
     notes = rules.shape_skills(resume, analysis(must=["Python"], nice=["Kafka", "Airflow"], keywords=["Rust"]))
     assert [(g.category, g.skills) for g in resume.skills] == [
         ("Languages", ["Python", "Rust", "SQL"]),  # the must-have first; Rust is a posting term, shown or not
-        ("Tools", ["Airflow", "dbt"])]
-    assert notes == ["Skills: left out what no bullet shows: Jira."]
+        ("Tools", ["Airflow", "dbt", "Jira"])]  # a real tool no bullet shows stays, after the shown ones
+    assert notes == ["Skills: left out qualities, soft skills and fields that no bullet shows: Teamwork."]
 
 
 def test_a_skill_a_bullet_shows_in_another_form_stays(profile):
@@ -405,21 +407,24 @@ def test_a_skill_a_bullet_shows_in_another_form_stays(profile):
         ["Rebuilt the order-matching engine in modern C++17 for 40 venues",
          "Added unit tests and A/B tests to the Go and Kafka pricing pipeline, catching 17 regressions a quarter"],
         ["Built ASP.NET Core APIs and C#11 services for 2,000 traders"]], skills=[
-        SkillGroup(category="Languages", skills=["Go", "C++", "C#", ".NET"]),
-        SkillGroup(category="Practices", skills=["Kafka", "Unit Testing", "A/B Testing", "Load Testing"])])
+        SkillGroup(category="Languages", skills=["Go", "Rust", "C++", "C#", ".NET"]),
+        SkillGroup(category="Practices", skills=["Kafka", "Load Testing", "Unit Testing", "A/B Testing"])])
     notes = rules.shape_skills(resume, analysis(must=["Go", "Kafka"]))
-    assert [g.skills for g in resume.skills] == [["Go", "C++", "C#", ".NET"], ["Kafka", "Unit Testing", "A/B Testing"]]
-    assert notes == ["Skills: left out what no bullet shows: Load Testing."]
+    # shown in another form: before Rust and Load Testing, the real tools no bullet shows, which stay last
+    assert [g.skills for g in resume.skills] == [["Go", "C++", "C#", ".NET", "Rust"],
+                                                 ["Kafka", "Unit Testing", "A/B Testing", "Load Testing"]]
+    assert notes == []
 
 
 def test_a_one_word_field_or_a_domain_shows_no_skill(profile):
     # 'accounts' is no 'Accounting' and 'engineers' no 'Engineering'; 'northwind.net' is a domain, not '.NET'
     resume = resume_of(profile, [["Grew enterprise accounts 23% and market share 4 points with 9 engineers",
                                   "Moved northwind.net to the Go order API for 450 partner stores"]], skills=[
-        SkillGroup(category="Practices", skills=["Go", "Accounting", "Marketing", "Engineering", ".NET"])])
+        SkillGroup(category="Practices", skills=[".NET", "Go", "Accounting", "Marketing", "Engineering"])])
     notes = rules.shape_skills(resume, analysis())
-    assert resume.skills[0].skills == ["Go"]
-    assert notes == ["Skills: left out what no bullet shows: Accounting, Marketing, Engineering, .NET."]
+    assert resume.skills[0].skills == ["Go", ".NET"]  # shown nowhere, .NET goes after Go; a real platform, it stays
+    assert notes == [("Skills: left out qualities, soft skills and fields that no bullet shows: Accounting, "
+                      "Marketing, Engineering.")]
 
 
 def test_when_no_bullet_shows_any_skill_the_list_stays_and_no_note_says_otherwise(profile):
@@ -428,6 +433,11 @@ def test_when_no_bullet_shows_any_skill_the_list_stays_and_no_note_says_otherwis
         SkillGroup(category="Languages", skills=["Rust", "Elixir"])])
     assert rules.shape_skills(resume, analysis(must=["Payments"])) == []
     assert [g.skills for g in resume.skills] == [["Kubernetes", "Terraform"], ["Rust", "Elixir"]]
+    # soft skills and fields alone: every item would go, so none does
+    resume.skills = [SkillGroup(category="Practices", skills=["Teamwork", "Communication"]),
+                     SkillGroup(category="Fields", skills=["Accounting"])]
+    assert rules.shape_skills(resume, analysis(must=["Payments"])) == []
+    assert [g.skills for g in resume.skills] == [["Teamwork", "Communication"], ["Accounting"]]
 
 
 def test_a_fourth_row_joins_the_third_and_the_rest_is_named(profile):
@@ -435,10 +445,19 @@ def test_a_fourth_row_joins_the_third_and_the_rest_is_named(profile):
     resume = resume_of(profile, [[shown]], skills=[
         SkillGroup(category=f"Row {r}", skills=[f"Tool{r * 6 + i}" for i in range(6)]) for r in range(5)])
     notes = rules.shape_skills(resume, analysis(keywords=["Tool29"]))
-    # the row with the posting's term first (its term leading), then the model's order; 18 items at most
+    # the row with the posting's term first (its term leading), then the model's order; the 4th and 5th rows' items
+    # join the 3rd while it fits one line, and the rest is named
     assert [g.category for g in resume.skills] == ["Row 4", "Row 0", "Row 1"]
-    assert resume.skills[0].skills[0] == "Tool29" and sum(len(g.skills) for g in resume.skills) == 18
-    assert notes == ["Skills: kept 3 rows, so left out Tool12, Tool13, Tool14, Tool15, Tool16, Tool17, Tool18, Tool19 and 4 more."]
+    assert resume.skills[0].skills == ["Tool29", "Tool24", "Tool25", "Tool26", "Tool27", "Tool28"]
+    third = resume.skills[2].skills
+    assert third == [f"Tool{i}" for i in range(6, 6 + len(third))] and len(third) > 6
+    style = design_style("Letter")
+    assert pdf.skills_row_lines(resume.skills, style) == [1, 1, 1]
+    resume.skills[2].skills = [*third, f"Tool{6 + len(third)}"]
+    assert pdf.skills_row_lines(resume.skills, style) == [1, 1, 2]  # the most that fit one line
+    rest = [f"Tool{i}" for i in range(6 + len(third), 24)]
+    assert notes == ["Skills: kept each row to one line, so left out " + ", ".join(rest[:8])
+                     + (f" and {len(rest) - 8} more" if len(rest) > 8 else "") + "."]
 
 
 # ------------------------------------------------------------------ the checks

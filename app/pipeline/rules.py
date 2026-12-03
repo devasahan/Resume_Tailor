@@ -6,8 +6,10 @@
   * fix_numbers: numbers as numerals and every figure written one way (numerals.py)
   * summary_trim: a summary sentence of self-praise ("Brings sound tradeoff judgment ..."), or a 4th sentence, goes
     unless it holds a must-have's only mention
-  * shape_skills: at most 3 rows, the posting's must-haves first; an item no summary or bullet shows goes, unless the
-    posting asks for it (job sites scan the skills list)
+  * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43): the posting's
+    terms first, its must-haves leading (job sites scan the skills list), then what the summary or a bullet shows,
+    then the related tools no bullet shows; a quality, soft skill or whole field goes unless the posting asks for it
+    or a bullet shows it
 
 and the checks that ask for the rewrite pass, or warn the admin, when the model broke one: weak opening verbs ("Used",
 "Supported", "Run"), bullets of 3 lines, a summary of 4 lines, self-praise, a summary that lists the skills, more than
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import re
 
+from ..render.pdf import items_on_one_line
 from ..schemas import FitStyle, JDAnalysis, Profile, Resume
 from . import tense
 from .facts import is_current
@@ -24,6 +27,7 @@ from .numerals import normal
 from .page_fit import design_style
 from .spelling import us_word
 from .validate import (
+    _QUALITY_WORDS,
     _sentence_pieces,
     evidence_text,
     has_figure,
@@ -334,7 +338,26 @@ def _rank(item: str, analysis: JDAnalysis | None) -> int:
     return 3
 
 
-MAX_SKILL_ITEMS = 18
+MAX_SKILL_ITEMS = 27  # 3 full rows of about 8 (prompt v43: 21-27 in total)
+SHOWN, RELATED = 3, 4  # in a row, after the posting's terms (_rank 0-2): what a bullet shows, then the rest
+# Soft skills and whole fields: something a person has or works in, not a tool or method they use. Like a quality
+# (validate._QUALITY_WORDS), one stays in the skills only when the posting asks for it or a bullet shows it
+_SOFT_OR_FIELD = re.compile(
+    r"(?:communication|leadership|teamwork|team\s+work|collaboration|problem[\s-]+solving|critical\s+thinking"
+    r"|time\s+management|attention\s+to\s+detail|adaptability|creativity|interpersonal|work\s+ethic"
+    r"|stakeholder\s+management|engineering|accounting|marketing|finance|sales|business)(?:\s+skills?)?",
+    re.IGNORECASE)
+
+
+def _no_tool(item: str) -> bool:
+    """A quality ('High-Quality Code'), a soft skill ('Communication', 'Teamwork') or a whole field ('Engineering',
+    'Accounting'): something a person is or works in, never a tool or method they use."""
+    return bool(_QUALITY_WORDS.search(item) or _SOFT_OR_FIELD.fullmatch(item.strip()))
+
+
+def _listed(items: list[str]) -> str:
+    """A note's list of items: the first 8, then how many more."""
+    return ", ".join(items[:8]) + (f" and {len(items) - 8} more" if len(items) > 8 else "")
 
 
 def _shown(evidence: str, item: str) -> bool:
@@ -364,54 +387,76 @@ def _shown(evidence: str, item: str) -> bool:
     return any(mentions(evidence, f"{head} {noun}".strip()) for noun in nouns)
 
 
-def shape_skills(resume: Resume, analysis: JDAnalysis | None = None) -> list[str]:
-    """The skills as the reviewer asked: an item no summary sentence or bullet shows is left out, unless the posting
-    asks for it (its must-haves, nice-to-haves and keywords stay for the job sites' scans); the posting's must-haves
-    come first, then its nice-to-haves, keywords and the rest, rows in the same order; at most 3 rows: a 4th row's
-    items join the 3rd, the posting's terms first, while the list holds at most 18 items. Changes the resume; returns
-    a note naming what was left out (when no item is shown, the list stays as it is)."""
+def _place(item: str, analysis: JDAnalysis | None, evidence: str) -> int | None:
+    """Where an item goes in its row: _rank's 0-2 for the posting's terms, SHOWN for what the summary or a bullet
+    shows, RELATED for a tool, platform or method no bullet shows; None for a quality, soft skill or whole field no
+    bullet shows and the posting does not ask for (_no_tool)."""
+    rank = _rank(item, analysis)
+    if rank < SHOWN or _shown(evidence, item):
+        return rank
+    return None if _no_tool(item) else RELATED
+
+
+def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitStyle | None = None) -> list[str]:
+    """The skills as the owner asked (prompt v43): at most 3 rows, each kept to one line as the PDF draws it at `style`
+    (the run's own; the design's sizes on Letter when not given), at most 27 items. A row lists the posting's
+    must-haves, then its nice-to-haves and keywords (they stay for the job sites' scans, shown or not), then what the
+    summary or a bullet shows, then the related tools, platforms and methods no bullet shows, the model's order within
+    each; the rows follow their first item in that order. A quality, soft skill or whole field ('High-Quality Code',
+    'Communication', 'Engineering') goes, unless the posting asks for it or a bullet shows it; when every item would
+    go, none does. A 4th row's items join the 3rd, in that order. A row too long for one line as the PDF draws it
+    (items_on_one_line) loses its last items, never its first; past 27 items, the least relevant go first, from the
+    row with the most. Changes the resume; returns notes naming what was left out."""
+    style = style or design_style("Letter")
     evidence = evidence_text(resume)
-    unshown: list[str] = []
+    placed = [(group, [(_place(item, analysis, evidence), item) for item in group.skills]) for group in resume.skills]
+    if all(place is None for _group, pairs in placed for place, _item in pairs):
+        placed = [(group, [(RELATED, item) for _place_, item in pairs]) for group, pairs in placed]
+    left_out = [item for _group, pairs in placed for place, item in pairs if place is None]
     rows = []
-    for group in resume.skills:
-        ranked = []
-        for item in group.skills:
-            rank = _rank(item, analysis)
-            if rank < 3 or _shown(evidence, item):
-                ranked.append((rank, item))
-            else:
-                unshown.append(item)
-        if ranked:
-            ranked.sort(key=lambda pair: pair[0])  # stable: the model's order within a rank
-            rows.append((min(rank for rank, _item in ranked), group, [item for _rank_, item in ranked]))
-    rows.sort(key=lambda row: row[0])
-    for _best, group, items in rows:
-        group.skills = items
-    groups = [group for _best, group, _items in rows]
-    crowded: list[str] = []
-    if len(groups) > MAX_SKILL_ROWS:
-        last, extra = groups[MAX_SKILL_ROWS - 1], [item for group in groups[MAX_SKILL_ROWS:] for item in group.skills]
-        groups = groups[:MAX_SKILL_ROWS]
-        total = sum(len(group.skills) for group in groups)
-        for item in sorted(extra, key=lambda item: _rank(item, analysis)):  # stable: the posting's terms first
-            if item.lower() in {i.lower() for group in groups for i in group.skills}:
-                continue
-            if _rank(item, analysis) < 3 or total < MAX_SKILL_ITEMS:
-                last.skills.append(item)
-                total += 1
-            else:
-                crowded.append(item)
-    if groups:
-        resume.skills = groups
-    else:
-        unshown = []  # nothing was left out
+    for group, pairs in placed:
+        kept = sorted(((place, item) for place, item in pairs if place is not None), key=lambda pair: pair[0])
+        if kept:  # sorted is stable: the model's order within a place
+            rows.append((group, kept))
+    if not rows:
+        return []
+    rows.sort(key=lambda row: row[1][0][0])  # by each row's first item, the model's order on a tie
+    if len(rows) > MAX_SKILL_ROWS:
+        last = rows[MAX_SKILL_ROWS - 1][1]
+        seen = {item.lower() for _group, kept in rows[:MAX_SKILL_ROWS] for _place_, item in kept}
+        for _group, kept in rows[MAX_SKILL_ROWS:]:
+            for place, item in kept:
+                if item.lower() not in seen:
+                    seen.add(item.lower())
+                    last.append((place, item))
+        last.sort(key=lambda pair: pair[0])
+        rows = rows[:MAX_SKILL_ROWS]
+    for group, kept in rows:
+        group.skills = [item for _place_, item in kept]
+    too_long: list[str] = []
+    for (_group, kept), count in zip(rows, items_on_one_line([group for group, _kept in rows], style)):
+        too_long += [item for _place_, item in kept[count:]]
+        del kept[count:]
+    over: list[str] = []
+    total = sum(len(kept) for _group, kept in rows)
+    while total > MAX_SKILL_ITEMS:  # every row keeps its first item, so a row of more than one gives
+        giving = [index for index, (_group, kept) in enumerate(rows) if len(kept) > 1]
+        if not giving:
+            break
+        # the row whose last item is least relevant, the one with the most items of those, the later on a tie
+        index = max(giving, key=lambda i: (rows[i][1][-1][0], len(rows[i][1]), i))
+        over.append(rows[index][1].pop()[1])
+        total -= 1
+    for group, kept in rows:
+        group.skills = [item for _place_, item in kept]
+    resume.skills = [group for group, _kept in rows]
     notes = []
-    if unshown:
-        notes.append("Skills: left out what no bullet shows: " + ", ".join(unshown[:8])
-                     + (f" and {len(unshown) - 8} more" if len(unshown) > 8 else "") + ".")
-    if crowded:
-        notes.append(f"Skills: kept {MAX_SKILL_ROWS} rows, so left out " + ", ".join(crowded[:8])
-                     + (f" and {len(crowded) - 8} more" if len(crowded) > 8 else "") + ".")
+    if left_out:
+        notes.append(f"Skills: left out qualities, soft skills and fields that no bullet shows: {_listed(left_out)}.")
+    if too_long:
+        notes.append(f"Skills: kept each row to one line, so left out {_listed(too_long)}.")
+    if over:
+        notes.append(f"Skills: kept {MAX_SKILL_ITEMS} items, so left out {_listed(over)}.")
     return notes
 
 

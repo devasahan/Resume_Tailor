@@ -630,6 +630,10 @@ class Sheet:
                            date_size, date_height)
             self.y += height
 
+    def values_lines(self, values: str, values_x: float) -> list[Line]:
+        """A skills row's values wrapped in their own column from `values_x` (one empty line for none)."""
+        return self.wrap([Run(values)], self.width - values_x, self.size) or [[]]
+
     def label_row(self, label: str, values: str, values_x: float) -> None:
         """A skills row: the label ('Languages:') from the left margin, the values in their own column from
         `values_x`, wrapping inside it. Real spaces fill the gap on every line of the row: a reader that groups text by
@@ -637,7 +641,7 @@ class Sheet:
         line with its row (a line starting at the values' column was read after the next row). The row stays on one
         page."""
         height = self.size * self.line
-        lines = self.wrap([Run(values)], self.width - values_x, self.size) or [[]]
+        lines = self.values_lines(values, values_x)
         self.keep(len(lines) * height)
         label_w = text_width(label, SEMIBOLD, self.size)
         space_w = text_width(" ", REGULAR, self.size)
@@ -922,29 +926,94 @@ def skills_column(groups: list[SkillGroup], size: float, width: float) -> float 
     return column + LABEL_GAP * size
 
 
+def skills_label(group: SkillGroup) -> str:
+    """A skills row's label as printed: the group's name and a colon ('Languages:')."""
+    return f"{group.category}:"
+
+
+def _in_line_runs(label: str, values: str) -> list[Run]:
+    """A skills row in line: its label (SemiBold, dark), then a space and its values."""
+    return [Run(label, weight=SEMIBOLD, color=INK), Run(" " + values)]
+
+
+def _row_lines(sheet: Sheet, label: str, values: str, values_x: float | None) -> int:
+    """How many lines a skills row takes on `sheet`, as draw_skills draws it: its values in their column from
+    `values_x` (Sheet.label_row), or, when `values_x` is None, the label and its values in line across the full width
+    (Sheet.para, from the left margin)."""
+    if values_x is None:
+        return len(sheet.wrap(_in_line_runs(label, values), sheet.width, sheet.size))
+    return len(sheet.values_lines(values, values_x))
+
+
 def draw_skills(sheet: Sheet, groups: list[SkillGroup], in_line: bool = False) -> None:
     """Each skills group on its own row: its label in a column, the values beside it; in line, the label and then the
     values across the full width, when `in_line` (FitStyle.inline_skills) or when the labels are too wide for a column
-    (skills_column)."""
+    (skills_column). skills_row_lines measures the rows the same way."""
     values_x = None if in_line else skills_column(groups, sheet.size, sheet.width)
     for index, group in enumerate(groups):
         if index:
             sheet.space(SKILLS_ROW_GAP * sheet.gap_unit)
-        label, values = f"{group.category}:", ", ".join(group.skills)
+        label, values = skills_label(group), ", ".join(group.skills)
         if values_x is not None:
             sheet.label_row(label, values, values_x)
             continue
-        runs = [Run(label, weight=SEMIBOLD, color=INK), Run(" " + values)]
+        runs = _in_line_runs(label, values)
         sheet.keep(sheet.para_height(runs))
         sheet.para(runs)
+
+
+def _resume_page(style: FitStyle, title: str = "", author: str = "", lang: str = "en-US") -> Sheet:
+    """An empty resume sheet at `style`: its paper, side margins (the top and bottom ones TOP_MARGIN of them), body
+    size and gaps."""
+    side = style.margin_in * 72
+    return Sheet(style.paper, side, style.font_pt, LINE, title, author, lang, top=TOP_MARGIN * side,
+                 spacing=style.spacing)
+
+
+def skills_row_lines(groups: list[SkillGroup], style: FitStyle) -> list[int]:
+    """How many lines each skills row takes on a resume laid out at `style`, measured as draw_skills draws it: the label
+    with its colon, the values in the labels' column (skills_column, from every row's label) or in line with the label
+    (at the ladder's very last step, FitStyle.inline_skills, or when the labels are too wide for a column), at the
+    style's size, margins and paper. No file is made."""
+    sheet = _resume_page(style)
+    values_x = None if style.inline_skills else skills_column(groups, sheet.size, sheet.width)
+    return [_row_lines(sheet, skills_label(group), ", ".join(group.skills), values_x) for group in groups]
+
+
+def _most_on_one_line(sheet: Sheet, label: str, items: list[str], values_x: float | None) -> int:
+    """How many of the row's first items fit on one line (see items_on_one_line)."""
+    def fits(count: int) -> bool:
+        return _row_lines(sheet, label, ", ".join(items[:count]), values_x) <= 1
+
+    if len(items) <= 1 or fits(len(items)):
+        return len(items)
+    if not fits(1):
+        return 1
+    low, high = 1, 2  # fits(low); high is the next count to try
+    while high < len(items) and fits(high):
+        low, high = high, min(2 * high, len(items))
+    while high - low > 1:  # fits(low) and not fits(high)
+        middle = (low + high) // 2
+        low, high = (middle, high) if fits(middle) else (low, middle)
+    return low
+
+
+def items_on_one_line(groups: list[SkillGroup], style: FitStyle) -> list[int]:
+    """For each skills row, how many of its first items fit on one line at `style`, measured as skills_row_lines
+    measures the rows (the column comes from every row's label): all of them when the row fits, else the most that
+    do, and at least 1 for a row that has any: a row whose first item alone does not fit (a label or an item too long
+    for one line) keeps it. More items never take fewer lines, so the most that fit is found by doubling and then
+    halving: a row is wrapped whole once, then at most about two lines' worth of its items a few times, however long
+    it is ('Python, Go, ...' x 500)."""
+    sheet = _resume_page(style)
+    values_x = None if style.inline_skills else skills_column(groups, sheet.size, sheet.width)
+    return [_most_on_one_line(sheet, skills_label(group), group.skills, values_x) for group in groups]
 
 
 def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> Sheet:
     """The resume laid out on pages: `pdf.page` pages, `last_page_fill()`, and the file from `finish()`."""
     p = resume.profile
-    side = style.margin_in * 72
-    sheet = Sheet(style.paper, side, style.font_pt, LINE, f"{p.name} - {document}", p.name,
-                  "en-GB" if document == "CV" else "en-US", top=TOP_MARGIN * side, spacing=style.spacing)
+    sheet = _resume_page(style, f"{p.name} - {document}", p.name, "en-GB" if document == "CV" else "en-US")
     size, unit = sheet.size, sheet.gap_unit  # unit: the gaps between the body's parts
 
     draw_header(sheet, p.name, resume.headline, p.contact, size)

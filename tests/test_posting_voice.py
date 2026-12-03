@@ -93,19 +93,23 @@ class CopiesThePosting(LLMClient):
     """First draft only: copies the posting's voice, repeats one of its phrases and lists a quality as a skill."""
 
     def __init__(self, inner):
-        self.inner, self.prompts = inner, []
+        self.inner, self.prompts, self.contexts, self.listed = inner, [], [], []
 
     async def generate_structured(self, **kwargs):
         self.prompts.append(kwargs["user"])
+        self.contexts.append(kwargs.get("context") or {})
         result = await self.inner.generate_structured(**kwargs)
         if RETRY_MARKER not in kwargs["user"] and kwargs["schema_name"] == "tailor_output":
             data = result.data
+            self.listed = [skill for group in data["sections"]["skills"] for skill in group["skills"]]
             data["jd_analysis"]["keywords"].append("modern software development")
             jobs = data["sections"]["experience"]
             jobs[0]["bullets"][0] = f"Refine your craft by leading weekly architecture reviews {LONG}"
             for job, index in ((jobs[0], 1), (jobs[1], 0), (jobs[1], 1)):
                 job["bullets"][index] = f"Brought modern software development practices to the data platform {LONG}"
-            data["sections"]["skills"][0]["skills"].append("High-Quality Code")
+            # first in the last row, before its related tools: kept as one of them, it would stay in the row or push
+            # one of them off a full one, so the test sees whether it left as a quality or only for room
+            data["sections"]["skills"][-1]["skills"].insert(0, "High-Quality Code")
         return result
 
 
@@ -117,8 +121,11 @@ def test_the_one_rewrite_pass_fixes_copied_posting_text(router, db, registry, pr
     feedback = client.prompts[1]
     assert "copy the posting's own voice" in feedback and "Refine your craft" in feedback
     assert "'modern software development' (3 times)" in feedback and "at most twice" in feedback
-    # a quality listed as a skill that no bullet shows has already left the skills, for free (rules.shape_skills)
+    # a quality listed as a skill that no bullet shows has already left the skills, for free (rules.shape_skills),
+    # as a quality: the first draft's other skills all stayed (see CopiesThePosting: a cut for room would show)
     assert "qualities, not skills" not in feedback
+    drafted = [skill for group in client.contexts[1]["draft"]["skills"] for skill in group["skills"]]
+    assert "High-Quality Code" not in drafted and sorted(drafted) == sorted(client.listed)
     assert "High-Quality Code" not in [skill for group in result.resume.skills for skill in group.skills]
     assert validate.posting_voice_problems(result.resume) == []
     assert validate.quality_skill_problems(result.resume) == []

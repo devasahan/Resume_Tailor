@@ -56,8 +56,10 @@ def test_system_prompt_rules_per_metrics_mode():
         assert "{{" not in text
         assert "years of experience EXACTLY as given in <candidate_facts>" in text
         assert "domains or industries" in text
-        # only what the bullets show (the one-page rule): no filler of related skills any more
-        assert "List only languages, tools, platforms and methods that the bullets or the summary show" in text
+        # the JD's most important skills, then the related tools the bullets' work needs (prompt v43), never filler
+        assert ("then the related tools, platforms and methods that the work in the candidate's bullets needs"
+                in text)
+        assert "No unrelated or trendy filler, no soft skills" in text
         assert "closely related skills that SUPPORT the required ones" not in text
     assert "realistic, conservative estimates" in estimate and "do NOT invent numbers" not in estimate
     assert "do NOT invent numbers" in strict and "realistic, conservative estimates" not in strict

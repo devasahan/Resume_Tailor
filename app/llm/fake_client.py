@@ -4,7 +4,8 @@ It builds generic but structurally valid output from the job description so the 
 mode, review, fit-to-one-page, export, history) can be tried before any API key exists. Its text
 is template-based and is NOT a measure of what real models write. Its bullets name only tools that each job
 could have used during its dates, are 15-22 words with a strong opening verb, in the present tense for the current
-job and the past tense for every other, as the prompt asks; its summary has 2-3 sentences and its skills 3 rows. As the
+job and the past tense for every other, as the prompt asks; its summary has 2-3 sentences, and its skills are 3 rows
+that each fill one line (v43): the posting's terms first, then related tools from a small fixed map (RELATED). As the
 prompt asks (v39), its titles climb into the posting's field (Junior Software Engineer, Software Engineer, Platform
 Engineer, AI Platform Engineer, Senior AI Platform Engineer), its headline and its summary's first words are the most
 recent title, and the current job names the post's most wanted programming language (Python for AI work when the post
@@ -33,7 +34,7 @@ from ..pipeline.facts import is_current, is_expired
 from ..pipeline.notes import clean_notes
 from ..pipeline.validate import dated_title, same_certification, usual_title
 from ..prompts import RETRY_MARKER
-from ..schemas import Company, JDAnalysis
+from ..schemas import Company, JDAnalysis, SkillGroup
 from .base import LLMClient, LLMResult, Usage
 from .registry import ModelSpec
 
@@ -51,6 +52,66 @@ VOCAB = [
 ]
 GENERIC = ["Communication", "Problem Solving", "Collaboration", "Documentation", "Process Improvement",
            "Stakeholder Management", "Planning", "Reporting"]
+# The related tools, platforms and methods the demo lists after the posting's terms (prompt v43): what the work around
+# a term usually needs, a small fixed map (a real model knows far more). An item it adds brings its own too (Python
+# brings FastAPI, which brings SQLAlchemy).
+RELATED = {
+    "Python": ("FastAPI", "Pydantic", "pytest"),
+    "FastAPI": ("Pydantic", "SQLAlchemy"),
+    "SQL": ("PostgreSQL",),
+    "PostgreSQL": ("SQL",),
+    "MySQL": ("SQL",),
+    "Docker": ("Docker Compose",),
+    "Kubernetes": ("Helm",),
+    "AWS": ("Amazon S3", "AWS Lambda"),
+    "Git": ("GitHub Actions",),
+    "CI/CD": ("GitHub Actions",),
+    "REST APIs": ("OpenAPI",),
+    "Kafka": ("Kafka Connect",),
+    "Machine Learning": ("scikit-learn", "MLflow"),
+    "PyTorch": ("NumPy",),
+    "Pandas": ("NumPy",),
+    "Spark": ("PySpark",),
+    "Airflow": ("dbt",),
+    "Snowflake": ("dbt",),
+    "Linux": ("Bash",),
+    "Java": ("Spring Boot",),
+    "Go": ("gRPC",),
+    "JavaScript": ("TypeScript",),
+    "React": ("TypeScript", "Jest"),
+    "Agile": ("Scrum", "Jira"),
+}
+SKILL_ROWS = ("Core Skills", "Tools and Platforms", "Practices")
+MOST_IN_A_ROW = 9  # 27 in all, the most the prompt asks for
+
+
+def with_related(listed: list[str]) -> list[str]:
+    """The listed items, then the related ones RELATED gives for each of them and for each one it adds, once each:
+    ['Python', 'Docker'] -> Python, Docker, FastAPI, Pydantic, pytest, Docker Compose, SQLAlchemy."""
+    items = list(dict.fromkeys(listed))
+    seen = {item.lower() for item in items}
+    for item in items:  # grows while it is read: an added item's own related items come after
+        for extra in RELATED.get(item, ()):
+            if extra.lower() not in seen:
+                seen.add(extra.lower())
+                items.append(extra)
+    return items
+
+
+def skill_rows(items: list[str], paper: str = "Letter") -> list[dict]:
+    """The demo's skills rows (SKILL_ROWS), each filled with the next items while they fit on one line as the app prints
+    them at the design's sizes on the run's paper, at most MOST_IN_A_ROW: as full as the prompt asks (v43)."""
+    from ..pipeline.page_fit import design_style  # late, as in fits_era
+    from ..render.pdf import items_on_one_line
+
+    style = design_style(paper)
+    groups = [SkillGroup(category=name, skills=[]) for name in SKILL_ROWS]  # every label sets the values' column
+    start = 0
+    for index, group in enumerate(groups):
+        group.skills = items[start:start + MOST_IN_A_ROW]
+        group.skills = group.skills[:items_on_one_line(groups, style)[index]]
+        start += len(group.skills)
+    return [{"category": group.category, "skills": group.skills} for group in groups if group.skills]
 STOP = {"The", "And", "With", "You", "Our", "We", "This", "That", "Will", "Have", "For", "Are", "Your",
         "From", "About", "Join", "Experience", "Requirements", "Responsibilities", "Role", "Team",
         "Company", "Job", "Work", "Years", "Strong", "Ability", "Must", "Preferred", "Required"}
@@ -501,13 +562,12 @@ class FakeClient(LLMClient):
         must = [term for term in keywords if count(shown, term) >= 2 or (term == language and count(shown, term))]
         if language in must[6:]:
             must = must[:5] + [language] + [term for term in must[5:] if term != language]
-        # at most 3 rows of 6, the posting's own keywords (the must-haves first), as the prompt asks; the current job's
-        # language too, when the posting's keywords lack it
+        # 3 rows that each fill one line, as the prompt asks (v43): the posting's own keywords (the must-haves first)
+        # and the current job's language when they lack it, then the related tools the work needs
         listed = must + [term for term in keywords if term not in must] or k[:6]
         if language and language not in listed:
             listed = [language] + listed
-        groups = [{"category": name, "skills": listed[i:i + 6]}
-                  for name, i in (("Core Skills", 0), ("Tools and Platforms", 6), ("Practices", 12)) if listed[i:i + 6]]
+        groups = skill_rows(with_related(listed), ctx.get("paper") or "Letter")
         return {
             "jd_analysis": {
                 "company": guess_company(jd),

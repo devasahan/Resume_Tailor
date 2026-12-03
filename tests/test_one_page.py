@@ -192,7 +192,12 @@ def test_a_demo_run_fits_one_page_at_the_design_size_without_a_rewrite(router, d
                                     save=False))
     assert result.status == "ok" and result.pages == 1 and result.page_target == 1 and result.fits
     assert result.style == design_style("Letter") and (result.style.font_pt, result.style.margin_in) == LADDER[0]
-    assert result.retries == 0 and not any(n.startswith(("Removed", "Font reduced")) for n in result.notes)
+    assert result.retries == 0 and not any(n.startswith(("Font reduced", "The model shortened")) for n in result.notes)
+    # at most the one bullet a draft as long as its plan loses by design (planned_removals): the demo's 3 full skills
+    # rows (prompt v43) fill the plan's 3 lines
+    target, plan = plan_pages(profile, "Letter", date.today(), job_relevance(profile, jd))
+    kept = sum(len(e.bullets) for e in result.resume.experience)
+    assert sum(plan) - kept <= page_fit.planned_removals(profile, plan, target)
     names = [name for name, _seconds in result.timing.steps]
     assert names.index("layout") < names.index("pdf")
 
@@ -379,11 +384,12 @@ def unchanged(resume: Resume) -> dict:
 def test_a_tick_and_an_untick_leave_no_stale_or_repeated_fit_notes(client):
     """A tick that removes bullets notes them; the untick that brings them back drops that note, and a tick again
     notes them once. A hand edit keeps the last tick's note: those bullets are still off the resume. Other notes
-    stay."""
+    stay, among them the note of the bullets the run's own fit removed when it was made (those stay off too)."""
     db = client.app.state.db
     db.set_settings({"certifications_section": True})
     run_id = tailor_request(client, profile_id=upload(client)["id"]).json()["run_id"]
     saved = db.get_run(run_id)
+    made = fit_notes(saved.notes)  # its own fit's, if any: a draft as long as its plan loses one bullet by design
     have = [row.have for row in saved.certifications]
     four = saved.resume.model_copy(deep=True)
     four.certifications = validate.printed_certifications(
@@ -400,19 +406,20 @@ def test_a_tick_and_an_untick_leave_no_stale_or_repeated_fit_notes(client):
         ticked = ticks(client, run_id, [True] * len(have)).json()
         assert ticked["message_kind"] == "warn"
         notes = db.get_run(run_id).notes
-        [note] = fit_notes(notes)
-        assert re.match(r"Removed \d+ bullet\(s\) to fit one page: ", note), notes
+        *kept, note = fit_notes(notes)
+        assert kept == made and re.match(r"Removed \d+ bullet\(s\) to fit one page: ", note), notes
         assert len(notes) == len(set(notes)) and "Removed a repeated word: 'the the'." in notes
         back = ticks(client, run_id, have).json()
         assert back["message"] == "The bullets removed earlier are back."
         notes = db.get_run(run_id).notes
-        assert fit_notes(notes) == [] and "Removed a repeated word: 'the the'." in notes, notes
+        assert fit_notes(notes) == made and "Removed a repeated word: 'the the'." in notes, notes
     ticks(client, run_id, [True] * len(have))
-    [ticked_note] = fit_notes(db.get_run(run_id).notes)
+    *kept, ticked_note = fit_notes(db.get_run(run_id).notes)
+    assert kept == made
     edited = client.put(f"/api/runs/{run_id}/resume", json=unchanged(db.get_run(run_id).resume))
     assert edited.status_code == 200, edited.text
     notes = db.get_run(run_id).notes
-    assert fit_notes(notes) == [ticked_note] and "Removed a repeated word: 'the the'." in notes, notes
+    assert fit_notes(notes) == [*made, ticked_note] and "Removed a repeated word: 'the the'." in notes, notes
 
 
 # ------------------------------------------------------------------ second review fixes (fit)
@@ -557,6 +564,8 @@ def test_a_tick_that_removes_nothing_and_a_hand_edit_keep_the_note_of_removed_bu
     saved = db.get_run(run_id)
     made = "Removed 2 bullet(s) to fit one page: Northwind Labs: Rebuilt the partner order sync in Go with retries..."
     saved.notes = [*saved.notes, made, "Removed a repeated word: 'the the'."]  # as the fit wrote it when it was made
+    # with the note the run's own fit wrote, if any (a draft as long as its plan loses one bullet by design)
+    made_notes = fit_notes(saved.notes)
     saved.resume.experience[0].bullets.pop()  # room for one more certification: the plan fills the page
     db.update_run(saved)
     have = [row.have for row in saved.certifications]
@@ -565,11 +574,11 @@ def test_a_tick_that_removes_nothing_and_a_hand_edit_keep_the_note_of_removed_bu
     assert ticked.status_code == 200, ticked.text
     run = db.get_run(run_id)
     assert [len(e.bullets) for e in run.resume.experience] == counts and not ticked.json().get("message")
-    assert fit_notes(run.notes) == [made] and "Removed a repeated word: 'the the'." in run.notes, run.notes
+    assert fit_notes(run.notes) == made_notes and "Removed a repeated word: 'the the'." in run.notes, run.notes
     edited = client.put(f"/api/runs/{run_id}/resume", json=unchanged(run.resume))
     assert edited.status_code == 200, edited.text
     notes = db.get_run(run_id).notes
-    assert fit_notes(notes) == [made] and "Removed a repeated word: 'the the'." in notes, notes
+    assert fit_notes(notes) == made_notes and "Removed a repeated word: 'the the'." in notes, notes
 
 
 def test_a_hand_edit_keeps_an_older_runs_note_of_removed_bullets(client):

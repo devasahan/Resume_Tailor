@@ -480,9 +480,10 @@ def test_run_checks_flag_the_posts_language_only_on_new_runs(profile):
 def test_the_skills_keep_the_language_the_bullets_show(profile):
     elixir = "Write the evaluation runner in Elixir for the assistant platform, cutting failed releases from 41 to 28."
     resume = current_job_resume(profile, [elixir, NO_LANGUAGE[1]])
-    resume.skills = [SkillGroup(category="Languages", skills=["Elixir", "Haskell"])]
+    resume.skills = [SkillGroup(category="Languages", skills=["Haskell", "Elixir"])]
     rules.shape_skills(resume, posting(must=["RAG"]))
-    assert resume.skills[0].skills == ["Elixir"]  # shown in a bullet: kept, though the post does not ask for it
+    # shown in a bullet: kept first, though the post does not ask for it; Haskell, a language no bullet shows, after it
+    assert resume.skills[0].skills == ["Elixir", "Haskell"]
 
 
 def test_the_prompt_asks_for_the_posts_language_at_the_current_job():
@@ -802,5 +803,5 @@ def test_a_post_for_work_not_built_in_code_asks_for_no_language(router, db):
     assert not any("programming language" in w for w in result.ats_warnings)
 
 
-def test_the_prompt_version_is_v42():
-    assert PROMPT_VERSION == "v42"
+def test_the_prompt_version_is_v43():
+    assert PROMPT_VERSION == "v43"

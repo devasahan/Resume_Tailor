@@ -2091,13 +2091,32 @@ def rule_language(resume: Resume, analysis: JDAnalysis | None, jd: str = "", hin
     return next((language for language in shown if languages.names(hints, language)), shown[0])
 
 
-def ats_lint(resume: Resume, page_target: int = 1) -> list[str]:
-    """Format and length warnings, by the limits of the prompt the run was made with: the one-page rules (prompt v38),
-    or, for a run saved before them (`page_target` 0, prompt v36), that prompt's own, so its notes stay as they
-    were."""
+FULL_SKILL_ROWS = 43  # prompt v43: 3 skills rows that each fill one line, about 24 items (21-27)
+
+
+def full_skill_rows(prompt_version: str | None) -> bool:
+    """Whether a run was made with prompt v43 or later, which fills 3 skills rows ('v43', 'v44'); None: a new run, made
+    with the current prompt. A version the app cannot read ('' in very old runs, or a number of more than 6 digits)
+    is an older one."""
+    if prompt_version is None:
+        return True
+    number = re.fullmatch(r"v(\d{1,6})", prompt_version.strip())
+    return number is not None and int(number.group(1)) >= FULL_SKILL_ROWS
+
+
+def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = None) -> list[str]:
+    """Format and length warnings, by the limits of the prompt the run was made with (`prompt_version`; None: the
+    current one): the one-page rules (prompt v38), with about 24 skills in 3 full rows since prompt v43 and 12-18
+    before it, or, for a run saved before them (`page_target` 0, prompt v36), that prompt's own, so its notes stay as
+    they were."""
     old = page_target == 0
     short, long, aim = (55, 95, "60-85") if old else (MIN_SUMMARY_WORDS, 60, SUMMARY_AIM)
-    fewest, most, skills_aim = (12, 40, "roughly 24-32") if old else (8, 24, "12-18 in at most 3 rows")
+    if old:
+        fewest, most, skills_aim = 12, 40, "roughly 24-32"
+    elif full_skill_rows(prompt_version):
+        fewest, most, skills_aim = 18, 27, "about 24 in 3 full rows"
+    else:
+        fewest, most, skills_aim = 8, 24, "12-18 in at most 3 rows"
     longest, bullet_aim = (36, "") if old else (26, " (aim for 15-22)")
     warnings: list[str] = []
     if word_count(resume.headline) > 14:

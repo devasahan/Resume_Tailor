@@ -120,6 +120,10 @@ def test_the_fix_round_asks_only_for_the_changes(router, db, registry, profile, 
     assert fix_ask["schema_name"] == "tailor_revision" and fix_ask["system"] == first_ask["system"]
     assert len(fix_answer["bullets"]) == 4 and fix_answer["headline"] == fix_answer["summary"] == ""
     assert fix_answer["skill_changes"] == []  # 'High-Quality Code' already left the skills (rules.shape_skills)
+    listed = [skill for group in first_answer["sections"]["skills"] for skill in group["skills"]]
+    drafted = [skill for group in fix_ask["context"]["draft"]["skills"] for skill in group["skills"]]
+    # it alone left, as a quality: CopiesThePosting puts it where a cut for room would show
+    assert sorted(drafted) == sorted(s for s in listed if s != "High-Quality Code")
     assert len(json.dumps(fix_answer)) < len(json.dumps(first_answer)) / 3  # far less to write
     assert "modern software development" in result.analysis.keywords  # the first draft's analysis is kept
     assert validate.posting_voice_problems(result.resume) == []
