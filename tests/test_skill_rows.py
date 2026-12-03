@@ -3,8 +3,10 @@ important skills come first, then the related tools, platforms and methods that 
 each row to one line as the PDF draws it (the label with its colon, the labels' column or in line, the paper, the size
 it is printed at), keeps a posting term cut for room in the room left on its line or moves it to another row in place
 of related tools, keeps a related tool no bullet shows, and still leaves out qualities, soft skills, whole fields and
-certifications; the notes name what it left out or moved, after the rewrite pass too. Every person, employer and
-product here is invented."""
+certifications; the notes name what it left out or moved, after the rewrite pass too. Since prompt v44 the items are
+short names and the first row is "Languages": a long phrase from the post ("Voice Agent Evaluation") leaves the skills
+when a bullet shows it, else it goes last in its row, and code puts the Languages row first, or makes one from the
+items that are only a language name. Every person, employer and product here is invented."""
 import asyncio
 import io
 
@@ -15,6 +17,7 @@ from app.llm.base import LLMClient
 from app.llm.fake_client import FakeClient
 from app.pipeline import rules, validate
 from app.pipeline.fit import styles
+from app.pipeline.languages import only_language
 from app.pipeline.page_fit import _PLAN_SKILLS, design_style
 from app.pipeline.tailor import first_draft_notes, run_checks, run_tailor
 from app.prompts import PROMPT_VERSION, tailor_system
@@ -128,10 +131,33 @@ def test_the_prompt_asks_for_three_full_rows_of_about_24_skills():
     # no longer only what a bullet shows, in the rule or in the check before answering
     assert "never an item no bullet supports" not in text and "12-18 items" not in text
     assert "the skills hold only what the bullets or the summary show" not in text
-    assert ("and that the skills fill 3 rows of about 8 items: the JD's most important skills first, then the related "
-            "tools the work in the bullets needs.") in text
+    assert ("and that the skills fill 3 rows of about 8 short names, the Languages row first: the JD's most important "
+            "skills first, then the related tools the work in the bullets needs.") in text  # v44: short names
     assert "a must-have listed only in SKILLS does not count" in text  # unchanged: a listed skill is not shown
-    assert PROMPT_VERSION == "v43"
+    assert PROMPT_VERSION == "v44"
+
+
+def test_the_prompt_asks_for_a_languages_row_first_and_short_names():
+    """Prompt v44: the first row is 'Languages' (the work's languages, then their frameworks), every item a short name
+    of 1-3 words, never a phrase that describes work (the bullets show those), and the other two groups named
+    plainly; the rest of the rule stays as it was."""
+    text = tailor_system("estimate")
+    assert ("SKILLS: exactly 3 groups (rows), each filled to one full line: about 8 items a row, 21-27 in total "
+            "(shorter names fit more; the app keeps each row to one line). The first row is \"Languages\": the "
+            "programming and query languages the work uses (the JD's first) and their main frameworks and libraries "
+            "(for example \"Python, SQL, TypeScript, FastAPI, Pydantic, pandas\"). Each item is a short name of one to "
+            "three words, the way people list skills on a resume: a language, framework, library, tool, platform or "
+            "method (Python, FastAPI, OpenAI, LangGraph, PostgreSQL, RAG); a product keeps its full official name "
+            "(\"Google Kubernetes Engine\"). Never a phrase that describes work or a concept from the JD (\"Voice "
+            "Agent Evaluation\", \"AI System Evaluation\", \"LLM Tool Use\"): the bullets show those (see ATS "
+            "WORDING), so list the tools that work uses, or its short keyword (\"LLM Evals\"). Name the other two "
+            "groups plainly (\"Cloud and Data\", \"Practices\"). Order the groups, and the items in each, by "
+            "relevance to the JD: first the JD's most important skills") in text
+    assert "Group names are plain" not in text
+    assert ("Every item is something a person uses or does: a language, tool, platform or method (for example "
+            "Test-Driven Development, Pair Programming)") in text  # the rest of the rule word for word
+    assert "ATS WORDING: an ATS matches words, not meaning." in text  # the rule it points to
+    assert PROMPT_VERSION == "v44"
 
 
 # ------------------------------------------------------------------ what stays, and in what order
@@ -160,8 +186,9 @@ def test_qualities_soft_skills_and_whole_fields_still_go_unless_asked_for_or_sho
         "High-Quality Code", "Communication", "Teamwork", "Python", "Engineering", "Accounting", "Pydantic",
         "Scalable Systems", "Marketing", "Leadership", "Collaboration", "Stakeholder Management"])])
     notes = rules.shape_skills(resume, posting(must=["Python"], keywords=["Collaboration"]))
-    # the post asks for Collaboration: it stays; a related tool stays after the shown ones
-    assert listed(resume) == [["Python", "Collaboration", "Pydantic"]]
+    # the post asks for Collaboration: it stays; a related tool stays after the shown ones (and Python, only a
+    # language, makes the Languages row at the top, prompt v44)
+    assert listed(resume) == [["Python"], ["Collaboration", "Pydantic"]]
     assert notes == [("Skills: left out qualities, soft skills and fields that no bullet shows: High-Quality Code, "
                       "Communication, Teamwork, Engineering, Accounting, Scalable Systems, Marketing, Leadership "
                       "and 1 more.")]
@@ -169,7 +196,7 @@ def test_qualities_soft_skills_and_whole_fields_still_go_unless_asked_for_or_sho
                                        "review rounds from 4 to 2.")
     resume.skills = [SkillGroup(category="Practices", skills=["Leadership", "Pydantic", "Python"])]
     assert rules.shape_skills(resume, posting(must=["Python"])) == []
-    assert listed(resume) == [["Python", "Leadership", "Pydantic"]]  # a bullet shows it: it stays, as before
+    assert listed(resume) == [["Python"], ["Leadership", "Pydantic"]]  # a bullet shows it: it stays, as before
 
 
 def test_a_fourth_row_joins_the_third_the_posts_terms_first():
@@ -361,6 +388,7 @@ def test_the_checks_read_each_run_by_its_own_prompt():
         return [w for w in result.ats_warnings if "skills listed" in w]
 
     assert checked("v43") == ["16 skills listed (aim for about 24 in 3 full rows)."]
+    assert checked("v44") == checked(PROMPT_VERSION) == checked("v43")  # the current prompt keeps v43's aim
     assert checked("v42") == []  # saved before: its own aim
 
 
@@ -428,7 +456,7 @@ def test_a_demo_run_fills_3_rows_with_about_24_skills_and_keeps_its_page(router,
     assert [exp.bullets for exp in result.resume.experience] == [exp.bullets for exp in old.resume.experience]
     assert (result.resume.summary, result.resume.headline, result.pages, result.retries, result.style) == (
         old.resume.summary, old.resume.headline, old.pages, old.retries, old.style)
-    assert result.prompt_version == "v43"
+    assert result.prompt_version == "v44"
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
@@ -443,7 +471,12 @@ def test_the_demo_lists_the_posts_terms_then_related_tools(router, db, paper):
     terms = [*result.analysis.must_have_skills, *result.analysis.nice_to_have_skills, *result.analysis.keywords]
     posts = [item for item in items if any(item.lower() == term.lower() for term in terms)]
     related = [item for item in items if item not in posts]
-    assert items[:len(result.analysis.must_have_skills)] == result.analysis.must_have_skills  # the must-haves lead
+    # the Languages row first (prompt v44): the post's language and SQL lead it; the other must-haves lead the rows
+    # after it
+    first, *others = result.resume.skills
+    must = [term for term in result.analysis.must_have_skills if term not in first.skills]
+    assert first.category == "Languages" and first.skills[:2] == ["Python", "SQL"]
+    assert [item for group in others for item in group.skills][:len(must)] == must and must
     assert len(posts) >= 9 and {"Pydantic", "Docker Compose", "Helm"} <= set(related)
     assert 21 <= len(items) <= 27 and len(result.resume.skills) == 3
     # each related tool is flagged for the person to keep only if they have it
@@ -498,7 +531,7 @@ SOFT_PADDING = ["Technical Leadership", "Cross-functional Collaboration", "Mento
 def test_soft_skills_traits_and_fields_in_other_words_still_go(item):
     resume = resume_with([SkillGroup(category="Practices", skills=["Python", item, "Pydantic"])])
     notes = rules.shape_skills(resume, posting(must=["Python"]))
-    assert listed(resume) == [["Python", "Pydantic"]]  # the related tool stays
+    assert listed(resume) == [["Python"], ["Pydantic"]]  # the related tool stays; Python makes the Languages row
     assert notes == [f"Skills: left out qualities, soft skills and fields that no bullet shows: {item}."]
 
 
@@ -509,18 +542,21 @@ def test_soft_skills_traits_and_fields_in_other_words_still_go(item):
 def test_a_tool_or_method_whose_name_has_a_soft_word_stays(item):
     resume = resume_with([SkillGroup(category="Practices", skills=["Python", item, "Pydantic"])])
     assert rules.shape_skills(resume, posting(must=["Python"])) == []
-    assert listed(resume) == [["Python", item, "Pydantic"]]
+    # it stays; Python makes the Languages row, and 'Site Reliability Engineering', 3 words that end with a noun of
+    # work, is a phrase no bullet shows: after the related tool (prompt v44)
+    stays = ["Pydantic", item] if item == "Site Reliability Engineering" else [item, "Pydantic"]
+    assert listed(resume) == [["Python"], stays]
 
 
 def test_a_soft_skill_the_posting_asks_for_or_a_bullet_shows_stays():
     resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Pydantic", "Technical Leadership"])])
     assert rules.shape_skills(resume, posting(must=["Python"], keywords=["leadership"])) == []
-    assert listed(resume) == [["Python", "Technical Leadership", "Pydantic"]]  # the post asks for leadership
+    assert listed(resume) == [["Python"], ["Technical Leadership", "Pydantic"]]  # the post asks for leadership
     resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Pydantic", "Mentoring"])])
     resume.experience[0].bullets[1] = ("Lead weekly mentoring sessions for 6 engineers on the order service, cutting "
                                        "review rounds from 4 to 2.")
     assert rules.shape_skills(resume, posting(must=["Python"])) == []
-    assert listed(resume) == [["Python", "Mentoring", "Pydantic"]]  # a bullet shows it: before the related tool
+    assert listed(resume) == [["Python"], ["Mentoring", "Pydantic"]]  # a bullet shows it: before the related tool
 
 
 class SoftPadding(LLMClient):
@@ -560,7 +596,7 @@ def test_a_certification_the_run_does_not_name_never_stays_as_a_related_skill(it
     resume = resume_with([SkillGroup(category="Cloud and Data", skills=["Python", item, "Pydantic"])])
     assert validate.remove_certification_skills(resume, []) == []  # not one of the run's names
     notes = rules.shape_skills(resume, posting(must=["Python"]))
-    assert listed(resume) == [["Python", "Pydantic"]]  # the related tool stays
+    assert listed(resume) == [["Python"], ["Pydantic"]]  # the related tool stays; Python makes the Languages row
     assert notes == [f"Skills: left out certifications that no bullet shows: {item}."]
 
 
@@ -571,23 +607,24 @@ def test_a_certification_the_run_does_not_name_never_stays_as_a_related_skill(it
 def test_a_tool_or_method_that_shares_a_word_with_a_certification_stays(item):
     resume = resume_with([SkillGroup(category="Practices", skills=["Python", item, "Pydantic"])])
     assert rules.shape_skills(resume, posting(must=["Python"])) == []
-    assert listed(resume) == [["Python", item, "Pydantic"]]
+    # it stays; Python makes the Languages row, and so does C++, only a language name too (prompt v44)
+    assert listed(resume) == ([["Python", "C++"], ["Pydantic"]] if item == "C++" else [["Python"], [item, "Pydantic"]])
 
 
 def test_a_certification_word_the_posting_asks_for_or_a_bullet_shows_stays_and_each_kind_has_its_note():
     resume = resume_with([SkillGroup(category="Ad Tech", skills=["Python", "Pydantic", "PMP"])])
     assert rules.shape_skills(resume, posting(must=["Python"], keywords=["PMP"])) == []  # a private marketplace
-    assert listed(resume) == [["Python", "PMP", "Pydantic"]]
+    assert listed(resume) == [["Python"], ["PMP", "Pydantic"]]  # Python makes the Languages row (prompt v44)
     resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Pydantic", "Professional Services"])])
     resume.experience[0].bullets[1] = ("Move 9 Professional Services onboarding jobs to the order service, cutting "
                                        "setup time for new merchants from 6 days to 2.")
     assert rules.shape_skills(resume, posting(must=["Python"])) == []
-    assert listed(resume) == [["Python", "Professional Services", "Pydantic"]]  # a bullet shows it
+    assert listed(resume) == [["Python"], ["Professional Services", "Pydantic"]]  # a bullet shows it
     resume = resume_with([SkillGroup(category="Practices", skills=["Python", "Communication", "CKA", "Pydantic"])])
     assert rules.shape_skills(resume, posting(must=["Python"])) == [
         "Skills: left out qualities, soft skills and fields that no bullet shows: Communication.",
         "Skills: left out certifications that no bullet shows: CKA."]
-    assert listed(resume) == [["Python", "Pydantic"]]
+    assert listed(resume) == [["Python"], ["Pydantic"]]
 
 
 CERTIFICATIONS = ["CKA", "CKAD", "PMP", "CISSP", "CompTIA Security+", "Azure Fundamentals"]
@@ -946,3 +983,245 @@ def test_rows_stay_on_one_line_at_the_smaller_step_a_long_career_is_printed_at(r
     assert drawn_rows(result.resume, style) == [1, 1, 1]
     lines = pdf_skill_lines(result.resume, style)
     assert [line.split(": ", 1)[0] for line in lines] == [group.category for group in rows]
+
+
+# ------------------------------------------------------------------ prompt v44: short names, phrases in the bullets
+@pytest.mark.parametrize("item", [
+    "Voice Agent Evaluation", "AI System Evaluation", "LLM Tool Use", "Large Language Models", "Large Language Model",
+    "Real-Time Voice Agents", "Cloud Cost Optimisation", "REST API Design"])
+def test_a_phrase_that_describes_work_is_no_name(item):
+    """3 words or more (a hyphenated word counts once) that end with a general noun of work, and no word with a digit
+    or a capital inside it: a phrase from the post, which the bullets show."""
+    assert rules._concept(item)
+
+
+@pytest.mark.parametrize("item", [
+    "Regression Testing", "Google Kubernetes Engine", "Microsoft SQL Server", "GitHub Actions", "Speech-to-Text",
+    "Amazon Web Services", "Test-Driven Development", "Retrieval-Augmented Generation", "Infrastructure as Code",
+    "Route 53 Health Monitoring", "PostgreSQL Schema Design", "LLM Evals", "Python", ""])
+def test_a_name_is_no_phrase(item):
+    """Fewer than 3 words, another last word, or a word with a digit or a capital inside it (a product's or a maker's
+    name): the short name of a tool, platform or method."""
+    assert not rules._concept(item)
+
+
+VOICE_MUST = ["Python", "SQL", "Voice Agent Evaluation", "AI System Evaluation", "Large Language Models",
+              "LLM Tool Use", "OpenAI", "Docker"]
+VOICE_BULLETS = [
+    ("Build the voice agent evaluation suite in Python that replays 3,142 recorded calls before every release, cutting "
+     "failed launches from 9 to 2."),
+    ("Design LLM tool use for the call assistant on large language models from OpenAI, letting agents book 41% of "
+     "callbacks without a person."),
+]
+
+
+def voice_resume(skills: list[SkillGroup]) -> Resume:
+    """resume_with, the current job's bullets showing three of a voice post's phrases ('voice agent evaluation', 'LLM
+    tool use', 'large language models'), never 'AI system evaluation'."""
+    resume = resume_with(skills)
+    resume.experience[0].bullets = list(VOICE_BULLETS)
+    return resume
+
+
+def test_a_phrase_a_bullet_shows_leaves_the_skills_with_its_note():
+    resume = voice_resume([SkillGroup(category="AI and LLMs", skills=[
+        "Voice Agent Evaluation", "OpenAI", "LLM Tool Use", "LangGraph", "AI System Evaluation", "Langfuse"])])
+    notes = rules.shape_skills(resume, posting(must=VOICE_MUST))
+    # the post's must-have, the related tools, then the phrase no bullet shows: last, though the post requires it
+    assert listed(resume) == [["OpenAI", "LangGraph", "Langfuse", "AI System Evaluation"]]
+    assert notes == ["Skills: left out phrases the bullets already show: Voice Agent Evaluation, LLM Tool Use."]
+    resume.summary += " Leads AI system evaluation for 9 voice agents."  # the summary shows it: it leaves too
+    assert rules.shape_skills(resume, posting(must=VOICE_MUST)) == [
+        "Skills: left out phrases the bullets already show: AI System Evaluation."]
+    assert listed(resume) == [["OpenAI", "LangGraph", "Langfuse"]]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_phrase_no_bullet_shows_goes_last_and_a_full_row_cuts_it_first(paper):
+    """A must-have phrase no bullet shows stays only while its row has room: after the related tools, so the line cuts
+    it before any of them, and it never takes their place in another row as one of the post's terms would."""
+    style = design_style(paper)
+    tools = ["OpenAI", "LangGraph", "Langfuse", "Deepgram", "pgvector", "Twilio", "LiveKit"]
+    practices = ["CI/CD", "Code Review", "Helm"]
+    resume = voice_resume([SkillGroup(category="AI and LLMs", skills=["AI System Evaluation", *tools]),
+                           SkillGroup(category="Practices", skills=list(practices))])
+    notes = rules.shape_skills(resume, posting(must=VOICE_MUST), style)
+    assert listed(resume) == [tools, practices]  # every tool stays, and no related tool gave way
+    assert notes == ["Skills: kept each row to one line, so left out AI System Evaluation."]
+    assert drawn_rows(resume, style) == [1, 1]
+    resume.skills[0].skills.append("AI System Evaluation")
+    assert drawn_rows(resume, style) == [2, 1]  # it did not fit
+
+
+def test_when_every_item_would_go_none_does():
+    """A row of only phrases the bullets show, and soft skills: the section is never left empty."""
+    resume = voice_resume([SkillGroup(category="AI", skills=["Voice Agent Evaluation", "Communication",
+                                                             "LLM Tool Use"])])
+    assert rules.shape_skills(resume, posting(must=VOICE_MUST)) == []
+    assert listed(resume) == [["Communication", "Voice Agent Evaluation", "LLM Tool Use"]]
+
+
+# ------------------------------------------------------------------ prompt v44: the Languages row first
+@pytest.mark.parametrize("item,alone", [
+    ("SQL", True), ("Python 3", True), ("Python 3.12", True), ("golang", True), ("T-SQL", True), ("C++", True),
+    ("Go", True), ("SQL Server", False), ("Go-to-market", False), ("Python scripting", False), ("NoSQL", False),
+    ("PostgreSQL", False), ("Spark SQL", False), ("SWIFT", False), ("SQL or Python", False)])
+def test_an_item_that_is_only_a_language_name(item, alone):
+    """What leaves its row for a new Languages row: one language and nothing else, a version or another of its names
+    too; never a database, a word that only starts like a language, or the banks' SWIFT."""
+    assert only_language(item) is alone
+
+
+def test_a_languages_row_goes_first():
+    """The row whose label names languages leads, though no posting term leads it; the other rows follow their first
+    item, as before."""
+    resume = resume_with([SkillGroup(category="Cloud", skills=["AWS Lambda", "Amazon S3"]),
+                          SkillGroup(category="Data", skills=["PostgreSQL", "Redis"]),
+                          SkillGroup(category="Programming Languages", skills=["Rust", "Elixir"])])
+    assert rules.shape_skills(resume, posting(must=["AWS Lambda"], nice=["PostgreSQL"])) == []
+    assert [group.category for group in resume.skills] == ["Programming Languages", "Cloud", "Data"]
+    assert listed(resume) == [["Rust", "Elixir"], ["AWS Lambda", "Amazon S3"], ["PostgreSQL", "Redis"]]
+
+
+def test_languages_inside_other_rows_make_a_new_languages_row_first():
+    """No row names languages: the items that are only a language name, also with a version or by another of its names
+    ('Python 3', 'golang'), leave their rows for a 'Languages' row at the top, never a database or a name that only
+    starts like one ('SQL Server', 'Go-to-Market'); a 4th row then joins the 3rd, and a second call changes nothing."""
+    resume = resume_with([SkillGroup(category="Core", skills=["FastAPI", "Python 3", "Docker"]),
+                          SkillGroup(category="Data", skills=["SQL Server", "PostgreSQL", "SQL"]),
+                          SkillGroup(category="Practices", skills=["Go-to-Market", "CI/CD", "golang", "TypeScript"])])
+    analysis = posting(must=["Python", "SQL"], keywords=["Docker"])
+    assert rules.shape_skills(resume, analysis) == []
+    assert [group.category for group in resume.skills] == ["Languages", "Data", "Core"]
+    assert listed(resume) == [["Python 3", "SQL", "golang", "TypeScript"], ["SQL Server", "PostgreSQL"],
+                              ["Docker", "FastAPI", "Go-to-Market", "CI/CD"]]
+    shaped = listed(resume)
+    assert rules.shape_skills(resume, analysis) == [] and listed(resume) == shaped
+
+
+def test_a_row_of_language_models_or_spoken_languages_is_no_languages_row():
+    """'Large Language Models' and 'Spoken Languages' name no programming languages: the languages in other rows still
+    make the 'Languages' row at the top."""
+    resume = resume_with([SkillGroup(category="Large Language Models", skills=["OpenAI", "LangGraph"]),
+                          SkillGroup(category="Engineering", skills=["FastAPI", "Python", "SQL"]),
+                          SkillGroup(category="Spoken Languages", skills=["English", "Spanish"])])
+    assert rules.shape_skills(resume, posting(must=["Python", "OpenAI"])) == []
+    assert [group.category for group in resume.skills] == ["Languages", "Large Language Models", "Engineering"]
+    assert listed(resume) == [["Python", "SQL"], ["OpenAI", "LangGraph"], ["FastAPI", "English", "Spanish"]]
+
+
+OWNER_LIKE = [  # a voice post's rows as a model wrote them before v44 (invented): the post's long phrases lead the
+    # first row, and Python and SQL end the last
+    SkillGroup(category="AI and LLMs", skills=["Voice Agent Evaluation", "AI System Evaluation",
+                                               "Large Language Models", "LLM Tool Use", "OpenAI", "LangGraph", "RAG",
+                                               "Langfuse", "Deepgram"]),
+    SkillGroup(category="Cloud and Data", skills=["AWS", "Docker", "Kubernetes", "PostgreSQL", "Redis", "Kafka",
+                                                  "Terraform"]),
+    SkillGroup(category="Engineering", skills=["FastAPI", "Pydantic", "pytest", "GitHub Actions", "Python", "SQL",
+                                               "TypeScript"]),
+]
+VOICE_ANALYSIS = posting(must=VOICE_MUST, nice=["Kubernetes", "Kafka", "Redis"], keywords=["AWS", "RAG"])
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_rows_like_the_owners_get_the_languages_row_first_and_lose_the_phrases_the_bullets_show(paper):
+    """The rows a voice post got before v44: the phrases the bullets show leave, the one they do not show goes last in
+    its row, Python and SQL make the 'Languages' row at the top, and each row keeps one line."""
+    style = design_style(paper)
+    resume = voice_resume([group.model_copy(deep=True) for group in OWNER_LIKE])
+    notes = rules.shape_skills(resume, VOICE_ANALYSIS, style)
+    first, ai, rest = resume.skills
+    assert (first.category, first.skills) == ("Languages", ["Python", "SQL", "TypeScript"])
+    assert ai.category == "AI and LLMs" and ai.skills[:2] == ["OpenAI", "RAG"]
+    assert ai.skills[-1] == "AI System Evaluation" or "AI System Evaluation" in notes[1]  # last, or the first cut
+    assert rest.skills[0] == "Docker" and "FastAPI" in rest.skills  # the 4th row joined the 3rd
+    assert notes[0] == ("Skills: left out phrases the bullets already show: Voice Agent Evaluation, Large Language "
+                        "Models, LLM Tool Use.")
+    assert drawn_rows(resume, style) == [1, 1, 1]
+
+
+V44_ROWS = [  # what a model writes for the same post with prompt v44 (invented): one phrase slipped in
+    SkillGroup(category="Languages", skills=["Python", "SQL", "TypeScript", "FastAPI", "Pydantic", "asyncio", "pytest",
+                                             "pandas"]),
+    SkillGroup(category="AI and LLMs", skills=["OpenAI", "LangGraph", "RAG", "LLM Evals", "Langfuse", "Deepgram",
+                                               "Pipecat", "Voice Agent Evaluation"]),
+    SkillGroup(category="Cloud and Data", skills=["AWS", "Docker", "Kubernetes", "PostgreSQL", "Redis", "Kafka",
+                                                  "Terraform", "Amazon S3"]),
+]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_a_voice_post_gets_about_24_short_names_with_the_languages_row_first(paper):
+    """The owner's case with prompt v44: 3 one-line rows of short names, 20 skills or more where the long phrases left
+    room for only 14, the Languages row first; the phrase a bullet shows leaves."""
+    style = design_style(paper)
+    resume = voice_resume([group.model_copy(deep=True) for group in V44_ROWS])
+    notes = rules.shape_skills(resume, VOICE_ANALYSIS, style)
+    items = [item for group in resume.skills for item in group.skills]
+    assert [group.category for group in resume.skills] == ["Languages", "AI and LLMs", "Cloud and Data"]
+    assert resume.skills[0].skills[:3] == ["Python", "SQL", "TypeScript"] and 20 <= len(items) <= 27
+    assert "Voice Agent Evaluation" not in items and not [item for item in items if rules._concept(item)]
+    assert notes[0] == "Skills: left out phrases the bullets already show: Voice Agent Evaluation."
+    assert drawn_rows(resume, style) == [1, 1, 1]
+
+
+VOICE_POST = (
+    "Senior Voice AI Engineer at Fabrikam (Remote). Build real-time voice agents for customer calls. Requirements: "
+    "Python and SQL; Voice Agent Evaluation; AI System Evaluation; Large Language Models; LLM Tool Use; speech-to-text "
+    "and text-to-speech; OpenAI and Docker on AWS. Nice to have: Kubernetes, Kafka, Redis."
+)
+
+
+@pytest.mark.parametrize("post", [PYTHON_POST, AI_POST, VOICE_POST], ids=["python", "ai", "voice"])
+@pytest.mark.parametrize("paper,spelling", [("Letter", "us"), ("A4", "eu")])
+def test_a_demo_run_prints_the_languages_row_first_each_row_on_one_line(router, db, post, paper, spelling):
+    """The demo model writes the v44 shape: 'Languages' first (the post's language and SQL, then their frameworks),
+    short names only; the PDF prints each row on one line."""
+    db.set_settings({"paper_size": paper})
+    result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=post, model_id="demo-concise",
+                                    save=False, spelling=spelling))
+    assert result.status == "ok"
+    first = result.resume.skills[0]
+    assert first.category == "Languages" and first.skills[:3] == ["Python", "SQL", "FastAPI"]
+    assert drawn_rows(result.resume, result.style) == [1, 1, 1]
+    lines = pdf_skill_lines(result.resume, result.style)
+    assert len(lines) == 3 and lines[0].startswith("Languages: Python, SQL, FastAPI, ")
+    items = [item for group in result.resume.skills for item in group.skills]
+    assert not [item for item in items if rules._concept(item)] and len(items) >= 18
+    assert not any(note.startswith("Skills:") for note in result.notes)  # each row filled, nothing cut
+    assert result.prompt_version == "v44"
+
+
+class OwnerLikeRows(LLMClient):
+    """The demo model with a voice post's must-have phrases (all but 'AI System Evaluation', which no bullet shows, so
+    no rewrite pass is asked for) and the rows a model wrote before v44 (OWNER_LIKE); its current job's bullets show
+    three of the phrases."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            must = [term for term in VOICE_MUST if term != "AI System Evaluation"]
+            result.data["jd_analysis"]["must_have_skills"] = must
+            result.data["sections"]["skills"] = [group.model_dump() for group in OWNER_LIKE]
+            result.data["sections"]["experience"][0]["bullets"][1:3] = VOICE_BULLETS
+        return result
+
+
+@pytest.mark.parametrize("paper,spelling", [("Letter", "us"), ("A4", "eu")])
+def test_a_run_with_rows_like_the_owners_prints_the_languages_row_first(router, db, registry, paper, spelling):
+    db.set_settings({"paper_size": paper})
+    router.overrides["demo-concise"] = OwnerLikeRows(FakeClient(registry.get("demo-concise")))
+    result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=VOICE_POST,
+                                    model_id="demo-concise", save=False, spelling=spelling))
+    assert result.status == "ok" and result.retries == 0
+    lines = pdf_skill_lines(result.resume, result.style)
+    assert len(lines) == 3 and lines[0] == "Languages: Python, SQL, TypeScript"
+    assert drawn_rows(result.resume, result.style) == [1, 1, 1]
+    printed = " ".join(lines)
+    assert not [phrase for phrase in ("Voice Agent Evaluation", "LLM Tool Use", "Large Language Models")
+                if phrase in printed]
+    assert ("Skills: left out phrases the bullets already show: Voice Agent Evaluation, Large Language Models, LLM "
+            "Tool Use.") in result.notes

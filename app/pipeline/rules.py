@@ -6,11 +6,14 @@
   * fix_numbers: numbers as numerals and every figure written one way (numerals.py)
   * summary_trim: a summary sentence of self-praise ("Brings sound tradeoff judgment ..."), or a 4th sentence, goes
     unless it holds a must-have's only mention
-  * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43): the posting's
-    terms first, its must-haves leading (job sites scan the skills list), then what the summary or a bullet shows,
-    then the related tools no bullet shows; a posting term cut for room, that no other item lists, stays in the room
-    left on its row's line or takes the place of related tools in another row (never into or out of a languages
-    row); a quality, soft skill, whole field or certification goes unless the posting asks for it or a bullet shows it
+  * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43), the Languages
+    row first (prompt v44: the row whose label names languages, else one made of the items that are only a language
+    name): in each row the posting's terms first, its must-haves leading (job sites scan the skills list), then what
+    the summary or a bullet shows, then the related tools no bullet shows; a phrase that describes work ('Voice Agent
+    Evaluation') goes when the summary or a bullet shows it (the bullets hold the post's phrases), else last; a
+    posting term cut for room, that no other item lists, stays in the room left on its row's line or takes the place
+    of related tools in another row (never into or out of a languages row); a quality, soft skill, whole field or
+    certification goes unless the posting asks for it or a bullet shows it
 
 and the checks that ask for the rewrite pass, or warn the admin, when the model broke one: weak opening verbs ("Used",
 "Supported", "Run"), bullets of 3 lines, a summary of 4 lines, self-praise, a summary that lists the skills, more than
@@ -21,8 +24,8 @@ from __future__ import annotations
 import re
 
 from ..render.pdf import items_on_one_line
-from ..schemas import FitStyle, JDAnalysis, Profile, Resume
-from . import tense
+from ..schemas import FitStyle, JDAnalysis, Profile, Resume, SkillGroup
+from . import languages, tense
 from .facts import is_current
 from .numerals import normal
 from .page_fit import design_style
@@ -343,7 +346,9 @@ def _rank(item: str, analysis: JDAnalysis | None) -> int:
 
 
 MAX_SKILL_ITEMS = 27  # 3 full rows of about 8 (prompt v43: 21-27 in total)
-SHOWN, RELATED = 3, 4  # in a row, after the posting's terms (_rank 0-2): what a bullet shows, then the rest
+# in a row, after the posting's terms (_rank 0-2): what a bullet shows, then the related tools no bullet shows, then
+# a phrase that describes work no bullet shows (_concept), which a full row cuts first
+SHOWN, RELATED, PHRASE = 3, 4, 5
 # Soft skills and traits: something a person has, not a tool or method they use, wherever its words stand in the item
 # ('Technical Leadership', 'Cross-functional Collaboration', 'Strong Communication Skills', 'Team Player'). A word that
 # also names something technical counts only as the whole item ('Communication', 'Ownership'), so 'Inter-service
@@ -392,9 +397,81 @@ def _no_tool(item: str) -> bool:
                 or _CREDENTIAL.search(item))
 
 
-# A row of programming languages ('Languages', 'Programming Languages'): only a language belongs there, so it neither
-# takes a posting term another row has no room for nor gives one ('Languages: Python, Amazon CloudWatch' is a mistake)
+# The general nouns of work that end a phrase from a posting, in either number ('Voice Agent Evaluation', 'Large
+# Language Models', 'LLM Tool Use'); a tool, platform or product ends in a word of its own ('Google Kubernetes Engine',
+# 'Amazon Web Services', 'Microsoft SQL Server')
+_WORK_NOUNS = frozenset({
+    "evaluation", "evaluations", "use", "uses", "model", "models", "agent", "agents", "system", "systems",
+    "development", "design", "designs", "management", "operations", "engineering", "pipeline", "pipelines",
+    "architecture", "architectures", "integration", "integrations", "optimization", "optimizations", "optimisation",
+    "optimisations", "monitoring", "analysis", "analyses", "automation", "deployment", "deployments", "application",
+    "applications", "solution", "solutions", "workflow", "workflows", "process", "processes", "practice", "practices",
+    "technique", "techniques"})
+_TOOL_FORMS = frozenset(form.lower() for form in _TOOL)
+_INNER_CAPITAL = re.compile(r"[a-z][A-Z]")  # 'GitHub', 'OpenAI', 'PostgreSQL', 'iOS': a maker writes its name so
+
+
+def _concept(item: str) -> bool:
+    """A phrase that describes work, not a name (prompt v44: the bullets show it, the skills list short names): 3 words
+    or more (a hyphenated word counts once: 'Speech-to-Text' is one word) whose last word is a general noun of work
+    ('Voice Agent Evaluation', 'AI System Evaluation', 'LLM Tool Use', 'Large Language Models'), and not a known tool
+    (OFFICIAL_NAMES) nor holding a word with a digit or a capital inside it, as a product's or a maker's name does
+    ('Route 53 Health Monitoring', 'PostgreSQL Schema Design'). 'Regression Testing', 'Google Kubernetes Engine',
+    'Microsoft SQL Server', 'GitHub Actions' and 'Speech-to-Text' are names. Linear in the item's length."""
+    words = [word for word in item.split() if any(char.isalnum() for char in word)]
+    if len(words) < 3 or item.strip().lower() in _TOOL_FORMS:
+        return False
+    if any(any(char.isdigit() for char in word) or _INNER_CAPITAL.search(word) for word in words):
+        return False
+    return re.sub(r"[\W_]+", "", words[-1]).lower() in _WORK_NOUNS
+
+
+# A row of programming languages ('Languages', 'Programming Languages', 'Languages and Frameworks'): only a language and
+# its frameworks belong there, so it neither takes a posting term another row has no room for nor gives one
+# ('Languages: Python, Amazon CloudWatch' is a mistake)
 _LANGUAGES_ROW = re.compile(r"\blanguages?\b", re.IGNORECASE)
+# ... and it goes first (prompt v44), but a row of spoken languages or of language models does not, though it neither
+# takes nor gives one either ('Spoken Languages', 'Large Language Models', 'Natural Language Processing')
+_OTHER_LANGUAGES = re.compile(r"\b(?:spoken|human|natural|foreign|large)[\s-]+languages?\b"
+                              r"|\blanguages?[\s-]+(?:models?|processing|understanding)\b", re.IGNORECASE)
+LANGUAGES_LABEL = "Languages"  # the label of the row code makes from the items that are only a language name
+
+
+def _languages_first(category: str) -> bool:
+    """The row's label names programming languages ('Languages', 'Programming Languages'): it goes first."""
+    return _LANGUAGES_ROW.search(_OTHER_LANGUAGES.sub(" ", category)) is not None
+
+
+def _row_order(row: tuple[SkillGroup, list[tuple[int, str]]]) -> tuple[bool, int]:
+    """The Languages row first, then each row by its first item (a sort keeps the model's order on a tie)."""
+    group, kept = row
+    return not _languages_first(group.category), kept[0][0]
+
+
+def _with_languages_row(rows: list[tuple[SkillGroup, list[tuple[int, str]]]]
+                        ) -> list[tuple[SkillGroup, list[tuple[int, str]]]]:
+    """The rows with a Languages row (prompt v44): as they are when a row's label names programming languages, else
+    the items that are only a language name ('Python', 'SQL', 'Python 3', 'golang'; never 'SQL Server' or
+    'Go-to-Market', languages.only_language) leave their rows for a new 'Languages' row at the top, by their place and
+    then the model's order, once each; a row they leave empty goes. No language name: the rows as they are."""
+    if any(_languages_first(group.category) for group, _kept in rows):
+        return rows
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    others = []
+    for group, kept in rows:
+        stays = []
+        for place, item in kept:
+            if not languages.only_language(item):
+                stays.append((place, item))
+            elif item.lower() not in seen:
+                seen.add(item.lower())
+                found.append((place, item))
+        if stays:
+            others.append((group, stays))
+    if not found:
+        return rows
+    return [(SkillGroup(category=LANGUAGES_LABEL, skills=[]), sorted(found, key=lambda pair: pair[0])), *others]
 
 
 def _lists(item: str, term: str) -> bool:
@@ -437,34 +514,47 @@ def _shown(evidence: str, item: str) -> bool:
 
 def _place(item: str, analysis: JDAnalysis | None, evidence: str) -> int | None:
     """Where an item goes in its row: _rank's 0-2 for the posting's terms, SHOWN for what the summary or a bullet
-    shows, RELATED for a tool, platform or method no bullet shows; None for a quality, soft skill, whole field or
+    shows, RELATED for a tool, platform or method no bullet shows, PHRASE for a phrase that describes work (_concept)
+    no bullet shows, even one the posting asks for; None for such a phrase the summary or a bullet shows (prompt v44:
+    the bullets hold the post's phrases, the skills its tools), and for a quality, soft skill, whole field or
     certification no bullet shows and the posting does not ask for (_no_tool)."""
     rank = _rank(item, analysis)
+    if _concept(item):
+        if _shown(evidence, item):
+            return None
+        return None if rank >= SHOWN and _no_tool(item) else PHRASE
     if rank < SHOWN or _shown(evidence, item):
         return rank
     return None if _no_tool(item) else RELATED
 
 
 def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitStyle | None = None) -> list[str]:
-    """The skills as the owner asked (prompt v43): at most 3 rows, each kept to one line as the PDF draws it at `style`
-    (the run's own; the design's sizes on Letter when not given), at most 27 items. A row lists the posting's
-    must-haves, then its nice-to-haves and keywords (they stay for the job sites' scans, shown or not), then what the
-    summary or a bullet shows, then the related tools, platforms and methods no bullet shows, the model's order within
-    each; the rows follow their first item in that order. A quality, soft skill, whole field or certification
-    ('High-Quality Code', 'Communication', 'Engineering', 'CKA') goes, unless the posting asks for it or a bullet
-    shows it; when every item would go, none does. A 4th row's items join the 3rd, in that order. A row too long for
-    one line as the PDF draws it (items_on_one_line) loses its last items, never its first. A posting term it loses
-    that no item left lists ('Databricks'; not 'AWS Glue' while 'AWS Lambda' lists 'AWS') then stays when it fits in
-    the room left on that line ('dbt' after a longer name that did not fit), else takes the place of related tools no
-    bullet shows at the end of another row, when it fits on that row's line there ('Practices: Terraform,
-    Databricks, ...'), the must-haves first: across the rows too, the posting's terms come before the related tools.
-    A languages row neither takes one from another row nor gives one. Past 27 items, the least relevant go first, from
-    the row with the most. Changes the resume; returns notes naming what was left out, and what moved."""
+    """The skills as the owner asked (prompt v43, v44): at most 3 rows, each kept to one line as the PDF draws it at
+    `style` (the run's own; the design's sizes on Letter when not given), at most 27 items, the Languages row first. A
+    row lists the posting's must-haves, then its nice-to-haves and keywords (they stay for the job sites' scans, shown
+    or not), then what the summary or a bullet shows, then the related tools, platforms and methods no bullet shows,
+    the model's order within each. A phrase that describes work ('Voice Agent Evaluation', _concept) goes when the
+    summary or a bullet shows it: the bullets hold the post's phrases, the skills its tools (prompt v44); one no bullet
+    shows stays, after the related tools, even when the posting asks for it, so a full row cuts it first. A quality,
+    soft skill, whole field or certification ('High-Quality Code', 'Communication', 'Engineering', 'CKA') goes, unless
+    the posting asks for it or a bullet shows it; when every item would go, none does. The row whose label names
+    programming languages goes first ('Languages', 'Programming Languages'; never 'Spoken Languages' or 'Large Language
+    Models'); when no row does, the items that are only a language name ('Python', 'SQL', 'Python 3'; never 'SQL
+    Server') leave their rows for a 'Languages' row at the top. The other rows follow their first item in that order,
+    and a 4th row's items join the 3rd, in that order. A row too long for one line as the PDF draws it
+    (items_on_one_line) loses its last items, never its first. A posting term it loses that no item left lists
+    ('Databricks'; not 'AWS Glue' while 'AWS Lambda' lists 'AWS') then stays when it fits in the room left on that
+    line ('dbt' after a longer name that did not fit), else takes the place of related tools or phrases no bullet shows
+    at the end of another row, when it fits on that row's line there ('Practices: Terraform, Databricks, ...'), the
+    must-haves first: across the rows too, the posting's terms come before the related tools. A languages row neither
+    takes one from another row nor gives one. Past 27 items, the least relevant go first, from the row with the most.
+    Changes the resume; returns notes naming what was left out, and what moved."""
     style = style or design_style("Letter")
     evidence = evidence_text(resume)
     placed = [(group, [(_place(item, analysis, evidence), item) for item in group.skills]) for group in resume.skills]
     if all(place is None for _group, pairs in placed for place, _item in pairs):
-        placed = [(group, [(RELATED, item) for _place_, item in pairs]) for group, pairs in placed]
+        placed = [(group, [(PHRASE if _concept(item) else RELATED, item) for _place_, item in pairs])
+                  for group, pairs in placed]
     left_out = [item for _group, pairs in placed for place, item in pairs if place is None]
     rows = []
     for group, pairs in placed:
@@ -473,7 +563,8 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
             rows.append((group, kept))
     if not rows:
         return []
-    rows.sort(key=lambda row: row[1][0][0])  # by each row's first item, the model's order on a tie
+    rows = _with_languages_row(rows)
+    rows.sort(key=_row_order)  # the Languages row, then by each row's first item, the model's order on a tie
     if len(rows) > MAX_SKILL_ROWS:
         last = rows[MAX_SKILL_ROWS - 1][1]
         seen = {item.lower() for _group, kept in rows[:MAX_SKILL_ROWS] for _place_, item in kept}
@@ -496,9 +587,9 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
         group.skills = [item for _place_, item in kept]
     # a posting term cut for room that lists a term no item left lists (the must-haves first, at most 27: no more can
     # stay) stays when it fits in the room left on its own row's line (only the posting's terms are left there, and a
-    # shorter one may fit after one that did not), else takes the place of related tools no bullet shows at the end of
-    # another row, when it then fits on that row's line, the row with the most related tools first; never into or out
-    # of a languages row
+    # shorter one may fit after one that did not), else takes the place of related tools or phrases no bullet shows
+    # at the end of another row, when it then fits on that row's line, the row with the most of them first; never
+    # into or out of a languages row
     wanted = [] if analysis is None or not terms else [*analysis.must_have_skills, *analysis.nice_to_have_skills,
                                                        *analysis.keywords]
     others = [index for index, (group, _kept) in enumerate(rows) if not _LANGUAGES_ROW.search(group.category)]
@@ -508,12 +599,12 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
         if all(any(_lists(item, term) for item in listed) for term in wanted if _lists(pair[1], term)):
             continue  # every posting term it lists is listed already ('AWS' by 'AWS Lambda')
         rivals = [index for index in others if index != source] if source in others else []
-        for index in [source, *sorted(rivals, key=lambda i: -sum(place == RELATED for place, _item in rows[i][1]))]:
+        for index in [source, *sorted(rivals, key=lambda i: -sum(place >= RELATED for place, _item in rows[i][1]))]:
             group, kept = rows[index]
             trial = sorted([*kept, pair], key=lambda pair: pair[0])  # stable: after that row's terms of its rank
             group.skills = [item for _place_, item in trial]
             count = items_on_one_line([group for group, _kept in rows], style)[index]
-            fits = count >= sum(place < RELATED for place, _item in trial)  # only related tools give way
+            fits = count >= sum(place < RELATED for place, _item in trial)  # only related tools and phrases give way
             if fits:
                 cut.remove(pair)
                 cut += trial[count:]
@@ -523,7 +614,7 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
             group.skills = [item for _place_, item in kept]
             if fits:
                 break
-    rows.sort(key=lambda row: row[1][0][0])  # a must-have moved in may now lead its row
+    rows.sort(key=_row_order)  # a must-have moved in may now lead its row
     too_long = [item for _place_, item in cut]
     over: list[str] = []
     total = sum(len(kept) for _group, kept in rows)
@@ -539,12 +630,18 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
         group.skills = [item for _place_, item in kept]
     resume.skills = [group for group, _kept in rows]
     notes = []
-    held = [item for item in left_out if _CREDENTIAL.search(item)]  # certifications get a note of their own
+    # the phrases the summary or a bullet shows, and certifications, get a note of their own
+    phrases = [item for item in left_out if _concept(item) and _shown(evidence, item)]
+    shown = set(phrases)
+    left_out = [item for item in left_out if item not in shown]
+    held = [item for item in left_out if _CREDENTIAL.search(item)]
     left_out = [item for item in left_out if not _CREDENTIAL.search(item)]
     if left_out:
         notes.append(f"Skills: left out qualities, soft skills and fields that no bullet shows: {_listed(left_out)}.")
     if held:
         notes.append(f"Skills: left out certifications that no bullet shows: {_listed(held)}.")
+    if phrases:
+        notes.append(f"Skills: left out phrases the bullets already show: {_listed(phrases)}.")
     if too_long:
         notes.append(f"Skills: kept each row to one line, so left out {_listed(too_long)}.")
     for category, items in moved.items():

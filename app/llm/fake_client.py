@@ -5,15 +5,17 @@ mode, review, fit-to-one-page, export, history) can be tried before any API key 
 is template-based and is NOT a measure of what real models write. Its bullets name only tools that each job
 could have used during its dates, are 15-22 words with a strong opening verb, in the present tense for the current
 job and the past tense for every other, as the prompt asks; its summary has 2-3 sentences, and its skills are 3 rows
-that each fill one line (v43): the posting's terms first, then related tools from a small fixed map (RELATED). As the
-prompt asks (v39), its titles climb into the posting's field (Junior Software Engineer, Software Engineer, Platform
-Engineer, AI Platform Engineer, Senior AI Platform Engineer), its headline and its summary's first words are the most
-recent title, and the current job names the post's most wanted programming language (Python for AI work when the post
-names none). Its common title takes the usual noun of the posting's field (v40: "AI Engineer" for a "Senior AI
-Developer" post, whose titles then climb to "Senior AI Engineer"), while the analysis keeps the posting's own title for
-the cover letter and History. Its middle jobs fit their work and each older title is one of its time (v42): a senior AI
-post's five jobs read Junior Software Engineer, Software Engineer, Data Engineer, AI Engineer, Senior AI Engineer, and a
-job that ended before 2023 is a "Machine Learning Engineer", not an "AI Engineer", unless its notes name that title.
+that each fill one line (v43): the posting's terms first, then related tools from a small fixed map (RELATED), short
+names only, the first row "Languages" when the work uses a language (v44: the post's languages and SQL, then their
+frameworks from another small map, FRAMEWORKS). As the prompt asks (v39), its titles climb into the posting's field
+(Junior Software Engineer, Software Engineer, Platform Engineer, AI Platform Engineer, Senior AI Platform Engineer),
+its headline and its summary's first words are the most recent title, and the current job names the post's most wanted
+programming language (Python for AI work when the post names none). Its common title takes the usual noun of the
+posting's field (v40: "AI Engineer" for a "Senior AI Developer" post, whose titles then climb to "Senior AI Engineer"),
+while the analysis keeps the posting's own title for the cover letter and History. Its middle jobs fit their work and
+each older title is one of its time (v42): a senior AI post's five jobs read Junior Software Engineer, Software
+Engineer, Data Engineer, AI Engineer, Senior AI Engineer, and a job that ended before 2023 is a "Machine Learning
+Engineer", not an "AI Engineer", unless its notes name that title.
 
 Styles:  concise | detailed (too many long bullets, includes one invented number so the check can flag it)
          flaky (returns invalid JSON until the retry feedback appears in the prompt)
@@ -81,7 +83,22 @@ RELATED = {
     "React": ("TypeScript", "Jest"),
     "Agile": ("Scrum", "Jira"),
 }
-SKILL_ROWS = ("Core Skills", "Tools and Platforms", "Practices")
+# Each language's main frameworks and libraries, after the languages in the demo's Languages row (prompt v44: "Python,
+# SQL, FastAPI, Pydantic, ..."): a small fixed map too
+FRAMEWORKS = {
+    "Python": ("FastAPI", "Pydantic", "pytest", "SQLAlchemy", "pandas", "NumPy"),
+    "Java": ("Spring Boot", "JUnit", "Hibernate"),
+    "Kotlin": ("Spring Boot", "JUnit"),
+    "Go": ("gRPC", "Gin"),
+    "JavaScript": ("Node.js", "React", "Jest"),
+    "TypeScript": ("Node.js", "React", "Jest"),
+    "C#": (".NET", "ASP.NET Core"),
+    "Ruby": ("Ruby on Rails", "RSpec"),
+    "PHP": ("Laravel", "PHPUnit"),
+    "Swift": ("SwiftUI", "XCTest"),
+}
+SKILL_ROWS = ("Core Skills", "Tools and Platforms", "Practices")  # with a Languages row first, its last two
+LANGUAGES_ROW = "Languages"
 MOST_IN_A_ROW = 9  # 27 in all, the most the prompt asks for
 
 
@@ -98,19 +115,41 @@ def with_related(listed: list[str]) -> list[str]:
     return items
 
 
-def skill_rows(items: list[str], paper: str = "Letter") -> list[dict]:
-    """The demo's skills rows (SKILL_ROWS), each filled with the next items while they fit on one line as the app prints
-    them at the design's sizes on the run's paper, at most MOST_IN_A_ROW: as full as the prompt asks (v43)."""
+def languages_row(items: list[str], language: str | None) -> list[str]:
+    """The demo's Languages row (prompt v44): the post's languages (`language`, the one it wants most, first; then the
+    items that are only a language name, the posting's terms before their related tools) and SQL when the work uses
+    a language, then their main frameworks (FRAMEWORKS), written as `items` write them ('Pandas'), once each:
+    'Python' -> Python, SQL, FastAPI, Pydantic, pytest, SQLAlchemy, pandas, NumPy. [] when there is no language."""
+    names = [language] if language else []
+    names += [item for item in items if languages.only_language(item)] + (["SQL"] if language else [])
+    spelled = {item.lower(): item for item in items}
+    frameworks = [spelled.get(name.lower(), name) for lang in names for name in FRAMEWORKS.get(lang, ())]
+    row: list[str] = []
+    seen: set[str] = set()
+    for name in names + frameworks:
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            row.append(name)
+    return row
+
+
+def skill_rows(items: list[str], paper: str = "Letter", first: list[str] | None = None) -> list[dict]:
+    """The demo's skills rows, each filled while its items fit on one line as the app prints them at the design's
+    sizes on the run's paper, at most MOST_IN_A_ROW: as full as the prompt asks (v43). With `first` (languages_row),
+    the first row is 'Languages' and holds only those (v44), and SKILL_ROWS' last two take the next items of `items`;
+    without, the three SKILL_ROWS do."""
     from ..pipeline.page_fit import design_style  # late, as in fits_era
     from ..render.pdf import items_on_one_line
 
     style = design_style(paper)
-    groups = [SkillGroup(category=name, skills=[]) for name in SKILL_ROWS]  # every label sets the values' column
+    names = (LANGUAGES_ROW, *SKILL_ROWS[1:]) if first else SKILL_ROWS
+    groups = [SkillGroup(category=name, skills=[]) for name in names]  # every label sets the values' column
     start = 0
     for index, group in enumerate(groups):
-        group.skills = items[start:start + MOST_IN_A_ROW]
+        own = index == 0 and bool(first)  # the Languages row: its own items only
+        group.skills = (first if own else items[start:])[:MOST_IN_A_ROW]
         group.skills = group.skills[:items_on_one_line(groups, style)[index]]
-        start += len(group.skills)
+        start += 0 if own else len(group.skills)
     return [{"category": group.category, "skills": group.skills} for group in groups if group.skills]
 STOP = {"The", "And", "With", "You", "Our", "We", "This", "That", "Will", "Have", "For", "Are", "Your",
         "From", "About", "Join", "Experience", "Requirements", "Responsibilities", "Role", "Team",
@@ -563,11 +602,15 @@ class FakeClient(LLMClient):
         if language in must[6:]:
             must = must[:5] + [language] + [term for term in must[5:] if term != language]
         # 3 rows that each fill one line, as the prompt asks (v43): the posting's own keywords (the must-haves first)
-        # and the current job's language when they lack it, then the related tools the work needs
+        # and the current job's language when they lack it, then the related tools the work needs; the first row is
+        # 'Languages' (v44): the post's languages and SQL, then their frameworks, and the other two rows the rest
         listed = must + [term for term in keywords if term not in must] or k[:6]
         if language and language not in listed:
             listed = [language] + listed
-        groups = skill_rows(with_related(listed), ctx.get("paper") or "Letter")
+        items = with_related(listed)
+        first = languages_row(items, language)
+        taken = {item.lower() for item in first}
+        groups = skill_rows([item for item in items if item.lower() not in taken], ctx.get("paper") or "Letter", first)
         return {
             "jd_analysis": {
                 "company": guess_company(jd),

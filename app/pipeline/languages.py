@@ -271,9 +271,11 @@ _EVERY_NAME = [form for language in LANGUAGES for form in (language.name, *langu
 _ONLY = re.compile(rf"\s*(?:{_alternation(_EVERY_NAME)})(?:[ \t]*v?\d+(?:\.\d+)*)?\s*", re.IGNORECASE)
 
 
-def _on_its_own(term: str) -> bool:
-    """Whether a skill is one language and nothing else ('SQL', 'Python 3'), not one among other words ('SQL or
-    Python', 'Python scripting', 'Hepatitis C testing')."""
+def only_language(term: str) -> bool:
+    """Whether a skill is one language and nothing else ('SQL', 'Python 3', 'golang', 'T-SQL'), not one among other
+    words ('SQL or Python', 'Python scripting', 'Hepatitis C testing'), a database ('SQL Server') or a word that only
+    starts like one ('Go-to-market'): what wanted_languages reads in a must-have, and the items rules.shape_skills puts
+    in a Languages row of their own when no row names languages."""
     return _ONLY.fullmatch(term) is not None and len(mentioned(term)) == 1
 
 
@@ -290,7 +292,7 @@ def wanted_languages(analysis: JDAnalysis | None, jd: str = "") -> list[str]:
         return []
     built_in_code = codes(analysis)
     terms = ([*analysis.must_have_skills, *analysis.nice_to_have_skills, *analysis.keywords] if built_in_code
-             else [term for term in analysis.must_have_skills if _on_its_own(term)])
+             else [term for term in analysis.must_have_skills if only_language(term)])
     found = [names_ for names_ in map(mentioned, terms) if names_]
     chosen = next((names_ for names_ in found if any(_kind(name) == "code" for name in names_)),
                   found[0] if found else [])

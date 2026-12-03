@@ -421,8 +421,13 @@ def test_a_one_word_field_or_a_domain_shows_no_skill(profile):
     resume = resume_of(profile, [["Grew enterprise accounts 23% and market share 4 points with 9 engineers",
                                   "Moved northwind.net to the Go order API for 450 partner stores"]], skills=[
         SkillGroup(category="Practices", skills=[".NET", "Go", "Accounting", "Marketing", "Engineering"])])
+    evidence = validate.evidence_text(resume)
     notes = rules.shape_skills(resume, analysis())
-    assert resume.skills[0].skills == ["Go", ".NET"]  # shown nowhere, .NET goes after Go; a real platform, it stays
+    # shown nowhere, .NET is a related tool (after what a bullet shows, such as Go); a real platform, it stays. Go,
+    # only a language, makes the Languages row at the top (prompt v44)
+    assert rules._place(".NET", analysis(), evidence) == rules.RELATED
+    assert rules._place("Go", analysis(), evidence) == rules.SHOWN
+    assert [(g.category, g.skills) for g in resume.skills] == [("Languages", ["Go"]), ("Practices", [".NET"])]
     assert notes == [("Skills: left out qualities, soft skills and fields that no bullet shows: Accounting, "
                       "Marketing, Engineering.")]
 
@@ -432,7 +437,8 @@ def test_when_no_bullet_shows_any_skill_the_list_stays_and_no_note_says_otherwis
         SkillGroup(category="Tools", skills=["Kubernetes", "Terraform"]),
         SkillGroup(category="Languages", skills=["Rust", "Elixir"])])
     assert rules.shape_skills(resume, analysis(must=["Payments"])) == []
-    assert [g.skills for g in resume.skills] == [["Kubernetes", "Terraform"], ["Rust", "Elixir"]]
+    # every item stays; the Languages row goes first (prompt v44)
+    assert [g.skills for g in resume.skills] == [["Rust", "Elixir"], ["Kubernetes", "Terraform"]]
     # soft skills and fields alone: every item would go, so none does
     resume.skills = [SkillGroup(category="Practices", skills=["Teamwork", "Communication"]),
                      SkillGroup(category="Fields", skills=["Accounting"])]

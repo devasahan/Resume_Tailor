@@ -215,7 +215,8 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
     for room ('Skills: kept each row to one line, so left out ...') stays while the revision brought in no skill the
     first draft did not keep: those skills are still out, and build() has nothing to cut again. A note of a skill moved
     to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision changed no skill.
-    The notes of qualities and certifications that no bullet shows go with the bullets."""
+    The notes of qualities and certifications that no bullet shows, and of phrases the bullets show ('Skills: left out
+    phrases the bullets already show: ...'), go with the bullets."""
     pairs = [(draft.profile.companies[a.company_index].name, a, b) for a, b in zip(draft.experience, fixed.experience)]
 
     def left_as_shown(exp) -> bool:  # the revision left its title as shown, or wrote it the same as build() reads it
@@ -576,8 +577,8 @@ async def run_tailor(
             first words are the current job's title (same_title: one title in three places), and figures and their
             bases are written in varied shapes (a base in brackets at most once), on every draft, for free. Then every
             word follows the spelling style (after the title fixes, which match the posting's own spelling), the same
-            way in the three places. Last, the skills get their 3 rows of one line each, measured at the run's design
-            style as they are printed, so in their final spelling (rules.shape_skills)."""
+            way in the three places. Last, the skills get their 3 rows of one line each, the Languages row first,
+            measured at the run's design style as they are printed, so in their final spelling (rules.shape_skills)."""
             validate.clean_analysis(out.jd_analysis, certification_names(out))
             resume = validate.build_resume(profile, out)
             if certifications_on:  # off: nothing is printed, whatever the model picked
@@ -604,7 +605,8 @@ async def run_tailor(
             notes += rules.summary_trim(resume, out.jd_analysis)  # no self-praise, at most 3 sentences
             validate.vary_figures(resume, own_text)  # the candidate's own figures are never dropped
             validate.spell_resume(resume, spelling, out.jd_analysis, (company_name, hiring_manager))
-            # 3 rows, each one line as printed: the posting's terms, what the bullets show, then related tools
+            # 3 rows, each one line as printed, the Languages row first: the posting's terms, what the bullets show,
+            # then related tools; a phrase from the post that a bullet shows leaves (the bullets hold it)
             notes += rules.shape_skills(resume, out.jd_analysis, design_style(paper))
             return out, resume, notes
 
@@ -995,9 +997,10 @@ async def run_tailor(
         notes += fitted.notes
         if fitted.removed or style != design_style(paper):
             # a quality only a removed bullet showed leaves the skills too, and a tool only it showed moves after the
-            # ones still shown. Each row is measured again at the style it is printed at: on a smaller step of the
-            # size ladder, labels too wide for a column at the design's sizes can fit one, and a row filled in line
-            # there would take two lines in the column
+            # ones still shown (a phrase that left them because a bullet showed it stays out; the Languages row stays
+            # first). Each row is measured again at the style it is printed at: on a smaller step of the size ladder,
+            # labels too wide for a column at the design's sizes can fit one, and a row filled in line there would
+            # take two lines in the column
             notes += rules.shape_skills(resume, output.jd_analysis, style)
         tip = rules.notes_figure_tip(profile)
         if tip:
