@@ -66,7 +66,7 @@ def design_style(paper: str = "Letter") -> FitStyle:
 # each). The title line under the name is one line with or without its specialties (pdf.title_line).
 _PLAN_BULLET = ("Built the order sync service behind the partner REST API in Go, adding retries and rate limits so "
                 "integrations stayed stable at peak")
-_PLAN_SUMMARY = ("Senior Full-Stack Engineer with 7+ years of experience building checkout flows and partner "
+_PLAN_SUMMARY = ("Senior Full-Stack Engineer with 9+ years of experience building checkout flows and partner "
                  "integrations for e-commerce, SaaS and marketplace platforms. At the current job, rebuilt the "
                  "checkout service behind 4.6K merchant stores in TypeScript, cutting checkout latency from 912 to "
                  "684ms. Earlier, moved the partner order sync to Go with retries, cutting failed syncs from 41 to 6 a "
