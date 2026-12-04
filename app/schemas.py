@@ -133,6 +133,11 @@ class ExperienceOut(BaseModel):
 
 class TailoredSections(BaseModel):
     headline: str
+    # Printed after the headline on the line under the name (prompt v45). Required in the model's schema; the default
+    # only serves code that builds sections by hand (a hand edit) and older outputs.
+    specialties: list[str] = Field(default_factory=list, description=(
+        "2 or 3 short specialties printed after the headline (\"LLM Agents & RAG\", \"Healthcare\"), each one to "
+        "four words"))
     summary: str
     skills: list[SkillGroup]
     experience: list[ExperienceOut]
@@ -225,6 +230,8 @@ class SkillChange(BaseModel):
 class TailorRevision(BaseModel):
     """A fix of a draft: only what changes. Everything left out stays as the draft has it, word for word."""
     headline: str = Field("", description='the complete new headline, or "" to keep the draft\'s')
+    specialties: list[str] = Field(default_factory=list, description="the complete new specialties, or [] to keep the "
+                                                                     "draft's")
     summary: str = Field("", description='the complete new summary, or "" to keep the draft\'s')
     titles: list[TitleChange] = Field(default_factory=list, description="only the job titles that change")
     bullets: list[BulletChange] = Field(default_factory=list, description="only the bullets that change")
@@ -262,6 +269,10 @@ class ResumeExperience(BaseModel):
 class Resume(BaseModel):
     profile: Profile  # fixed facts, copied verbatim from the saved profile
     headline: str
+    # Printed after the headline on the line under the name, as far as one line holds them ('AI Engineer | LLM Agents
+    # & RAG | Healthcare', app/render/pdf.py title_line); at most 3 from the model (rules.clean_specialties). [] in
+    # runs saved before prompt v45, which print as they did.
+    specialties: list[str] = Field(default_factory=list)
     summary: str
     skills: list[SkillGroup]
     experience: list[ResumeExperience]

@@ -2,10 +2,10 @@
 own figures stay theirs once the resume writes them its way ('40 percent' is their '40%'), and only figures they gave
 whole are theirs ('$12 million' never makes a '2M' theirs), a result led or joined the ways the prompt asks counts as a
 result (work done with others 'to build' something names none), figures per job follow the METRICS rule (a draft
-within it costs nothing), the summary is 30-40 words, runs saved before the one-page rule keep their own limits, a
-posting term keeps its number word, a two-page plan is said, a bullet the app leaves in the other tense is named, and
-the rewrite pass keeps only the first draft's notes that are still true. Every person, employer and product here is
-invented."""
+within it costs nothing), the summary is 45-60 words in 4 lines (30-40 in 3 for a run made before prompt v45), runs
+saved before the one-page rule keep their own limits, a posting term keeps its number word, a two-page plan is said, a
+bullet the app leaves in the other tense is named, and the rewrite pass keeps only the first draft's notes that are
+still true. Every person, employer and product here is invented."""
 import asyncio
 import re
 from datetime import date
@@ -424,7 +424,7 @@ def test_the_first_bullet_fix_says_the_metrics_rules_numbers(router, db, registr
     assert "at most 2 bullets with figures" not in asked
 
 
-# ------------------------------------------------------------------ a summary of 30-40 words
+# ------------------------------------------------------------------ a summary of 45-60 words (30-40 before v45)
 SENTENCE_1 = ("Senior data engineer with hands-on experience delivering ETL and Python work for product and operations "
               "organizations.")
 SENTENCE_2 = ("At Northwind Labs, built the evaluation suite behind its claims pipeline, which replays 3,142 real "
@@ -433,19 +433,22 @@ SENTENCE_3 = "Also designed the warehouse schema and migrations behind its billi
 LONG_3 = ("Earlier, moved the nightly reporting jobs for 38 analysts from hand-run SQL scripts to dbt models with "
           "automated data quality tests, clear owners for each source table and alerts for every failed load.")
 FOUR_LINES = f"{SENTENCE_1} {SENTENCE_2} {SENTENCE_3}"  # 47 words: 4 lines at the design's sizes
+FIVE_LINES = f"{SENTENCE_1} {SENTENCE_2} {LONG_3}"  # 69 words: 5 lines at the design's sizes, 4 at the next step
 
 
-def test_the_prompt_asks_for_a_summary_that_fits_three_lines():
+def test_the_prompt_asks_for_a_summary_that_fits_four_lines():
     text = tailor_system("estimate")
-    assert "SUMMARY: 2-3 sentences, 30-40 words (three lines at most)" in text
-    assert "Rewrite the summary if it is over 3 sentences or 40 words" in text and "48 words" not in text
+    assert "SUMMARY: 3 sentences, 45-60 words (four lines at most)" in text
+    assert "Rewrite the summary if it is over 3 sentences or 60 words" in text and "48 words" not in text
 
 
-def test_the_summary_warnings_say_30_to_40_words(profile):
+def test_the_summary_warnings_say_45_to_60_words_and_30_to_40_for_a_saved_run(profile):
     resume = resume_of(profile, [["Built the Go order API for 450 partner stores"]], summary=" ".join(["word"] * 61))
-    assert "Summary is long (61 words; aim for 30-40, 2-3 lines)." in validate.ats_lint(resume)
+    assert "Summary is long (61 words; aim for 45-60, at most 4 lines)." in validate.ats_lint(resume)
+    assert "Summary is long (61 words; aim for 30-40, 2-3 lines)." in validate.ats_lint(resume, 1, "v44")
     resume.summary = "Backend engineer."
-    assert "Summary is short (2 words; aim for 30-40)." in validate.ats_lint(resume)
+    assert "Summary is short (2 words; aim for 45-60)." in validate.ats_lint(resume)
+    assert "Summary is short (2 words; aim for 30-40)." in validate.ats_lint(resume, 1, "v44")
 
 
 def after_the_demos_first_sentence(*sentences: str):
@@ -455,16 +458,22 @@ def after_the_demos_first_sentence(*sentences: str):
     return change
 
 
-def test_a_four_line_summary_alone_costs_no_rewrite(router, db, registry, profile):
+def test_a_four_line_summary_costs_no_rewrite_and_warns_only_a_saved_run(router, db, registry, profile):
+    """Four lines are the most a summary takes since prompt v45: a run gets no rewrite and no warning for them; the
+    same text in a run made before (v44, three lines at most) keeps the warning of its time."""
     client, result = tailored(router, db, registry, profile, after_the_demos_first_sentence(SENTENCE_2, SENTENCE_3))
-    assert rules.long_text(result.resume)[1] == 4
+    assert rules.text_lines(result.resume)[0] == 4 and rules.long_text(result.resume)[1] == 0
     assert result.retries == 0 and client.fix_round() == ""
+    assert not any(w.startswith("The summary takes") for w in result.ats_warnings)
+    result.prompt_version = "v44"  # as a run saved before prompt v45 is checked again (a hand edit, a new letter)
+    tailor.run_checks(result, SAMPLE_JD)
     words = validate.word_count(result.resume.summary)
     assert f"The summary takes 4 lines ({words} words): aim for 2-3 lines, 30-40 words" in " ".join(
         result.ats_warnings)
 
 
-def test_a_four_line_summary_is_named_with_other_fixes(router, db, registry, profile):
+def test_a_four_line_summary_is_not_named_even_with_other_fixes(router, db, registry, profile):
+    """Before prompt v45 a 4-line summary was named along with other fixes; now 4 lines are within the limit."""
     def long_and_weak(sections):
         after_the_demos_first_sentence(SENTENCE_2, SENTENCE_3)(sections)
         jobs = sections["experience"]
@@ -474,23 +483,24 @@ def test_a_four_line_summary_is_named_with_other_fixes(router, db, registry, pro
                                  "cutting manual exports for finance.")
 
     client, _result = tailored(router, db, registry, profile, long_and_weak)
-    found = re.search(r"The summary takes 4 lines: it has (\d+) words; cut it to 40 or fewer", client.fix_round())
-    assert found and int(found.group(1)) > 40
+    asked = client.fix_round()
+    assert "open with a weak verb" in asked and "The summary takes" not in asked
 
 
 def test_a_five_line_summary_alone_asks_for_the_rewrite(router, db, registry, profile):
     client, result = tailored(router, db, registry, profile, after_the_demos_first_sentence(SENTENCE_2, LONG_3))
     assert result.retries == 1
-    assert re.match(r"The summary takes 5 lines: it has \d+ words; cut it to 40 or fewer", client.fix_round())
+    found = re.match(r"The summary takes 5 lines: it has (\d+) words; cut it to 60 or fewer", client.fix_round())
+    assert found and int(found.group(1)) > 60
 
 
-def test_the_other_fix_texts_say_30_to_40_words(router, db, registry, profile):
+def test_the_other_fix_texts_say_45_to_60_words(router, db, registry, profile):
     def thin(sections):
         sections["summary"] = "Data engineer. Builds pipelines."
 
     client, _result = tailored(router, db, registry, profile, thin)
     asked = client.fix_round()
-    assert "2-3 flowing sentences of 30-40 words" in asked and "30-48" not in asked
+    assert "3 flowing sentences of 45-60 words" in asked and "30-40" not in asked and "30-48" not in asked
 
 
 # ------------------------------------------------------------------ runs saved before the one-page rule (prompt v36)
@@ -567,11 +577,16 @@ def test_an_old_runs_lint_is_the_v36_one(profile):
 
 
 def test_a_new_runs_lines_are_measured_at_its_own_style(profile):
-    resume = resume_of(profile, [["Built the Go order API for 450 partner stores"]], summary=FOUR_LINES)
+    resume = resume_of(profile, [["Built the Go order API for 450 partner stores"]], summary=FIVE_LINES)
     smaller = next(style for style in styles("Letter", 1) if style.font_pt < design_style("Letter").font_pt)
     at_design = tailor.reviewer_warnings(resume, design_style("Letter"))
+    assert any(w.startswith("The summary takes 5 lines") for w in at_design)
+    assert not any(w.startswith("The summary takes") for w in tailor.reviewer_warnings(resume, smaller))  # 4 there
+    resume.summary = FOUR_LINES  # a run made before prompt v45, three lines at most
+    at_design = tailor.reviewer_warnings(resume, design_style("Letter"), prompt_version="v44")
     assert any(w.startswith("The summary takes 4 lines") for w in at_design)
-    assert not any(w.startswith("The summary takes") for w in tailor.reviewer_warnings(resume, smaller))  # 3 there
+    assert not any(w.startswith("The summary takes") for w in tailor.reviewer_warnings(
+        resume, smaller, prompt_version="v44"))  # 3 there
 
 
 # ------------------------------------------------------------------ a posting term keeps its number word
@@ -724,7 +739,7 @@ TENSE_FIX = ("Write the current job's bullets in the present tense and the other
 
 def in_the_other_tense(sections):
     jobs = sections["experience"]
-    jobs[0]["bullets"][3], jobs[1]["bullets"][2] = CURRENT_SLIP, OLDER_SLIP
+    jobs[0]["bullets"][3], jobs[1]["bullets"][1] = CURRENT_SLIP, OLDER_SLIP
 
 
 def tense_warning(result) -> str:

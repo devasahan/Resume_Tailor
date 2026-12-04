@@ -407,7 +407,8 @@ def test_a_listed_name_with_another_meaning_counts_in_the_text_only_as_a_credent
     exam = "Passed the CISA certification exam while leading 3 audits."
 
     def resume(bullet):
-        return SimpleNamespace(headline="Security Engineer", summary="Security engineer for cloud platforms.",
+        return SimpleNamespace(headline="Security Engineer", specialties=[],
+                               summary="Security engineer for cloud platforms.",
                                experience=[SimpleNamespace(company_index=0, bullets=[bullet])])
 
     listed = ["Certified Information Systems Auditor (CISA)"]

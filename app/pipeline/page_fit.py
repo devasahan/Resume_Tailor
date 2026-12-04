@@ -62,12 +62,15 @@ def design_style(paper: str = "Letter") -> FitStyle:
 
 
 # Placeholder text at the longest the prompt asks for: a 22-word bullet (two lines, as every bullet of 16-30 words), a
-# 45-word summary (three lines) and 3 skill rows of 6 items (one line each).
+# 60-word summary of 3 sentences (four lines on Letter and on A4, prompt v45) and 3 skill rows of 6 items (one line
+# each). The title line under the name is one line with or without its specialties (pdf.title_line).
 _PLAN_BULLET = ("Built the order sync service behind the partner REST API in Go, adding retries and rate limits so "
                 "integrations stayed stable at peak")
-_PLAN_SUMMARY = ("Senior Full-Stack Engineer with 7+ years of experience building e-commerce and SaaS platforms for "
-                 "growing product teams. Focuses on backend services, partner integrations and React front ends on "
-                 "AWS. Cut checkout latency from 912 to 684ms for 4.6K merchants at the current job.")
+_PLAN_SUMMARY = ("Senior Full-Stack Engineer with 7+ years of experience building checkout flows and partner "
+                 "integrations for e-commerce, SaaS and marketplace platforms. At the current job, rebuilt the "
+                 "checkout service behind 4.6K merchant stores in TypeScript, cutting checkout latency from 912 to "
+                 "684ms. Earlier, moved the partner order sync to Go with retries, cutting failed syncs from 41 to 6 a "
+                 "week.")
 _PLAN_SKILLS = [
     SkillGroup(category="Languages", skills=["TypeScript", "Python", "Go", "SQL", "React", "Node.js"]),
     SkillGroup(category="Cloud and Data", skills=["AWS", "PostgreSQL", "Redis", "Docker", "Terraform", "Kafka"]),
@@ -262,21 +265,21 @@ def measure(resume: Resume, paper: str = "Letter") -> int:
     return resume_layout(resume, design_style(paper))[0]
 
 
-def _only_mentions(resume: Resume, analysis: JDAnalysis | None) -> set[tuple[int, int]]:
-    """(job position, bullet index) of each bullet that holds the only mention of a must-have in the summary and the
-    bullets: removing it would leave the posting's requirement unshown."""
+def _must_mentions(resume: Resume, analysis: JDAnalysis | None) -> dict[tuple[int, int], set[str]]:
+    """For each bullet (job position, bullet index), the must-haves it mentions that the summary does not: removing the
+    last bullet left that mentions one would leave the posting's requirement unshown."""
     from .validate import mentions
 
     must, _other = _terms(analysis)
-    held: set[tuple[int, int]] = set()
-    for term in must:
+    found: dict[tuple[int, int], set[str]] = {}
+    for term in dict.fromkeys(must):
         if mentions(resume.summary, term):
             continue
-        places = [(i, j) for i, exp in enumerate(resume.experience) for j, b in enumerate(exp.bullets)
-                  if mentions(b, term)]
-        if len(places) == 1:
-            held.add(places[0])
-    return held
+        for i, exp in enumerate(resume.experience):
+            for j, bullet in enumerate(exp.bullets):
+                if mentions(bullet, term):
+                    found.setdefault((i, j), set()).add(term)
+    return found
 
 
 def _language_places(resume: Resume, analysis: JDAnalysis | None, jd: str = "") -> tuple[int, set[int]] | None:
@@ -306,13 +309,21 @@ def removal_order(resume: Resume, analysis: JDAnalysis | None = None, relevance:
     job only while it holds more than half of the bullets left, or more than 8 (the most any job gets: on two pages
     half of them can be more), and keeps the most after it ([6, 2, 1, 1, 1] -> [5, 2, 1, 1, 1]; [11, 3, 2, ...] -> [8,
     3, 2, ...]), else from the older job with the most bullets, the less relevant one and then the older one first
-    ([5, 2, 1, 1, 1] -> [5, 1, 1, 1, 1]); within a job its last bullet. A bullet holding a must-have's only mention goes
-    only when no other bullet can (so the most recent job gives one of its others first, even at half), or when only
-    the most recent job's are left and taking one would end its lead; so does the current job's last bullet still
-    naming the post's programming language (_language_places, with the post's text `jd`), counting its first bullet.
-    Every job keeps its first bullet."""
+    ([5, 2, 1, 1, 1] -> [5, 1, 1, 1, 1]); within a job its last bullet. A bullet holding a must-have's only mention
+    among the bullets left (_must_mentions: one mentioned twice is held once the other bullet has gone) goes only when
+    no other bullet can (so the most recent job gives one of its others first, even at half), or when only the most
+    recent job's are left and taking one would end its lead; so does the current job's last bullet still naming the
+    post's programming language (_language_places, with the post's text `jd`), counting its first bullet. Every job
+    keeps its first bullet."""
     relevance = relevance if relevance is not None else draft_relevance(resume, analysis)
-    held = _only_mentions(resume, analysis)
+    mentioned = _must_mentions(resume, analysis)
+    holders: dict[str, set[tuple[int, int]]] = {}  # the bullets left that mention each must-have
+    for place, terms in mentioned.items():
+        for term in terms:
+            holders.setdefault(term, set()).add(place)
+    # each bullet that is the only one left mentioning one of its must-haves: kept up to date as bullets go, so each
+    # step costs what a set lookup costs
+    held = {next(iter(places)) for places in holders.values() if len(places) == 1}
     language = _language_places(resume, analysis, jd)
     alive = [list(range(len(exp.bullets))) for exp in resume.experience]
     order: list[tuple[int, int]] = []
@@ -355,6 +366,11 @@ def removal_order(resume: Resume, analysis: JDAnalysis | None = None, relevance:
             index = removable(position, guarded)[-1]
             alive[position].remove(index)
             order.append((position, index))
+            for term in mentioned.get((position, index), ()):
+                places = holders[term]
+                places.discard((position, index))
+                if len(places) == 1:  # the last bullet left that mentions it
+                    held.add(next(iter(places)))
     return order
 
 

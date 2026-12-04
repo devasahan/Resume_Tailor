@@ -135,6 +135,8 @@ class TailorRequest(BaseModel):
 
 class EditRequest(BaseModel):
     headline: str
+    # the specialties after the headline on the line under the name ('LLM Agents & RAG'); None keeps the run's
+    specialties: list[str] | None = None
     summary: str
     skills: list[SkillGroup]
     experience: list[ExperienceOut]
@@ -1558,7 +1560,8 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
                 TailorOutput(
                     jd_analysis=result.analysis,
                     sections=TailoredSections(
-                        headline=body.headline, summary=body.summary, skills=body.skills, experience=body.experience
+                        headline=body.headline, summary=body.summary, skills=body.skills, experience=body.experience,
+                        specialties=result.resume.specialties if body.specialties is None else body.specialties,
                     ),
                 ),
                 from_model=False,  # the user's own words: kept as typed, run_checks notes what to look at

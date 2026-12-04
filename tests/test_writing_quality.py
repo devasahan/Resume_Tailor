@@ -133,7 +133,7 @@ def test_rules_ask_for_specific_bullets_and_a_full_summary():
 
 def test_shorten_note_no_longer_asks_for_thin_text():
     assert "18 words" not in SHORTEN_NOTE and "under 60 words" not in SHORTEN_NOTE
-    assert "15-22 words" in SHORTEN_NOTE and "30-40 words" in SHORTEN_NOTE and "same quality" in SHORTEN_NOTE
+    assert "15-22 words" in SHORTEN_NOTE and "45-60 words" in SHORTEN_NOTE and "same quality" in SHORTEN_NOTE
 
 
 # ------------------------------------------------------------------ thin-text check
@@ -175,7 +175,7 @@ def test_a_thin_draft_is_rewritten_once(router, db, registry, profile, jd):
     assert result.status == "ok" and result.retries == 1 and len(client.prompts) == 2
     assert "too thin" in client.prompts[1] and "summary has only" in client.prompts[1]
     assert validate.thin_text_problems(result.resume) == []
-    assert 30 <= validate.word_count(result.resume.summary) <= 48  # 2-3 lines, the one-page rule
+    assert 45 <= validate.word_count(result.resume.summary) <= 60  # 3 sentences in at most 4 lines (prompt v45)
 
 
 def test_demo_run_follows_the_budget_without_shortening(router, db, profile, jd):

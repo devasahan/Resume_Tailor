@@ -906,15 +906,17 @@ def remove_certification_skills(resume: Resume, names: list[str]) -> list[str]:
 
 
 def certification_mentions(resume: Resume, names: list[str]) -> list[tuple[str, str]]:
-    """(where, name) for each certification named in the headline, summary or a bullet ('summary',
-    'experience:<company_index>'): one of these names, or any credential claim ('AWS Certified Solutions Architect',
-    'AWS-certified', 'PMP certification'). Certifications belong only in their own section: a name in the text would
-    claim one the person may not have, and unticking it on the Tailor page could not take it off the resume."""
+    """(where, name) for each certification named on the line under the name (the headline or a specialty), in the
+    summary or in a bullet ('headline', 'summary', 'experience:<company_index>'): one of these names, or any credential
+    claim ('AWS Certified Solutions Architect', 'AWS-certified', 'PMP certification'). Certifications belong only in
+    their own section: a name in the text would claim one the person may not have, and unticking it on the Tailor page
+    could not take it off the resume."""
     terms = certification_terms(names)
     # a name given on its own ('PMP', as credential_abbreviations finds it in the job post, or as saved) is confirmed;
     # one taken from a full name ('CISA' of 'Certified Information Systems Auditor') counts only as a credential
     confirmed = {name.strip() for name in names}
-    places = [("headline", resume.headline), ("summary", resume.summary)]
+    places = [("headline", resume.headline), *(("headline", item) for item in resume.specialties),
+              ("summary", resume.summary)]
     places += [(f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets]
     found: list[tuple[str, str]] = []
     for where, text in places:
@@ -944,6 +946,8 @@ def build_resume(profile: Profile, out: TailorOutput, from_model: bool = True) -
     summary = prose(sections.summary)
     if not headline or not summary:
         raise ValueError("`headline` and `summary` must not be empty.")
+    # each as written, without an empty one; the model's then follow the SPECIALTIES rule (rules.clean_specialties)
+    specialties = [item for item in (clean_text(raw) for raw in sections.specialties) if item]
 
     skills: list[SkillGroup] = []
     seen: set[str] = set()
@@ -969,15 +973,14 @@ def build_resume(profile: Profile, out: TailorOutput, from_model: bool = True) -
             raise ValueError(f"company_index {entry.company_index} has no bullets.")
         experience.append(ResumeExperience(company_index=entry.company_index, job_title=title, bullets=bullets))
 
-    resume = Resume(
-        profile=profile.model_copy(deep=True), headline=headline, summary=summary, skills=skills, experience=experience
-    )
+    resume = Resume(profile=profile.model_copy(deep=True), headline=headline, specialties=specialties, summary=summary,
+                    skills=skills, experience=experience)
     assert_fixed_fields_intact(profile, resume)
     return resume
 
 
 _INDEX_LABEL = re.compile(r"^\s*\[\d+\]\s*")
-_FIELD_LABEL = re.compile(r"^\s*(?:headline|summary)\s*:\s*", re.IGNORECASE)
+_FIELD_LABEL = re.compile(r"^\s*(?:headline|specialties|summary)\s*:\s*", re.IGNORECASE)
 # An edit whose text is clearly another bullet of the same employer rewritten (it shares at least half its words,
 # and clearly more than with the bullet it claims to replace) points at the wrong bullet_index.
 SHIFT_MIN_OVERLAP, SHIFT_MARGIN = 0.5, 0.2
@@ -1027,8 +1030,10 @@ def apply_revision(out: TailorOutput, draft: Resume, rev: TailorRevision) -> Tai
         old, new = clean_text(change.old).lower(), clean_text(change.new)
         for group in skills:
             group.skills = [new if item.lower() == old else item for item in group.skills if item.lower() != old or new]
+    specialties = [item for item in (_FIELD_LABEL.sub("", raw).strip() for raw in rev.specialties) if item]
     sections = TailoredSections(
         headline=_FIELD_LABEL.sub("", rev.headline).strip() or draft.headline,
+        specialties=specialties or list(draft.specialties),  # [] keeps the draft's
         summary=_FIELD_LABEL.sub("", rev.summary).strip() or draft.summary,
         skills=skills,
         experience=[ExperienceOut(company_index=i, job_title=titles[i], bullets=bullets[i]) for i in sorted(bullets)],
@@ -1046,7 +1051,9 @@ def assert_fixed_fields_intact(original: Profile, resume: Resume) -> None:
 
 # ------------------------------------------------------------------ text helpers
 def resume_text(resume: Resume) -> str:
-    parts = [resume.headline, resume.summary]
+    """Everything a job site's keyword scan reads: the line under the name (the headline and its specialties), the
+    summary, the skills, the titles, the bullets and the printed certifications."""
+    parts = [resume.headline, *resume.specialties, resume.summary]
     for group in resume.skills:
         parts.append(group.category)
         parts.extend(group.skills)
@@ -1141,7 +1148,8 @@ def evidence_text(resume: Resume) -> str:
 
 def unshown_must_haves(resume: Resume, analysis: JDAnalysis) -> tuple[list[str], list[str]]:
     """(absent, listed_only): must-have terms found nowhere in the resume, and ones that appear only in the
-    skills list, headline or titles but in no summary sentence or bullet."""
+    skills list, the line under the name (the headline and its specialties) or titles but in no summary sentence or
+    bullet."""
     evidence, everything = evidence_text(resume), resume_text(resume)
     absent, listed_only = [], []
     for term in _unique(analysis.must_have_skills):
@@ -1164,9 +1172,11 @@ def keyword_coverage(resume: Resume, analysis: JDAnalysis) -> Coverage:
     )
 
 
-SUMMARY_WORDS = (30, 40)  # the summary the prompt asks for (SUMMARY rule, prompt v38): 3 lines at the design's sizes
+SUMMARY_WORDS = (45, 60)  # the summary the prompt asks for (SUMMARY rule, prompt v45): 3 sentences, 4 lines at most
 SUMMARY_AIM = "{}-{}".format(*SUMMARY_WORDS)
-MIN_SUMMARY_WORDS = 25  # 2-3 sentences of 30-40 words since the one-page rule (prompt v38)
+MIN_SUMMARY_WORDS = 40  # fewer words: a thin summary (thin_text_problems, ats_lint)
+# Runs made with prompts v38-v44 (the one-page rule): 2-3 sentences of 30-40 words in 3 lines at most, thin under 25
+SUMMARY_WORDS_V38, MIN_SUMMARY_WORDS_V38 = (30, 40), 25
 MIN_BULLET_WORDS = 15
 WEAK_OPENERS = (
     "responsible for", "worked on", "helped", "assisted", "participated in", "involved in", "utilized", "utilised",
@@ -2092,25 +2102,52 @@ def rule_language(resume: Resume, analysis: JDAnalysis | None, jd: str = "", hin
 
 
 FULL_SKILL_ROWS = 43  # prompt v43: 3 skills rows that each fill one line, about 24 items (21-27)
+FULLER_SUMMARY = 45  # prompt v45: a summary of 3 sentences, 45-60 words in at most 4 lines
 
 
-def full_skill_rows(prompt_version: str | None) -> bool:
-    """Whether a run was made with prompt v43 or later, which fills 3 skills rows ('v43', 'v44'); None: a new run, made
-    with the current prompt. A version the app cannot read ('' in very old runs, or a number of more than 6 digits)
-    is an older one."""
+def made_since(prompt_version: str | None, version: int) -> bool:
+    """Whether a run was made with prompt `version` or a later one ('v45' and 'v46' since 45); None: a new run, made
+    with the current prompt. A version the app cannot read ('' in very old runs, or a number of more than 6 digits) is
+    an older one."""
     if prompt_version is None:
         return True
     number = re.fullmatch(r"v(\d{1,6})", prompt_version.strip())
-    return number is not None and int(number.group(1)) >= FULL_SKILL_ROWS
+    return number is not None and int(number.group(1)) >= version
+
+
+def full_skill_rows(prompt_version: str | None) -> bool:
+    """Whether a run was made with prompt v43 or later, which fills 3 skills rows ('v43', 'v44'; see made_since)."""
+    return made_since(prompt_version, FULL_SKILL_ROWS)
+
+
+def fuller_summary(prompt_version: str | None) -> bool:
+    """Whether a run was made with prompt v45 or later, whose summary is 3 sentences of 45-60 words in at most 4 lines
+    (see made_since). A run made before keeps its own limits: 30-40 words in at most 3 lines (prompt v38)."""
+    return made_since(prompt_version, FULLER_SUMMARY)
+
+
+def summary_aim(prompt_version: str | None = None) -> tuple[int, int, int]:
+    """(fewest, most, thin): the words the summary of a run made with `prompt_version` aims for (None: the current
+    prompt), and the fewest it has before it is thin: (45, 60, 40) since prompt v45, (30, 40, 25) for a one-page run
+    made before it."""
+    if fuller_summary(prompt_version):
+        return (*SUMMARY_WORDS, MIN_SUMMARY_WORDS)
+    return (*SUMMARY_WORDS_V38, MIN_SUMMARY_WORDS_V38)
 
 
 def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = None) -> list[str]:
     """Format and length warnings, by the limits of the prompt the run was made with (`prompt_version`; None: the
     current one): the one-page rules (prompt v38), with about 24 skills in 3 full rows since prompt v43 and 12-18
-    before it, or, for a run saved before them (`page_target` 0, prompt v36), that prompt's own, so its notes stay as
-    they were."""
+    before it, and a summary of 45-60 words in at most 4 lines since prompt v45 and of 30-40 words in 2-3 lines before
+    it (summary_aim; over 60 words is long for both), or, for a run saved before them (`page_target` 0, prompt v36),
+    that prompt's own, so its notes stay as they were."""
     old = page_target == 0
-    short, long, aim = (55, 95, "60-85") if old else (MIN_SUMMARY_WORDS, 60, SUMMARY_AIM)
+    if old:
+        short, long, aim, lines = 55, 95, "60-85", ""
+    else:
+        low, high, short = summary_aim(prompt_version)
+        long, aim = 60, f"{low}-{high}"
+        lines = ", at most 4 lines" if fuller_summary(prompt_version) else ", 2-3 lines"
     if old:
         fewest, most, skills_aim = 12, 40, "roughly 24-32"
     elif full_skill_rows(prompt_version):
@@ -2123,7 +2160,7 @@ def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = 
         warnings.append(f"Headline is long ({word_count(resume.headline)} words).")
     words = word_count(resume.summary)
     if words > long:
-        warnings.append(f"Summary is long ({words} words; aim for {aim}{'' if old else ', 2-3 lines'}).")
+        warnings.append(f"Summary is long ({words} words; aim for {aim}{lines}).")
     elif words < short:
         warnings.append(f"Summary is short ({words} words; aim for {aim}).")
     if _FIRST_PERSON.search(resume.summary):
@@ -3982,6 +4019,7 @@ def spell_resume(resume: Resume, style: str, analysis: JDAnalysis | None = None,
         return new
 
     resume.headline = convert(resume.headline, True, roles)
+    resume.specialties = [convert(item, True, []) for item in resume.specialties]  # short names, as the skills are
     seen: set[str] = set()
     for group in resume.skills:
         brand = spelling.names_brand(group.category)  # 'AWS': 'Organizations', 'Compute Optimizer'
@@ -4018,7 +4056,7 @@ def spelling_problems(resume: Resume, letter: CoverLetter | None, style: str, an
     the text writes them ('Data Modeling' in the post, 'data modeling' in a sentence)."""
     keep, exact = known_names(resume, analysis, *names), posting_terms(analysis)
     terms, roles = skill_terms(resume, analysis), role_terms(resume, analysis)
-    places = [(resume.headline, True, roles, False),
+    places = [(resume.headline, True, roles, False), *((item, True, [], False) for item in resume.specialties),
               *((skill, True, [], spelling.names_brand(group.category)) for group in resume.skills
                 for skill in group.skills),
               *((exp.job_title, True, roles, False) for exp in resume.experience), (resume.summary, False, roles, False),

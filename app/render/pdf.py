@@ -5,8 +5,9 @@ font family (Inter, in four weights), single column, real text, no tables, image
 best. The contact line's email, LinkedIn, GitHub and website are clickable: invisible link annotations over their text,
 so the page is drawn exactly as without them.
 
-The look is the owner's design "standard" (a US Letter page drawn at 816 x 1056 CSS px): a centred header, small spaced
-capitals in navy for the section headings with a thin gray rule beside them, the job title first on each job line,
+The look is the owner's design "standard" (a US Letter page drawn at 816 x 1056 CSS px): a centred header (the name,
+the title line: the title, then its specialties after lighter bars, and the contact line), small spaced capitals in
+navy for the section headings with a thin gray rule beside them, the job title first on each job line,
 gray bullet markers and a column for the skills labels. Every size and gap below is the design's px value as a share of
 its 13.5 px body text, so each step of the size ladder (app/pipeline/fit.py) is the same design, only larger or smaller.
 The ladder's last two steps also bring the gaps between the body's parts closer (FitStyle.spacing), so a long career of
@@ -32,6 +33,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -80,6 +82,7 @@ MUTED = "#454B54"  # the contact line and the dates
 MARKER = "#5F6672"  # bullet markers
 RULE = "#CDD3DB"  # the thin rules beside the headings and under the letter's header
 ACCENT = "#1F3A5F"  # navy: the title line and the headings
+BAR = "#9AA3AE"  # the bars between the title and its specialties on the title line: lighter than its navy words
 
 DESIGN_PX = 13.5  # the design's body text in CSS px: an em below
 
@@ -338,6 +341,25 @@ def headline_size(headline: str, body: float, width: float) -> float:
     """The title line's size: the design's 15/13.5 of the body size, less only as far as needed to keep it on one line
     (never below the body size). Pure, so the Word file uses the same size without laying out a PDF."""
     return fit_size(headline, MEDIUM, TITLE_SIZE * body, width, floor=body)
+
+
+TITLE_BAR = " | "  # between the title and each specialty on the title line
+MAX_SPECIALTIES = 3  # the most the title line shows (the owner's 2-3; rules.clean_specialties keeps a model's to it)
+
+
+def title_line(headline: str, specialties: Sequence[str], body: float, width: float) -> tuple[list[Run], float]:
+    """The title line under the name and its size (prompt v45): the title, then ' | ' and each specialty ('AI Engineer |
+    LLM Agents & RAG | Healthcare'), the words in Medium navy and the bars lighter (BAR), at most MAX_SPECIALTIES of
+    them. The last specialty goes while the line would not fit on one line at the body size, so it never wraps; the
+    size is then headline_size's for the whole line. Without specialties (a run saved before prompt v45) it is the title
+    alone, at headline_size, exactly as before. Pure and linear, so the Word file and the cover letter use the same."""
+    kept = [item.strip() for item in specialties if item.strip()][:MAX_SPECIALTIES]
+    while kept and text_width(TITLE_BAR.join([headline, *kept]), MEDIUM, body) > width:
+        kept.pop()
+    runs = [Run(headline, weight=MEDIUM, color=ACCENT)]
+    for item in kept:
+        runs += [Run(TITLE_BAR, weight=MEDIUM, color=BAR), Run(item, weight=MEDIUM, color=ACCENT)]
+    return runs, headline_size(TITLE_BAR.join([headline, *kept]), body, width)
 
 
 @dataclass
@@ -773,17 +795,19 @@ def contact_runs(contact: Contact, size: float, width: float) -> list[list[Run]]
     return lines
 
 
-def draw_header(sheet: Sheet, name: str, headline: str, contact: Contact, body: float) -> None:
-    """The name, the title line and the contact line, centred, in sizes taken from `body`. The resume draws it at its
-    own size step; the cover letter at the resume's first step, so the two look like one set. The contact line's
-    email, LinkedIn, GitHub and website are clickable (contact_runs): links over their text, which look as they did."""
+def draw_header(sheet: Sheet, name: str, headline: str, contact: Contact, body: float,
+                specialties: Sequence[str] = ()) -> None:
+    """The name, the title line (title_line: the title and the `specialties` that fit on its one line) and the contact
+    line, centred, in sizes taken from `body`. The resume draws it at its own size step; the cover letter at the
+    resume's first step, so the two look like one set. The contact line's email, LinkedIn, GitHub and website are
+    clickable (contact_runs): links over their text, which look as they did."""
     name_size = fit_size(name, BOLD, NAME_SIZE * body, sheet.width, tracking=NAME_TRACKING)
     sheet.para([Run(name, weight=BOLD, color=INK, tracking=NAME_TRACKING)], size=name_size, align="C",
                line=NAME_LINE)
     if headline:
         sheet.space(HEADER_GAP * body)
-        sheet.para([Run(headline, weight=MEDIUM, color=ACCENT)], size=sheet.headline_size(headline, body),
-                   align="C", line=TITLE_LINE)
+        runs, size = title_line(headline, specialties, body, sheet.width)
+        sheet.para(runs, size=size, align="C", line=TITLE_LINE)
     lines = contact_runs(contact, CONTACT_SIZE * body, sheet.width)
     if lines:
         sheet.space(HEADER_GAP * body)
@@ -1016,7 +1040,7 @@ def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> S
     sheet = _resume_page(style, f"{p.name} - {document}", p.name, "en-GB" if document == "CV" else "en-US")
     size, unit = sheet.size, sheet.gap_unit  # unit: the gaps between the body's parts
 
-    draw_header(sheet, p.name, resume.headline, p.contact, size)
+    draw_header(sheet, p.name, resume.headline, p.contact, size, resume.specialties)
 
     sheet.heading("SUMMARY")
     sheet.para([Run(resume.summary)])
@@ -1142,10 +1166,11 @@ _recent_covers: OrderedDict[str, bytes] = OrderedDict()  # as _recent_pdfs, with
 
 
 def _cover_key(resume: Resume, letter: CoverLetter, paper: str, lang: str) -> str:
-    """What the letter's file is made of (all _cover_sheet reads): the resume header's name, title line and contact
-    line, the letter, the paper and the language."""
+    """What the letter's file is made of (all _cover_sheet reads): the resume header's name, title line (the headline
+    and its specialties) and contact line, the letter, the paper and the language."""
     p = resume.profile
-    parts = [p.name, resume.headline, p.contact.model_dump_json(), letter.model_dump_json(), paper, lang]
+    parts = [p.name, resume.headline, list(resume.specialties), p.contact.model_dump_json(), letter.model_dump_json(),
+             paper, lang]
     return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
 
 
@@ -1171,7 +1196,8 @@ def _cover_sheet(resume: Resume, letter: CoverLetter, paper: str, size: float, l
                  gap: float, lang: str = "en-US") -> Sheet:
     p = resume.profile
     sheet = Sheet(paper, COVER_MARGIN, size, line_height, f"{p.name} - Cover Letter", p.name, lang)
-    draw_header(sheet, p.name, resume.headline, p.contact, DESIGN_SIZE)  # the resume's header at its first step
+    draw_header(sheet, p.name, resume.headline, p.contact, DESIGN_SIZE,  # the resume's header at its first step
+                resume.specialties)
     sheet.rule(before=size, after=2 * size)
 
     after = gap * size

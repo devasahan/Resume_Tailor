@@ -7,6 +7,7 @@ the PDF."""
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from io import BytesIO
 
@@ -40,7 +41,6 @@ from .pdf import (
     LINE,
     MARKER,
     MARKER_END,
-    MEDIUM,
     MUTED,
     NAME_LINE,
     NAME_SIZE,
@@ -62,11 +62,11 @@ from .pdf import (
     education_runs,
     fit_size,
     fmt_dates,
-    headline_size,
     person_name,
     skills_column,
     split_job_line,
     text_width,
+    title_line,
 )
 
 PAPER = {"Letter": (Inches(8.5), Inches(11)), "A4": (Inches(8.27), Inches(11.69))}
@@ -190,9 +190,11 @@ def _bottom_border(paragraph, space: float) -> None:
                               "w:pPrChange")
 
 
-def _header(doc, name: str, headline: str, contact: Contact, body: float, width: float):
-    """The name, the title line and the contact line, centred, as on the PDF (draw_header); returns the last of them.
-    The contact line's email, LinkedIn, GitHub and website are hyperlinks, in the line's own look (contact_runs)."""
+def _header(doc, name: str, headline: str, contact: Contact, body: float, width: float,
+            specialties: Sequence[str] = ()):
+    """The name, the title line (title_line: the title and the `specialties` that fit on its one line, the bars
+    lighter) and the contact line, centred, as on the PDF (draw_header); returns the last of them. The contact line's
+    email, LinkedIn, GitHub and website are hyperlinks, in the line's own look (contact_runs)."""
     def centred(lines: list[list[Run]], size: float, line: float, before: float):
         """One paragraph of these lines, each after a line break."""
         paragraph = doc.add_paragraph()
@@ -212,8 +214,8 @@ def _header(doc, name: str, headline: str, contact: Contact, body: float, width:
     size = fit_size(name, BOLD, NAME_SIZE * body, width, tracking=NAME_TRACKING)
     last = centred([[Run(name, weight=BOLD, color=INK, tracking=NAME_TRACKING)]], size, NAME_LINE, 0.0)
     if headline:
-        last = centred([[Run(headline, weight=MEDIUM, color=ACCENT)]], headline_size(headline, body, width),
-                       TITLE_LINE, HEADER_GAP * body)
+        runs, title_size = title_line(headline, specialties, body, width)
+        last = centred([runs], title_size, TITLE_LINE, HEADER_GAP * body)
     lines = contact_runs(contact, CONTACT_SIZE * body, width)  # broken between items, as on the PDF
     if lines:
         last = centred(lines, CONTACT_SIZE * body, LINE, HEADER_GAP * body)
@@ -305,7 +307,7 @@ def resume_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> by
     for flag in [] if bullets is None else bullets.findall(qn("w:contextualSpacing")):
         bullets.remove(flag)
 
-    _header(doc, p.name, resume.headline, p.contact, body, width)
+    _header(doc, p.name, resume.headline, p.contact, body, width, resume.specialties)
 
     _heading(doc, "SUMMARY", body, width, unit)
     doc.add_paragraph().add_run(resume.summary)
@@ -353,7 +355,7 @@ def cover_docx(resume: Resume, letter: CoverLetter, paper: str = "Letter", lang:
     size, _line, gap = COVER_STYLES[0]
     style = FitStyle(font_pt=size, margin_in=1.0, paper=paper)  # type: ignore[arg-type]
     doc = _setup(style, 1.0, size, author=p.name, title=f"{p.name} - Cover Letter", lang=lang, top_in=1.0)
-    last = _header(doc, p.name, resume.headline, p.contact, DESIGN_SIZE, _text_width(style, 1.0))
+    last = _header(doc, p.name, resume.headline, p.contact, DESIGN_SIZE, _text_width(style, 1.0), resume.specialties)
     _bottom_border(last, size)  # the rule under the header, 1 em below it
 
     def para(text: str, after: float = 0.0, before: float = 0.0):

@@ -128,10 +128,12 @@ def test_metrics_setting_is_validated(client):
 
 
 def test_summary_rule_is_short_and_concrete():
-    """The reviewer's rule (prompt v38): 2-3 lines, the experience, the current focus and one result; no praise."""
+    """The reviewer's rule (prompt v38), fuller since prompt v45 (the owner's choice): at most 4 lines, the role with
+    the post's areas, the current job's strongest result and one more; no praise."""
     text = tailor_system("estimate")
-    assert "SUMMARY: 2-3 sentences, 30-40 words (three lines at most)" in text
-    assert "shown as one concrete result from the current job" in text and "Never praise the candidate" in text
+    assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD:" in text
+    assert "the current job's strongest result for this JD: what was built and what changed" in text
+    assert "Never praise the candidate" in text
     assert "what the candidate brings to this particular role" not in text and "60-85 words" not in text
 
 

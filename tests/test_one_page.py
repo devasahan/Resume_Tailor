@@ -496,7 +496,7 @@ def bullets_in(resume: Resume) -> int:
 
 
 @pytest.mark.parametrize(("target", "jobs", "counts", "first", "second", "kept"), [
-    (1, 7, [5, 4, 4, 3, 3, 3, 3], 45, 0, "shorter"),  # the shorter draft fits one page, the first draft only two
+    (1, 6, [5, 4, 4, 3, 3, 3], 45, 0, "shorter"),  # the shorter draft fits one page, the first draft only two
     (2, 16, [6, 4] + [3] * 14, 45, 6, "shorter"),  # the shorter draft fits at the design's sizes, the first at 8 pt
     (2, 18, [4, 3] + [2] * 16, 0, 20, "first"),  # the first draft fits at the design's sizes, the shorter at 8.45 pt
 ])
@@ -608,6 +608,7 @@ STAYS = {  # (start, end) of each job, most recent first
     "mixed stays": [("Jan 2026", "Present"), ("Jul 2024", "Dec 2025"), ("Jul 2021", "Jun 2024"),
                     ("Jul 2020", "Jun 2021"), ("May 2019", "Jun 2020")],  # 11, 18, 36, 12 and 14 months
     "three": [("Mar 2022", "Present"), ("Jun 2019", "Feb 2022"), ("Jul 2016", "May 2019")],
+    "six": [(f"Jan {2024 - 2 * i}", "Present" if i == 0 else f"Dec {2025 - 2 * i}") for i in range(6)],
     "seven": [(f"Jan {2024 - 2 * i}", "Present" if i == 0 else f"Dec {2025 - 2 * i}") for i in range(7)],
     "one": [("Mar 2022", "Present")],
     "one, 11 months": [("Jan 2026", "Present")],
@@ -633,7 +634,7 @@ def person(stays: str, certifications: int = 0) -> Profile:
 @pytest.mark.parametrize(("stays", "certifications", "planned"), [
     ("mixed stays", 0, [5, 2, 1, 1, 1]),  # 10 bullets: half for the current job, 1-2 for each older one
     ("three", 0, [6, 3, 3]),
-    ("seven", 0, [3, 1, 1, 1, 1, 1, 1]),  # every older job its one bullet first, then the current job
+    ("six", 0, [4, 1, 1, 1, 1, 1]),  # every older job its one bullet first, then the current job
     ("mixed stays", 4, [3, 1, 1, 1, 1]),  # room kept for 4 certifications
     ("one", 0, [8]),  # a career of one job: its own cap, as before
     ("one, 11 months", 0, [3]),
@@ -660,11 +661,12 @@ def test_an_eleven_month_current_job_can_take_six_bullets():
 
 
 def test_the_one_or_two_page_choice_allows_no_overflow():
-    """Only the extras may run over the page: eight jobs whose minimum (2 bullets for the most recent, 1 for every
-    other) is over one page by less than a bullet are planned for two pages, as before."""
-    profile = career(8)
-    assert measure(page_fit._plan_resume(profile, [2] + [1] * 7)) == 2
-    assert measure(page_fit._plan_resume(profile, [1] * 8)) == 1
+    """Only the extras may run over the page: seven jobs with a contact line, whose minimum (2 bullets for the most
+    recent, 1 for every other) is over one page by less than a bullet since the summary may take 4 lines (prompt v45),
+    are planned for two pages, as before."""
+    profile = person("seven")
+    assert measure(page_fit._plan_resume(profile, [2] + [1] * 6)) == 2
+    assert measure(page_fit._plan_resume(profile, [1] * 7)) == 1
     pages, counts = plan_pages(profile, today=TODAY)
     assert pages == 2 and counts[0] > max(counts[1:]), counts
 
@@ -790,7 +792,7 @@ def test_only_a_filled_one_page_plan_builds_in_a_removed_bullet():
     """A filled one-page plan runs over its page by less than one bullet, so a draft as long as its plan loses one by
     design (page_fit.planned_removals); a career of one job keeps room to spare, and a two-page plan has no such
     allowance."""
-    for stays, certifications in (("mixed stays", 0), ("three", 0), ("seven", 0), ("mixed stays", 1)):
+    for stays, certifications in (("mixed stays", 0), ("three", 0), ("six", 0), ("mixed stays", 1)):
         profile = person(stays, certifications)
         pages, plan = plan_pages(profile, today=NOW)
         assert pages == 1 and page_fit.planned_removals(profile, plan, pages) == 1, (stays, plan)
@@ -808,9 +810,11 @@ PLATFORM_POST = (
 THREE_LINES = ("Re-architected Kubernetes-orchestrated multi-tenant observability infrastructure with OpenTelemetry "
                "instrumentation and Prometheus federation, reducing incident-detection latency from 14 minutes to 83 "
                "seconds.")  # 20 words of long ones: three lines
-PLAN_SUMMARY = ("Senior AI Platform Engineer with 9+ years of software experience across logistics and healthcare "
-                "platforms. Builds Python inference services on Kubernetes and Terraform for product teams. Cut model "
-                "rollout failures from 23 to 4 a month at the current job.")
+PLAN_SUMMARY = ("Senior AI Platform Engineer with 9+ years of experience building Python inference services and "
+                "retrieval pipelines for logistics and healthcare platforms. At Northwind Labs, built Python inference "
+                "services on Kubernetes for 6 product teams, cutting p95 latency from 847 to 312ms. At Bluefin "
+                "Commerce, moved the nightly batch jobs to Terraform-managed clusters, so releases stopped breaking on "
+                "configuration drift.")  # 59 words: four lines (prompt v45)
 NOW_BULLETS = (
     ("Build Python inference services on Kubernetes for 6 product teams, cutting p95 latency from 847 to 312ms at "
      "peak traffic."),
@@ -826,7 +830,7 @@ PLAN_ROWS = [["Python", "Kubernetes", "Terraform", "PostgreSQL", "AWS", "CI/CD"]
 
 
 class PlanLengthDraft(LLMClient):
-    """The demo model, whose first draft is as long as its plan (every bullet two lines, a summary of three, three
+    """The demo model, whose first draft is as long as its plan (every bullet two lines, a summary of four, three
     skill rows), but for one bullet of three lines at the job before the current one; its rewrite pass changes
     nothing."""
 
@@ -865,7 +869,7 @@ def test_the_bullet_a_filled_plan_builds_in_never_asks_for_a_shorter_draft(route
     monkeypatch.setattr(tailor, "fit_new", watch)
     client = PlanLengthDraft(FakeClient(registry.get("demo-concise")))
     router.overrides["demo-concise"] = client
-    profile = person("seven")
+    profile = person("three")
     result = asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=PLATFORM_POST,
                                     model_id="demo-concise", save=False, time_limit=0))
     assert result.status == "ok" and result.pages == 1 and fits[0].pages == 1

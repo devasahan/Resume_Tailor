@@ -638,7 +638,10 @@ def test_the_fix_rounds_answer_is_varied_too(router, db, registry, profile):
 
 
 def test_the_shorter_draft_is_varied_too(router, db, registry, profile):
-    client = Rewrites(FakeClient(registry.get("demo-detailed")), first=BRACKETS)
+    # the current job's lead names AWS in both drafts: trimming keeps the last bullet left that names a must-have, so
+    # a shorter draft that named AWS nowhere would rightly not be kept (tailor.keeps_as_much)
+    first = {**BRACKETS, 0: BRACKETS[0].replace("Airflow pipeline", "Airflow pipeline on AWS", 1)}
+    client = Rewrites(FakeClient(registry.get("demo-detailed")), first=first)
     router.overrides["demo-detailed"] = client
     result = run(router, db, profile, model="demo-detailed", time_limit=0)  # a shorter draft only with no limit
     assert "The model shortened the resume to fit one page." in result.notes

@@ -21,7 +21,7 @@ from ..pipeline.facts import (
 from ..pipeline.notes import clean_notes
 from ..schemas import CareerStep, Certification, Company, JDAnalysis, Resume
 
-PROMPT_VERSION = "v44"
+PROMPT_VERSION = "v45"
 RETRY_MARKER = "Your previous answer was rejected"
 
 _DIR = Path(__file__).parent
@@ -29,7 +29,7 @@ _TOKEN = re.compile(r"\{\{(\w+)\}\}")
 
 SHORTEN_NOTE = (
     " The previous draft did not fit its page plan, so some employers above now get fewer bullets. Keep every bullet "
-    "15-22 words and the summary at 30-40 words, but keep the same quality: each bullet still says what was done, how, "
+    "15-22 words and the summary at 45-60 words, but keep the same quality: each bullet still says what was done, how, "
     "and what changed, each percentage keeps its base, and every must-have phrase from the job description still "
     "appears word for word in the summary or a bullet."
 )

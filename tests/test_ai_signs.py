@@ -1014,7 +1014,7 @@ class SpecialPost(LLMClient):
             result.data["jd_analysis"].update(target_role="Voice AI Engineer", general_role="AI Engineer")
             sections = result.data["sections"]
             sections["headline"] = "Voice AI Engineer"
-            rest = sections["summary"].split(" with ", 1)[1].replace("delivering ", "delivering voice agents, ", 1)
+            rest = sections["summary"].split(" with ", 1)[1].replace("building ", "building voice agents, ", 1)
             sections["summary"] = "Voice AI Engineer with " + rest
             sections["experience"][0]["job_title"] = "Senior Voice AI Engineer"
         return result

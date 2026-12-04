@@ -4,18 +4,21 @@ It builds generic but structurally valid output from the job description so the 
 mode, review, fit-to-one-page, export, history) can be tried before any API key exists. Its text
 is template-based and is NOT a measure of what real models write. Its bullets name only tools that each job
 could have used during its dates, are 15-22 words with a strong opening verb, in the present tense for the current
-job and the past tense for every other, as the prompt asks; its summary has 2-3 sentences, and its skills are 3 rows
-that each fill one line (v43): the posting's terms first, then related tools from a small fixed map (RELATED), short
-names only, the first row "Languages" for work built in code (v44: the post's languages and SQL, then their
-frameworks from another small map, FRAMEWORKS). As the prompt asks (v39), its titles climb into the posting's field
-(Junior Software Engineer, Software Engineer, Platform Engineer, AI Platform Engineer, Senior AI Platform Engineer),
-its headline and its summary's first words are the most recent title, and the current job names the post's most wanted
-programming language (Python for AI work when the post names none). Its common title takes the usual noun of the
-posting's field (v40: "AI Engineer" for a "Senior AI Developer" post, whose titles then climb to "Senior AI Engineer"),
-while the analysis keeps the posting's own title for the cover letter and History. Its middle jobs fit their work and
-each older title is one of its time (v42): a senior AI post's five jobs read Junior Software Engineer, Software
-Engineer, Data Engineer, AI Engineer, Senior AI Engineer, and a job that ended before 2023 is a "Machine Learning
-Engineer", not an "AI Engineer", unless its notes name that title.
+job and the past tense for every other, as the prompt asks. Its headline is followed by 2-3 specialties (v45: the post's
+top terms its bullets show, paired, then the post's industry when it names one of INDUSTRIES), and its summary is 3
+sentences of 45-60 words in at most 4 lines (v45): the title, the years and the post's first two terms with that
+industry, then the current job's lead result and an older job's (for one job, its second bullet), in the past tense,
+each with the figure its bullet gives. Its skills are 3 rows that each fill one line (v43): the posting's terms first,
+then related tools from a small fixed map (RELATED), short names only, the first row "Languages" for work built in
+code (v44: the post's languages and SQL, then their frameworks from another small map, FRAMEWORKS). As the prompt
+asks (v39), its titles climb into the posting's field (Junior Software Engineer, Software Engineer, Platform Engineer,
+AI Platform Engineer, Senior AI Platform Engineer), its headline and its summary's first words are the most recent
+title, and the current job names the post's most wanted programming language (Python for AI work when the post names
+none). Its common title takes the usual noun of the posting's field (v40: "AI Engineer" for a "Senior AI Developer"
+post, whose titles then climb to "Senior AI Engineer"), while the analysis keeps the posting's own title for the cover
+letter and History. Its middle jobs fit their work and each older title is one of its time (v42): a senior AI post's
+five jobs read Junior Software Engineer, Software Engineer, Data Engineer, AI Engineer, Senior AI Engineer, and a job
+that ended before 2023 is a "Machine Learning Engineer", not an "AI Engineer", unless its notes name that title.
 
 Styles:  concise | detailed (too many long bullets, includes one invented number so the check can flag it)
          flaky (returns invalid JSON until the retry feedback appears in the prompt)
@@ -32,7 +35,7 @@ import re
 
 from ..parsing.heuristic import parse_resume_text
 from ..pipeline import languages
-from ..pipeline.facts import is_current, is_expired
+from ..pipeline.facts import experience_months, is_current, is_expired, years_phrase
 from ..pipeline.notes import clean_notes
 from ..pipeline.validate import dated_title, same_certification, usual_title
 from ..prompts import RETRY_MARKER
@@ -161,6 +164,22 @@ ROLE_RE = re.compile(
     r"([A-Z][A-Za-z/&+ -]{1,30}?(?:Engineer|Developer|Analyst|Manager|Designer|Scientist|Architect|"
     r"Consultant|Specialist|Administrator|Coordinator|Director|Accountant|Recruiter|Marketer))\b"
 )
+# The industries the demo names when a post does (prompt v45: the summary and the specialties name the post's industry
+# the candidate worked in): a small fixed list, the first a post names (a real model reads any post)
+INDUSTRIES = (
+    ("Healthcare", r"health ?care|clinical|patients?"),
+    ("Fintech", r"fintech|payments|banking"),
+    ("E-commerce", r"e-?commerce|retail"),
+    ("Logistics", r"logistics|supply chain"),
+    ("Insurance", r"insurance"),
+)
+
+
+def post_industry(jd: str) -> str:
+    """The first of INDUSTRIES the post names ('Healthcare' for '... for our healthcare products'), else ''."""
+    return next((name for name, words in INDUSTRIES if re.search(rf"\b(?:{words})\b", jd, re.IGNORECASE)), "")
+
+
 # The work mode and pay a job post states, read with plain patterns (a real model understands any wording)
 HYBRID_RE = re.compile(r"\bhybrid\b", re.IGNORECASE)
 REMOTE_RE = re.compile(r"\bremote\b(?![- ](?:teams?|customers?|colleagues|users|clients|partners)\b)", re.IGNORECASE)
@@ -209,6 +228,15 @@ LEAD_RESULTS = ["17.8%", "21%", "12.6%", "8.3%", "19%", "26.1%", "14%", "31.7%",
 # Each result's base, before and after: it agrees with the percentage (101 to 83 is 17.8%), as the prompt asks; a
 # result written as the real numbers alone uses only these
 LEAD_BASES = [(101, 83), (62, 49), (87, 76), (96, 88), (63, 51), (46, 34), (43, 37), (41, 28), (64, 58)]
+# Each lead's result as the summary says it (prompt v45: what was built and what changed, in the past tense, with the
+# figure its bullet gives), the real numbers alone, so the resume keeps its one base in brackets; {size} goes first when
+# the summary would take more than 4 lines
+SUMMARY_RESULTS = [
+    "rebuilt the {k1} pipeline{size}, cutting failed nightly runs from {was} to {now} a month",
+    "launched {k1} self-service reporting{size}, cutting answer times from {was} to {now} hours",
+    "moved {k1} order processing{size} to a tested setup, cutting missing-order tickets from {was} to {now} a week",
+]
+SUMMARY_LINES = 4  # the most the prompt asks for (v45)
 # the current job's scale and results beyond its first bullet (estimate mode): one figure each in two more bullets
 CURRENT_COUNTS = ("23", "17")
 # The current job names the post's language where the work used it: in its second bullet (its first is its biggest
@@ -350,6 +378,33 @@ def guess_role(jd: str) -> tuple[str, str]:
     prefix = (match.group(1) or "").strip().rstrip(".")
     prefix = {"Sr": "Senior", "Jr": "Junior"}.get(prefix, prefix)
     return prefix, match.group(2).strip()
+
+
+def summary_lines(summary: str, paper: str = "Letter") -> int:
+    """The lines the summary takes on the run's paper at the design's sizes, as the app measures it."""
+    from ..pipeline.page_fit import design_style  # late, as in fits_era
+    from ..render.pdf import Run, _resume_page
+
+    sheet = _resume_page(design_style(paper))
+    return len(sheet.wrap([Run(summary)], sheet.width, sheet.size))
+
+
+def demo_specialties(must: list[str], industry: str, title: str) -> list[str]:
+    """The demo's specialties (prompt v45): its must-haves, which its summary and bullets show, two to a specialty
+    while the pair stays short ('ETL & Python'), at most two of them, then the post's industry ('Healthcare'); never a
+    soft skill or a quality (rules._no_tool), nor a level or the title ('Senior', which a post with few known tools
+    gives its keywords)."""
+    from ..pipeline import rules  # late, as in fits_era
+
+    terms = [term for term in must if not rules._no_tool(term) and not rules._names_a_role(term, title)]
+    found: list[str] = []
+    while terms and len(found) < 2:
+        pair = " & ".join(terms[:2])
+        words = sum(1 for word in pair.split() if rules._SPECIALTY_WORD.search(word))  # '&' is no word
+        short = len(terms) > 1 and len(pair) <= rules.MAX_SPECIALTY_CHARS and words <= rules.MAX_SPECIALTY_WORDS
+        found.append(pair if short else terms[0])
+        terms = terms[2:] if short else terms[1:]
+    return found + ([industry] if industry else [])
 
 
 def first_project(notes: str) -> str:
@@ -521,6 +576,7 @@ class FakeClient(LLMClient):
                    for skill in draft_skills if skill.lower() not in {c.lower() for c in clean_skills}]
         return {
             "headline": clean["headline"] if clean["headline"] != draft.get("headline") else "",
+            "specialties": clean["specialties"] if clean["specialties"] != draft.get("specialties") else [],
             "summary": clean["summary"] if clean["summary"] != draft.get("summary") else "",
             "titles": titles, "bullets": bullets, "skill_changes": changes,
         }
@@ -552,6 +608,7 @@ class FakeClient(LLMClient):
 
         estimate = ctx.get("metrics", "estimate") == "estimate"
         experience = []
+        made: dict[tuple[int, int], tuple[str, dict]] = {}  # (job, bullet) -> its past form and its words: the summary
         for index, company in enumerate(companies):
             end = str(company.get("end", ""))
             n = counts[min(index, len(counts) - 1)]
@@ -570,17 +627,18 @@ class FakeClient(LLMClient):
                 # the language: in the second bullet, and in the concise demo's third too
                 if index == current and language and j in ((1, 2) if bank is CONCISE else (1,)):
                     template = tuple(text.replace("{lang}", language) for text in LANGUAGE_BULLETS[j - 1])
-                template = template[1] if present else template[0]  # every bank is (past, present)
+                past, template = template[0], template[1] if present else template[0]  # each bank: (past, present)
                 alone = index == current and n == 1 and language and not lead  # one bullet: it names the language
                 first = language if alone else lead if j == 0 and lead else mine[j % len(mine)]
-                bullets.append(template.format(k1=first,
-                                               k2=mine[(j + 1) % len(mine)],
-                                               k3=mine[(j + 2) % len(mine)], size=LEAD_SIZES[index % len(LEAD_SIZES)],
-                                               result=LEAD_RESULTS[index % len(LEAD_RESULTS)],
-                                               was=LEAD_BASES[index % len(LEAD_BASES)][0],
-                                               now=LEAD_BASES[index % len(LEAD_BASES)][1],
-                                               count1=CURRENT_COUNTS[0] if estimate else "the",
-                                               count2=CURRENT_COUNTS[1] if estimate else "most"))
+                values = {"k1": first, "k2": mine[(j + 1) % len(mine)], "k3": mine[(j + 2) % len(mine)],
+                          "size": LEAD_SIZES[index % len(LEAD_SIZES)],
+                          "result": LEAD_RESULTS[index % len(LEAD_RESULTS)],
+                          "was": LEAD_BASES[index % len(LEAD_BASES)][0], "now": LEAD_BASES[index % len(LEAD_BASES)][1],
+                          "count1": CURRENT_COUNTS[0] if estimate else "the",
+                          "count2": CURRENT_COUNTS[1] if estimate else "most"}
+                bullets.append(template.format(**values))
+                if j < 2:
+                    made[(index, j)] = (past, values)
             # each job but the current one has the title of its time (v42: 'Machine Learning Engineer' for 'AI
             # Engineer' at a job that ended before 2023), unless that job's notes name its title ('joined as an AI
             # Engineer'), as the prompt asks; the headline and the summary keep titles[0], the current job's title
@@ -590,12 +648,9 @@ class FakeClient(LLMClient):
                 title = titles[index]  # the title the person's notes name
             experience.append({"company_index": index, "job_title": title, "bullets": bullets})
 
-        summary = (  # 2-3 sentences: the most recent title, the experience, the current focus, one result
-            f"{titles[0] if titles else target} with hands-on experience delivering {k[0]} and {k[1]} work for product "
-            "and operations organizations. "
-            f"Focuses on {k[2]} pipelines in the current role, "
-            + (f"cutting failed nightly runs from {LEAD_BASES[0][0]} to {LEAD_BASES[0][1]} a month."
-               if estimate and companies else "making nightly runs reliable for the teams that depend on them."))
+        industry = post_industry(jd)
+        summary = self._summary(titles[0] if titles else target, k, companies, current, made, estimate, industry,
+                                ctx.get("paper") or "Letter")
         shown = " ".join([summary] + [b for exp in experience for b in exp["bullets"]])
         # its must-haves: the keywords it shows at least twice (a real model writes the posting's must-haves in), so a
         # test that swaps one bullet never takes away a must-have's only mention; and the language the post wants most,
@@ -636,11 +691,54 @@ class FakeClient(LLMClient):
             ],
             "sections": {
                 "headline": titles[0] if titles else general,  # the most recent title, word for word
+                "specialties": demo_specialties(must, industry, titles[0] if titles else general),
                 "summary": summary,
                 "skills": groups,
                 "experience": experience,
             },
         }
+
+    @staticmethod
+    def _summary(title: str, k: list[str], companies: list[dict], current: int,
+                 made: dict[tuple[int, int], tuple[str, dict]], estimate: bool, industry: str, paper: str) -> str:
+        """3 sentences of 45-60 words in at most 4 lines on the run's paper (prompt v45): the title, the years as the
+        facts give them and the post's first two terms, in what the candidate builds, for the post's industry;
+        'At <current job>, <its lead result>'; and 'At <the job before>, <its lead result>' (for one job: 'Also <its
+        second bullet>'), in the past tense, each with the figure its bullet gives (SUMMARY_RESULTS in estimate mode,
+        else the bullet's own words). A result's size goes, the older one's first, while the summary takes more than 4
+        lines."""
+        years = years_phrase(experience_months([Company.model_validate(c) for c in companies]))
+        stay = f"{years} of experience" if years else "hands-on experience"
+        who = industry.lower() if industry else "product and operations"
+        opening = f"{title} with {stay} building systems with {k[0]} and {k[1]} for {who} organizations."
+
+        def result(index: int, sized: bool) -> str:
+            name = companies[index].get("name", "")
+            past, values = made[(index, 0)]
+            if estimate:  # its lead: the real numbers its bullet gives
+                size = f" for {values['size']}" if sized else ""
+                said = SUMMARY_RESULTS[index % len(SUMMARY_RESULTS)].format(**{**values, "size": size})
+            else:
+                said = past.format(**values).rstrip(".")
+                said = said[0].lower() + said[1:]
+            return f"At {name}, {said}."
+
+        if not companies or (current, 0) not in made:
+            return f"{opening} Built {k[2]} automation for recurring work, so the team stopped repeating manual steps."
+        older = next((index for index in range(current + 1, len(companies)) if (index, 0) in made), None)
+        if older is None and (current, 1) in made:  # one job: its second bullet, in the past tense
+            past, values = made[(current, 1)]
+            text = past.format(**values)
+            last = f"Also {text[0].lower()}{text[1:]}"
+        else:
+            last = result(older, True) if older is not None else ""
+        summary = " ".join(part for part in (opening, result(current, True), last) if part)
+        if summary_lines(summary, paper) > SUMMARY_LINES and older is not None:  # the older result's size goes first
+            summary = " ".join((opening, result(current, True), result(older, False)))
+        if summary_lines(summary, paper) > SUMMARY_LINES:
+            summary = " ".join(part for part in (opening, result(current, False),
+                                                 result(older, False) if older is not None else last) if part)
+        return summary
 
     def _cover_letter(self, ctx: dict) -> dict:
         company = ctx.get("company_name") or "your company"

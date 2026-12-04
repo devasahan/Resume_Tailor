@@ -162,7 +162,7 @@ def test_the_prompt_asks_for_one_title_in_three_places():
     text = tailor_system("estimate")
     assert "HEADLINE: the current job's title in your plan (the job marked \"Present (current role)\" in" in text
     assert "the line under the name, the summary's first words and the current job read the same" in text
-    assert '"Senior Data Platform Engineer with 9+ years of software experience' in text  # the summary's example
+    assert '"Senior Data Platform Engineer with 9+ years of experience building' in text  # the summary's example
     assert "Data platform engineer with 9+ years" not in text
     assert "without the hiring company's level number (II, III, L5)" in text
 
@@ -803,5 +803,5 @@ def test_a_post_for_work_not_built_in_code_asks_for_no_language(router, db):
     assert not any("programming language" in w for w in result.ats_warnings)
 
 
-def test_the_prompt_version_is_v44():
-    assert PROMPT_VERSION == "v44"
+def test_the_prompt_version_is_v45():
+    assert PROMPT_VERSION == "v45"

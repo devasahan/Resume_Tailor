@@ -6,6 +6,10 @@
   * fix_numbers: numbers as numerals and every figure written one way (numerals.py)
   * summary_trim: a summary sentence of self-praise ("Brings sound tradeoff judgment ..."), or a 4th sentence, goes
     unless it holds a must-have's only mention
+  * summary_tense: the summary's results in the past tense (prompt v45): a bare present verb at a sentence's start or
+    after "At <employer>," ("At Northwind Labs, build ...") reads like an instruction, so it becomes "built"
+  * clean_specialties: the 2-3 specialties after the title on the line under the name (prompt v45) are short areas
+    the summary or a bullet shows, never a title, a level, a quality, a soft skill or a certification
   * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43), the Languages
     row first (prompt v44: the row whose label names languages, else, for work built in code, one made of the items
     that are only language names, which then takes their main frameworks from a row too long for its line while it
@@ -17,14 +21,14 @@
     field or certification goes unless the posting asks for it or a bullet shows it
 
 and the checks that ask for the rewrite pass, or warn the admin, when the model broke one: weak opening verbs ("Used",
-"Supported", "Run"), bullets of 3 lines, a summary of 4 lines, self-praise, a summary that lists the skills, more than
-one "so ..." ending in a job, a current job with too few figures.
+"Supported", "Run"), bullets of 3 lines, a summary over 4 lines (over 3 in a run made before prompt v45), self-praise,
+a summary that lists the skills, more than one "so ..." ending in a job, a current job with too few figures.
 """
 from __future__ import annotations
 
 import re
 
-from ..render.pdf import items_on_one_line
+from ..render.pdf import MAX_SPECIALTIES, items_on_one_line
 from ..schemas import FitStyle, JDAnalysis, Profile, Resume, SkillGroup
 from . import languages, tense
 from .facts import is_current
@@ -37,9 +41,13 @@ from .validate import (
     AMBIGUOUS_CREDENTIALS,
     CREDENTIAL_ABBREVIATIONS,
     _sentence_pieces,
+    _title_opening,
+    _without_level,
     evidence_text,
+    fuller_summary,
     has_figure,
     mentions,
+    names_certification,
     note_figures,
     word_count,
 )
@@ -138,11 +146,12 @@ def _named(text: str, writing: dict[str, str]) -> str:
 
 
 def official_names(resume: Resume, analysis: JDAnalysis | None = None, posting: str = "") -> list[str]:
-    """Every tool name in the headline, summary, skills, titles and bullets as name_targets says (PostgreSQL, not
-    Postgres; pytest, not Pytest), one way everywhere; the skills are de-duplicated after. Never the fixed facts.
-    Returns no notes: it changes how a name is written, never what is said."""
+    """Every tool name in the headline and its specialties, the summary, skills, titles and bullets as name_targets
+    says (PostgreSQL, not Postgres; pytest, not Pytest), one way everywhere; the skills are de-duplicated after. Never
+    the fixed facts. Returns no notes: it changes how a name is written, never what is said."""
     writing = _writing(analysis, posting)
     resume.headline, resume.summary = _named(resume.headline, writing), _named(resume.summary, writing)
+    resume.specialties = [_named(item, writing) for item in resume.specialties]
     for exp in resume.experience:
         exp.job_title = _named(exp.job_title, writing)
         exp.bullets = [_named(bullet, writing) for bullet in exp.bullets]
@@ -322,6 +331,44 @@ def summary_trim(resume: Resume, analysis: JDAnalysis | None = None) -> list[str
         return []
     resume.summary = " ".join(sentences[i].strip() for i in kept)
     return ["Summary: removed " + "; ".join(_quote(s) for s in removed) + " (self-praise, or more than 3 sentences)."]
+
+
+# 'At Northwind Labs, ' before a summary sentence's verb (prompt v45: 'At Northwind, built ..., cutting ...'): any short
+# place before a comma ('At Contoso's claims team, '), with a legal form after its own comma ('At Fabrikam, Inc., ')
+_AT_EMPLOYER = re.compile(r"At\s+[^,;:!?]{1,80}?(?:,\s*(?:inc|llc|ltd|limited|plc|gmbh|corp|corporation|co|company"
+                          r"|s\.?a|ag|b\.?v|n\.?v|pty|llp|lp)\.?)?,\s+", re.IGNORECASE)
+MAX_VERBS_READ = 8  # the opening words the note compares: a verb and those joined to it ('Design, build and run')
+
+
+def summary_tense(resume: Resume) -> list[str]:
+    """The summary's results in the past tense (prompt v45): a sentence whose verb, at its start or after 'At
+    <employer>,', is a listed present one gets the past tense (tense.past_opening: 'At Northwind Labs, build the intake
+    service ...' -> 'At Northwind Labs, built the intake service ...', 'Lead the ...' -> 'Led the ...'), as a bare verb
+    reads like an instruction. Whatever past_opening leaves whole stays: a noun opening, another verb phrase in the
+    same form, anything that is not a listed verb ('At Northwind Labs, the team ...'); so does the sentence that opens
+    with the headline's title ('Lead Platform Security Engineer with 9+ years ...'). Each sentence is read on its own
+    (_sentence_parts), and its opening within 80 characters (_AT_EMPLOYER), so the scan stays linear. Returns a note
+    naming the verbs changed, or none."""
+    title = _title_opening(resume.headline) if resume.headline.strip() else None
+    sentences, changed = [], []
+    for pieces in _sentence_parts(resume.summary):
+        sentence = "".join(pieces)
+        if title is None or not title.match(sentence):
+            found = _AT_EMPLOYER.match(sentence)
+            start = found.end() if found else 0
+            rest = sentence[start:]
+            new = tense.past_opening(rest)
+            if new != rest:
+                pairs = zip(rest.split(None, MAX_VERBS_READ)[:MAX_VERBS_READ],
+                            new.split(None, MAX_VERBS_READ)[:MAX_VERBS_READ])
+                changed += [f"'{old.strip(',.;:')}' as '{now.strip(',.;:')}'" for old, now in pairs if old != now]
+                sentence = sentence[:start] + new
+        sentences.append(sentence)
+    if not changed:
+        return []
+    resume.summary = " ".join(sentence.strip() for sentence in sentences)
+    verbs = ", ".join(dict.fromkeys(changed))
+    return [f"Summary: wrote {verbs} in the past tense, so it reads as a result, not an instruction."]
 
 
 def summary_skill_items(resume: Resume) -> list[str]:
@@ -754,6 +801,105 @@ def phrases_still_shown(note: str, resume: Resume) -> str | None:
     return f"{PHRASES_NOTE}{_listed(kept)}." if kept else None
 
 
+# ---------------------------------------------------------------------- the specialties (prompt v45)
+# MAX_SPECIALTIES (3, from app/render/pdf.py): after the title on the line under the name ('AI Engineer | LLM Agents &
+# RAG | Healthcare'), the most the line shows
+MAX_SPECIALTY_WORDS, MAX_SPECIALTY_CHARS = 4, 32
+MAX_SPECIALTIES_READ = 12  # a model writes 2-3: any after the first 12 are left out unread (a broken answer)
+SPECIALTIES_NOTE = "Specialties: left out "
+# A word of a specialty holds a letter or a digit: '&' and '/' join two words and count as none ('Google Cloud &
+# Vertex AI' is 4 words)
+_SPECIALTY_WORD = re.compile(r"[^\W_]")
+# Where a specialty of two or more areas is read as its parts: a spaced '&', 'and', '/' or '+', and a comma ('LLM
+# Agents & RAG', 'Search, Ranking & Recommendations'); never inside a name ('R&D', 'CI/CD')
+_SPECIALTY_JOIN = re.compile(r"\s+(?:&|and|/|\+)\s+|\s*,\s*", re.IGNORECASE)
+# Words that name a level or a stay, never an area: a specialty of only these ('Senior', 'Senior-level', '8+ Years',
+# '10 Years of Experience'), digits included, is the title's level. 'Senior Care' and 'Lead Generation' are areas.
+_LEVEL_WORDS = frozenset({"senior", "sr", "staff", "lead", "principal", "junior", "jr", "associate", "graduate", "mid",
+                          "entry", "level", "executive", "intern", "year", "years", "yrs", "experience", "of", "plus"})
+# A role's noun at the end makes a job title, never an area ('Machine Learning Engineer', 'Data Scientist', 'Tech
+# Lead'); 'AI Engineering' and 'Leadership' end otherwise
+_ROLE_END = re.compile(r"\b(?:engineer|developer|programmer|architect|scientist|analyst|manager|designer|consultant"
+                       r"|specialist|administrator|director|lead)s?\s*$", re.IGNORECASE)
+
+
+def _role_or_level(text: str, role: str) -> bool:
+    """The text is a job title or a level: it holds the headline's `role` ('AI Engineer' in 'Senior AI Engineer'),
+    ends with a role's noun ('Machine Learning Engineer', 'Tech Lead') or is only level words ('Senior', '8+ Years')."""
+    words = [word.lower() for word in re.findall(r"[^\W_]+", text)]
+    if words and all(word in _LEVEL_WORDS or word.isdigit() for word in words):
+        return True
+    return bool(_ROLE_END.search(text)) or bool(role and mentions(text, role))
+
+
+def _names_a_role(item: str, title: str) -> bool:
+    """The specialty is the title or a level, not an area (_role_or_level, with the headline's title without its
+    level), whole or in one of its parts ('Docker & Senior')."""
+    role = _without_level(title)
+    return any(_role_or_level(part, role) for part in [item, *_SPECIALTY_JOIN.split(item)] if part.strip())
+
+
+def _specialty_shown(evidence: str, item: str) -> bool:
+    """The summary or a bullet shows the specialty: whole (_shown, as a skills item), or each of its parts when it
+    joins two or more areas ('LLM Agents & RAG': 'LLM agents' and 'RAG')."""
+    if _shown(evidence, item):
+        return True
+    parts = [part for part in _SPECIALTY_JOIN.split(item) if part.strip()]
+    return len(parts) > 1 and all(_shown(evidence, part) for part in parts)
+
+
+def clean_specialties(resume: Resume, names: list[str] | tuple = ()) -> list[str]:
+    """The specialties as the SPECIALTIES rule asks (prompt v45), run once the summary and the bullets have their final
+    words (after the spelling style and the official names, so 'Postgres Tuning' is read as 'PostgreSQL Tuning'). Each
+    is stripped, and one goes when it holds a '|' (the line's own bar), is a quality, soft skill, whole field or
+    certification (_no_tool, or one of the run's certification `names`), names the title or a level (_names_a_role),
+    has more than 4 words or 32 characters, repeats one before it in any letter case, or is shown neither by the
+    summary nor by a bullet (_specialty_shown); the first 3 left stay, in the model's order. Only the first 12 are read
+    (MAX_SPECIALTIES_READ), and any after them go unread. Changes the resume; returns a note naming each one left out
+    and why. Each check reads one specialty, the evidence once per part, so it stays linear."""
+    evidence, title = evidence_text(resume), resume.headline
+    kept: list[str] = []
+    seen: set[str] = set()
+    dropped: list[tuple[str, str]] = []
+    read = unread = 0
+    for raw in resume.specialties:
+        item = " ".join(raw.split())
+        if not item:
+            continue
+        if read == MAX_SPECIALTIES_READ:
+            unread += 1
+            continue
+        read += 1
+        key = item.casefold()
+        if "|" in item:
+            reason = "holds a bar"
+        elif _no_tool(item) or names_certification(item, names):
+            reason = "a quality, soft skill, field or certification"
+        elif _names_a_role(item, title):
+            reason = "a title or a level"
+        elif (len(item) > MAX_SPECIALTY_CHARS
+              or sum(1 for word in item.split() if _SPECIALTY_WORD.search(word)) > MAX_SPECIALTY_WORDS):
+            reason = f"over {MAX_SPECIALTY_WORDS} words or {MAX_SPECIALTY_CHARS} characters"
+        elif key in seen:
+            reason = "a repeat"
+        elif not _specialty_shown(evidence, item):
+            reason = "not in the summary or a bullet"
+        elif len(kept) >= MAX_SPECIALTIES:
+            reason = f"only {MAX_SPECIALTIES} are kept"
+        else:
+            kept.append(item)
+            seen.add(key)
+            continue
+        seen.add(key)
+        dropped.append((item, reason))
+    resume.specialties = kept
+    if not dropped:  # with any unread, at least 9 of the 12 read went: at most 3 stay
+        return []
+    named = [f"{_quote(item)} ({reason})" for item, reason in dropped]
+    more = max(0, len(named) - 8) + unread
+    return [f"{SPECIALTIES_NOTE}{', '.join(named[:8])}{f' and {more} more' if more else ''}."]
+
+
 # ---------------------------------------------------------------------- checks
 _WEAK_OPENING = re.compile(
     r"^\s*(?P<word>used|use|uses|using|supported|support|supports|supporting|ran|run|runs|running|helped|help|helps"
@@ -797,17 +943,26 @@ def text_lines(resume: Resume, paper: str = "Letter", style: FitStyle | None = N
                      for exp in resume.experience]
 
 
-MAX_BULLET_LINES, MAX_SUMMARY_LINES = 2, 3
+MAX_BULLET_LINES, MAX_SUMMARY_LINES = 2, 4  # the summary: four lines at most since prompt v45
+SUMMARY_LINES_V38 = 3  # ... and three in a run made before it (the one-page rule, prompt v38)
 MIN_LONG_BULLETS_FOR_RETRY = 2
 
 
-def long_text(resume: Resume, paper: str = "Letter", style: FitStyle | None = None) -> tuple[list[str], int]:
-    """(bullets of 3 lines or more, the summary's lines when over 3, else 0) at the design's own sizes, or at `style`
-    (a saved run's own)."""
+def summary_line_limit(prompt_version: str | None = None) -> int:
+    """The most lines the summary of a run made with `prompt_version` takes (None: the current prompt): 4 since
+    prompt v45, 3 before it (validate.fuller_summary)."""
+    return MAX_SUMMARY_LINES if fuller_summary(prompt_version) else SUMMARY_LINES_V38
+
+
+def long_text(resume: Resume, paper: str = "Letter", style: FitStyle | None = None,
+              prompt_version: str | None = None) -> tuple[list[str], int]:
+    """(bullets of 3 lines or more, the summary's lines when over its limit, else 0) at the design's own sizes, or at
+    `style` (a saved run's own); the limit is that of the prompt the run was made with (summary_line_limit: 4 lines
+    since prompt v45, 3 before; None: the current prompt)."""
     summary, lines = text_lines(resume, paper, style)
     long = [bullet for exp, counts in zip(resume.experience, lines) for bullet, n in zip(exp.bullets, counts)
             if n > MAX_BULLET_LINES]
-    return long, summary if summary > MAX_SUMMARY_LINES else 0
+    return long, summary if summary > summary_line_limit(prompt_version) else 0
 
 
 _SO_ENDING = re.compile(r",?\s+so\s+(?:that\s+)?(?!(?:far|much|many|few|long|well)\b)[a-z]", re.IGNORECASE)
