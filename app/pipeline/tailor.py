@@ -598,9 +598,10 @@ async def run_tailor(
             their bases are written in varied shapes (a base in brackets at most once), on every draft, for free. Then
             every word follows the spelling style (after the title fixes, which match the posting's own spelling), the
             same way in the three places. Then the specialties after the title keep 2-3 short areas the summary or a
-            bullet shows, read in their final words (rules.clean_specialties). Last, the skills get their 3 rows of
-            one line each, the Languages row first, measured at the run's design style as they are printed, so in
-            their final spelling (rules.shape_skills)."""
+            bullet shows, read in their final words, never a special posting title's specialty ('Voice' for a 'Voice
+            AI Engineer' post: rules.clean_specialties). Last, the skills get their 3 rows of one line each, the
+            Languages row first, measured at the run's design style as they are printed, so in their final spelling
+            (rules.shape_skills)."""
             validate.clean_analysis(out.jd_analysis, certification_names(out))
             resume = validate.build_resume(profile, out)
             if certifications_on:  # off: nothing is printed, whatever the model picked
@@ -629,7 +630,7 @@ async def run_tailor(
             validate.vary_figures(resume, own_text)  # the candidate's own figures are never dropped
             validate.spell_resume(resume, spelling, out.jd_analysis, (company_name, hiring_manager))
             # 2-3 short areas after the title that the summary or a bullet shows, in their final words
-            notes += rules.clean_specialties(resume, certification_names(out))
+            notes += rules.clean_specialties(resume, certification_names(out), validate.specialty(out.jd_analysis))
             # 3 rows, each one line as printed, the Languages row first: the posting's terms, what the bullets show,
             # then related tools; a phrase from the post that a bullet shows leaves (the bullets hold it)
             notes += rules.shape_skills(resume, out.jd_analysis, design_style(paper))
@@ -694,10 +695,11 @@ async def run_tailor(
             if praise:
                 strong.append("The summary praises the candidate: " + "; ".join(f"'{s.strip()}'" for s in praise[:2])
                               + ". Remove the praise and show it as what the candidate did (SUMMARY rule).")
-            listed = rules.summary_skill_items(resume)
-            if len(listed) > rules.MAX_SUMMARY_SKILLS:
-                soft.append("The summary lists the skills again (" + ", ".join(listed[:8]) + "). Name at most the "
-                            "two or three its result needs; the SKILLS section lists the rest.")
+            listed = rules.summary_skill_list(resume)
+            if listed:
+                soft.append("The summary lists the skills again (" + ", ".join(listed[:8]) + "). Besides the JD's two "
+                            "areas, name only the one or two tools each result needs (SUMMARY rule); the SKILLS "
+                            "section lists the rest.")
             for company, bullets in rules.so_endings(resume):
                 (strong if len(bullets) > 2 else soft).append(
                     f"{company}: {len(bullets)} bullets end with a \"so ...\" clause: "
@@ -1030,7 +1032,8 @@ async def run_tailor(
             # take two lines in the column
             notes += rules.shape_skills(resume, output.jd_analysis, style)
         if fitted.removed:  # a specialty only a removed bullet showed leaves the line under the name too
-            notes += rules.clean_specialties(resume, certification_names(output))
+            notes += rules.clean_specialties(resume, certification_names(output),
+                                             validate.specialty(output.jd_analysis))
         tip = rules.notes_figure_tip(profile)
         if tip:
             notes.append(tip)

@@ -663,12 +663,34 @@ def test_an_eleven_month_current_job_can_take_six_bullets():
 def test_the_one_or_two_page_choice_allows_no_overflow():
     """Only the extras may run over the page: seven jobs with a contact line, whose minimum (2 bullets for the most
     recent, 1 for every other) is over one page by less than a bullet since the summary may take 4 lines (prompt v45),
-    are planned for two pages, as before."""
+    are planned for two pages. The rule is the same as before; with the 3-line summary of prompt v44 it began at eight
+    jobs, and seven got one page."""
     profile = person("seven")
     assert measure(page_fit._plan_resume(profile, [2] + [1] * 6)) == 2
     assert measure(page_fit._plan_resume(profile, [1] * 7)) == 1
     pages, counts = plan_pages(profile, today=TODAY)
     assert pages == 2 and counts[0] > max(counts[1:]), counts
+
+
+@pytest.mark.parametrize(("stays", "certifications", "pages"), [
+    ("six", 0, 1),
+    ("six", 2, 2),  # with two certifications the minimum no longer fits once the summary takes 4 lines
+    ("seven", 0, 2),
+    ("mixed stays", 4, 1),
+])
+def test_a_one_page_plan_keeps_its_minimum_and_the_lead_with_a_four_line_summary(stays, certifications, pages):
+    """A career is planned for one page only when its minimum (2 bullets for the most recent job, 1 for every other)
+    fits with the longest summary (4 lines since prompt v45). So the bullet a filled plan builds in comes from its
+    extras: a draft as long as its plan keeps the current job ahead, and a draft a little longer still has bullets to
+    give before one page is out of reach. Else the plan is made for two pages."""
+    profile = person(stays, certifications)
+    planned_pages, plan = plan_pages(profile, today=NOW)
+    least = [min(2, plan[0])] + [1] * (len(plan) - 1)
+    assert measure(page_fit._plan_resume(profile, least)) == planned_pages == pages, plan
+    if pages == 1:
+        trimmed = trim_to_page(page_fit._plan_resume(profile, plan), "Letter", 1)
+        counts = [len(e.bullets) for e in trimmed.resume.experience]
+        assert trimmed.pages == 1 and counts[0] > max(counts[1:]), counts
 
 
 def test_on_two_pages_the_current_job_takes_its_extras_first():

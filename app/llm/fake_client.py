@@ -392,8 +392,8 @@ def summary_lines(summary: str, paper: str = "Letter") -> int:
 def demo_specialties(must: list[str], industry: str, title: str) -> list[str]:
     """The demo's specialties (prompt v45): its must-haves, which its summary and bullets show, two to a specialty
     while the pair stays short ('ETL & Python'), at most two of them, then the post's industry ('Healthcare'); never a
-    soft skill or a quality (rules._no_tool), nor a level or the title ('Senior', which a post with few known tools
-    gives its keywords)."""
+    soft skill or a quality (rules._no_tool), nor a level, the title or only its words ('Senior', which a post with few
+    known tools gives its keywords; 'Python' for a 'Senior Python Engineer' post: rules._names_a_role)."""
     from ..pipeline import rules  # late, as in fits_era
 
     terms = [term for term in must if not rules._no_tool(term) and not rules._names_a_role(term, title)]

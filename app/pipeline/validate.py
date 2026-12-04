@@ -946,8 +946,11 @@ def build_resume(profile: Profile, out: TailorOutput, from_model: bool = True) -
     summary = prose(sections.summary)
     if not headline or not summary:
         raise ValueError("`headline` and `summary` must not be empty.")
-    # each as written, without an empty one; the model's then follow the SPECIALTIES rule (rules.clean_specialties)
-    specialties = [item for item in (clean_text(raw) for raw in sections.specialties) if item]
+    # each as written, without an empty one; the model's then follow the SPECIALTIES rule (rules.clean_specialties),
+    # each read on its own where it wrote them as the line shows them ('LLM Agents & RAG | Healthcare'); a hand edit
+    # stays as typed
+    specialties = [item for item in (clean_text(part) for raw in sections.specialties
+                                     for part in (raw.split("|") if from_model else [raw])) if item]
 
     skills: list[SkillGroup] = []
     seen: set[str] = set()
@@ -1030,7 +1033,10 @@ def apply_revision(out: TailorOutput, draft: Resume, rev: TailorRevision) -> Tai
         old, new = clean_text(change.old).lower(), clean_text(change.new)
         for group in skills:
             group.skills = [new if item.lower() == old else item for item in group.skills if item.lower() != old or new]
-    specialties = [item for item in (_FIELD_LABEL.sub("", raw).strip() for raw in rev.specialties) if item]
+    # given back as the draft shows them ('Specialties: LLM Agents & RAG | Healthcare', or '(none)'): each one on its
+    # own, without the label; none at all keeps the draft's
+    parts = (part.strip() for raw in rev.specialties for part in _FIELD_LABEL.sub("", raw).split("|"))
+    specialties = [part for part in parts if part and part.lower() != "(none)"]
     sections = TailoredSections(
         headline=_FIELD_LABEL.sub("", rev.headline).strip() or draft.headline,
         specialties=specialties or list(draft.specialties),  # [] keeps the draft's

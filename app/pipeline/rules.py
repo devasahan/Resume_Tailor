@@ -7,9 +7,12 @@
   * summary_trim: a summary sentence of self-praise ("Brings sound tradeoff judgment ..."), or a 4th sentence, goes
     unless it holds a must-have's only mention
   * summary_tense: the summary's results in the past tense (prompt v45): a bare present verb at a sentence's start or
-    after "At <employer>," ("At Northwind Labs, build ...") reads like an instruction, so it becomes "built"
+    after the employer ("At Northwind Labs, build ...", "Most recently at Northwind Labs, a health insurer, build ...")
+    reads like an instruction, so it becomes "built"; a name or a noun there stays ("At Northwind Labs, Go services
+    cut ...", "At Northwind Labs, review time halved.")
   * clean_specialties: the 2-3 specialties after the title on the line under the name (prompt v45) are short areas
-    the summary or a bullet shows, never a title, a level, a quality, a soft skill or a certification
+    the summary or a bullet shows, never a title, a level, a quality, a soft skill, a certification or a special
+    posting title's specialty ('Voice' for a 'Voice AI Engineer' post: the bullets hold it)
   * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43), the Languages
     row first (prompt v44: the row whose label names languages, else, for work built in code, one made of the items
     that are only language names, which then takes their main frameworks from a row too long for its line while it
@@ -41,6 +44,7 @@ from .validate import (
     AMBIGUOUS_CREDENTIALS,
     CREDENTIAL_ABBREVIATIONS,
     _sentence_pieces,
+    _specialty_pattern,
     _title_opening,
     _without_level,
     evidence_text,
@@ -334,30 +338,59 @@ def summary_trim(resume: Resume, analysis: JDAnalysis | None = None) -> list[str
 
 
 # 'At Northwind Labs, ' before a summary sentence's verb (prompt v45: 'At Northwind, built ..., cutting ...'): any short
-# place before a comma ('At Contoso's claims team, '), with a legal form after its own comma ('At Fabrikam, Inc., ')
-_AT_EMPLOYER = re.compile(r"At\s+[^,;:!?]{1,80}?(?:,\s*(?:inc|llc|ltd|limited|plc|gmbh|corp|corporation|co|company"
-                          r"|s\.?a|ag|b\.?v|n\.?v|pty|llp|lp)\.?)?,\s+", re.IGNORECASE)
+# place before a comma ('At Contoso's claims team, '), with a legal form after its own comma ('At Fabrikam, Inc., ') and
+# what the employer is after another ('At Northwind Labs, a health insurer, '); a word of time or the role may come
+# first, up to the first 'at' ('Most recently at ...', 'Earlier, at ...', 'As AI Engineer at ...', 'In 2024 at ...').
+# Only an opening that names its place with 'at': after 'In 2024, ' or 'As a result, ' a noun is as likely ('In Go
+# and Python, review tooling cut ...')
+_AT_EMPLOYER = re.compile(
+    r"(?:(?:most\s+recently|more\s+recently|recently|earlier|previously|before\s+that|also)\b,?\s+)?"
+    r"(?:(?:as|in)\s+(?:(?!\bat\b)[^,;:!?]){1,60}?\s)?at\s+[^,;:!?]{1,80}?"
+    r"(?:,\s*(?:inc|llc|ltd|limited|plc|gmbh|corp|corporation|co|company|s\.?a|ag|b\.?v|n\.?v|pty|llp|lp)\.?)?"
+    r"(?:,\s+(?P<about>(?:a|an|the)\s[^,;:!?]{1,60}?))?,\s+", re.IGNORECASE)
+# a result whose subject opens with a verb's form ('review tooling cut triage time from 46 to 19 minutes', 'deploy
+# frequency doubled.'): one word or two, then 'cut ... from <figure>' or a word in -ed that ends the clause
+_SUBJECT_FIRST = re.compile(
+    r"[A-Za-z][\w-]*(?:\s+(?!(?:" + "|".join(sorted(tense._NOT_SUBJECT)) + r")\b)[a-z][\w-]*)?\s+"
+    r"(?:cut\s[^,;:.!?]{0,60}?\bfrom\s+[$\u20ac\u00a3]?\d|[a-z]{2,}[^\We]ed\s*(?:[,;:.!?]|$))")
 MAX_VERBS_READ = 8  # the opening words the note compares: a verb and those joined to it ('Design, build and run')
 
 
+def _name_first(text: str) -> bool:
+    """After an opening, a word in capitals starts a name, never a verb ('At Northwind Labs, Go services cut ...', 'Step
+    Functions workflows ...', 'Excel reports ...'), unless an object follows it: a verb the model wrote in capitals
+    ('At Northwind Labs, Build the claims agent ...')."""
+    words = text.split(None, 2)
+    return text[:1].isupper() and not (len(words) > 1 and words[1] in tense._OBJECT_START)
+
+
 def summary_tense(resume: Resume) -> list[str]:
-    """The summary's results in the past tense (prompt v45): a sentence whose verb, at its start or after 'At
-    <employer>,', is a listed present one gets the past tense (tense.past_opening: 'At Northwind Labs, build the intake
-    service ...' -> 'At Northwind Labs, built the intake service ...', 'Lead the ...' -> 'Led the ...'), as a bare verb
-    reads like an instruction. Whatever past_opening leaves whole stays: a noun opening, another verb phrase in the
-    same form, anything that is not a listed verb ('At Northwind Labs, the team ...'); so does the sentence that opens
-    with the headline's title ('Lead Platform Security Engineer with 9+ years ...'). Each sentence is read on its own
-    (_sentence_parts), and its opening within 80 characters (_AT_EMPLOYER), so the scan stays linear. Returns a note
-    naming the verbs changed, or none."""
+    """The summary's results in the past tense (prompt v45): a sentence whose verb, at its start or after the employer
+    ('At Northwind Labs, ', 'Most recently at Northwind Labs, a health insurer, ', see _AT_EMPLOYER), is a listed
+    present one gets the past tense (tense.past_opening: 'At Northwind Labs, build the intake service ...' -> 'At
+    Northwind Labs, built the intake service ...', 'Lead the ...' -> 'Led the ...'), as a bare verb reads like an
+    instruction. Whatever past_opening leaves whole stays: a noun opening, another verb phrase in the same form,
+    anything that is not a listed verb ('At Northwind Labs, the team ...'); so do a name after the opening ('At
+    Northwind Labs, Go services cut ...', _name_first), a result whose subject opens with a verb's form ('At Northwind
+    Labs, review time halved.', _SUBJECT_FIRST), a sentence whose verb comes before its second comma ('At Northwind
+    Labs, the claims agent cut handle time, review backlog and churn') and the sentence that opens with the headline's
+    title ('Lead Platform Security Engineer with 9+ years ...'). Each sentence is read on its own (_sentence_parts),
+    and its opening only within about 250 characters (_AT_EMPLOYER), so the scan stays linear. Returns a note naming
+    the verbs changed, or none."""
     title = _title_opening(resume.headline) if resume.headline.strip() else None
     sentences, changed = [], []
     for pieces in _sentence_parts(resume.summary):
         sentence = "".join(pieces)
         if title is None or not title.match(sentence):
             found = _AT_EMPLOYER.match(sentence)
+            if found and found.group("about") and tense._PAST_FORM.search(found.group("about")):
+                found = None  # no description of the employer: a clause with its own verb ('the claims agent cut ...')
             start = found.end() if found else 0
             rest = sentence[start:]
-            new = tense.past_opening(rest)
+            if (start and _name_first(rest)) or _SUBJECT_FIRST.match(rest):
+                new = rest  # a name, or a subject with its own verb ('Go services cut ...', 'review time halved.')
+            else:
+                new = tense.past_opening(rest)
             if new != rest:
                 pairs = zip(rest.split(None, MAX_VERBS_READ)[:MAX_VERBS_READ],
                             new.split(None, MAX_VERBS_READ)[:MAX_VERBS_READ])
@@ -372,11 +405,27 @@ def summary_tense(resume: Resume) -> list[str]:
 
 
 def summary_skill_items(resume: Resume) -> list[str]:
-    """The skills items the summary names: more than 3 reads as the skills list again."""
+    """The skills items the summary names, in the order the skills list them."""
     return [item for group in resume.skills for item in group.skills if mentions(resume.summary, item)]
 
 
-MAX_SUMMARY_SKILLS = 3
+MAX_SUMMARY_SKILLS = 6  # prompt v45: the post's two areas, then one or two tools for each of its two results
+MAX_SENTENCE_SKILLS = 3  # more in one sentence is a list ('with 9+ years in Python, SQL, Airflow and Spark')
+
+
+def summary_skill_list(resume: Resume) -> list[str]:
+    """The skills items the summary names when it lists the skills again, else none: more than 3 in one sentence
+    (that sentence's: 'Backend engineer using Python, SQL, Airflow and Spark for data teams.'), or more than 6 in all.
+    Prompt v45 asks for the post's two areas ('building LLM agents and RAG systems') and one or two tools for each of
+    its two results, so 4-6 over its 3 sentences is the summary it asks for, not a list."""
+    items = summary_skill_items(resume)
+    if len(items) > MAX_SUMMARY_SKILLS:
+        return items
+    for pieces in _sentence_parts(resume.summary):
+        named = [item for item in items if mentions("".join(pieces), item)]
+        if len(named) > MAX_SENTENCE_SKILLS:
+            return named
+    return []
 
 
 # ---------------------------------------------------------------------- skills
@@ -818,46 +867,80 @@ _SPECIALTY_JOIN = re.compile(r"\s+(?:&|and|/|\+)\s+|\s*,\s*", re.IGNORECASE)
 _LEVEL_WORDS = frozenset({"senior", "sr", "staff", "lead", "principal", "junior", "jr", "associate", "graduate", "mid",
                           "entry", "level", "executive", "intern", "year", "years", "yrs", "experience", "of", "plus"})
 # A role's noun at the end makes a job title, never an area ('Machine Learning Engineer', 'Data Scientist', 'Tech
-# Lead'); 'AI Engineering' and 'Leadership' end otherwise
+# Lead'); 'AI Engineering' and 'Leadership' end otherwise. A 'Manager' after its maker's name is a platform
+# (_maker_manager: 'Google Tag Manager', 'AWS Secrets Manager')
 _ROLE_END = re.compile(r"\b(?:engineer|developer|programmer|architect|scientist|analyst|manager|designer|consultant"
                        r"|specialist|administrator|director|lead)s?\s*$", re.IGNORECASE)
+# The makers whose platforms end in 'Manager' ('Azure Resource Manager', 'Meta Ads Manager', 'LinkedIn Campaign
+# Manager'): _MAKERS and the ad platforms. Only 'Manager': 'Salesforce Administrator' and 'AWS Architect' stay titles
+_MANAGER_MAKERS = _MAKERS | {"meta", "facebook", "linkedin", "tiktok"}
+# Two names joined by a bare slash ('AWS/GCP', 'AI/ML'): each counts as shown on its own ('CI/CD' is one name, shown
+# whole first)
+_NAME_SLASH = re.compile(r"(?<=\S)/(?=\S)")
+
+
+def _maker_manager(text: str) -> bool:
+    """The text's last area is a platform named '<maker> ... Manager' ('Google Tag Manager', also in 'GA4 & Google Tag
+    Manager'; 'AWS Secrets Manager'), not a job title ('Product Manager')."""
+    words = _SPECIALTY_JOIN.split(text)[-1].split()
+    return len(words) > 1 and words[0].lower() in _MANAGER_MAKERS and words[-1].lower() in ("manager", "managers")
 
 
 def _role_or_level(text: str, role: str) -> bool:
     """The text is a job title or a level: it holds the headline's `role` ('AI Engineer' in 'Senior AI Engineer'),
-    ends with a role's noun ('Machine Learning Engineer', 'Tech Lead') or is only level words ('Senior', '8+ Years')."""
+    ends with a role's noun ('Machine Learning Engineer', 'Tech Lead'; not a maker's platform, _maker_manager) or is
+    only level words ('Senior', '8+ Years')."""
     words = [word.lower() for word in re.findall(r"[^\W_]+", text)]
     if words and all(word in _LEVEL_WORDS or word.isdigit() for word in words):
         return True
-    return bool(_ROLE_END.search(text)) or bool(role and mentions(text, role))
+    return (bool(_ROLE_END.search(text)) and not _maker_manager(text)) or bool(role and mentions(text, role))
 
 
 def _names_a_role(item: str, title: str) -> bool:
     """The specialty is the title or a level, not an area (_role_or_level, with the headline's title without its
-    level), whole or in one of its parts ('Docker & Senior')."""
+    level), whole or in one of its parts ('Docker & Senior'), or only words the title already shows ('AI Engineering'
+    or 'AI' after 'AI Engineer'; 'AI Agents' is an area). An item over MAX_SPECIALTY_CHARS is not read against the
+    title (the length check drops it), so a long one builds no long pattern."""
     role = _without_level(title)
+    if role and len(item) <= MAX_SPECIALTY_CHARS and _shown(role, item):
+        return True
     return any(_role_or_level(part, role) for part in [item, *_SPECIALTY_JOIN.split(item)] if part.strip())
+
+
+def _names_shown(evidence: str, area: str) -> bool:
+    """Each name of a bare slash pair is shown on its own ('AWS/GCP': 'AWS' and 'GCP')."""
+    names = [name for name in _NAME_SLASH.split(area) if name.strip()]
+    return len(names) > 1 and all(_shown(evidence, name) for name in names)
 
 
 def _specialty_shown(evidence: str, item: str) -> bool:
     """The summary or a bullet shows the specialty: whole (_shown, as a skills item), or each of its parts when it
-    joins two or more areas ('LLM Agents & RAG': 'LLM agents' and 'RAG')."""
+    joins two or more areas ('LLM Agents & RAG': 'LLM agents' and 'RAG'); a bare slash pair, alone or as a part, by
+    each of its names ('AWS/GCP', 'AWS/GCP & Kubernetes'). Read after the length check, so each part is short."""
     if _shown(evidence, item):
         return True
     parts = [part for part in _SPECIALTY_JOIN.split(item) if part.strip()]
-    return len(parts) > 1 and all(_shown(evidence, part) for part in parts)
+    if len(parts) < 2:
+        return _names_shown(evidence, item)
+    return all(_shown(evidence, part) or _names_shown(evidence, part) for part in parts)
 
 
-def clean_specialties(resume: Resume, names: list[str] | tuple = ()) -> list[str]:
+def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: str = "") -> list[str]:
     """The specialties as the SPECIALTIES rule asks (prompt v45), run once the summary and the bullets have their final
     words (after the spelling style and the official names, so 'Postgres Tuning' is read as 'PostgreSQL Tuning'). Each
     is stripped, and one goes when it holds a '|' (the line's own bar), is a quality, soft skill, whole field or
     certification (_no_tool, or one of the run's certification `names`), names the title or a level (_names_a_role),
-    has more than 4 words or 32 characters, repeats one before it in any letter case, or is shown neither by the
-    summary nor by a bullet (_specialty_shown); the first 3 left stay, in the model's order. Only the first 12 are read
-    (MAX_SPECIALTIES_READ), and any after them go unread. Changes the resume; returns a note naming each one left out
-    and why. Each check reads one specialty, the evidence once per part, so it stays linear."""
+    names `special`, the specialty of a special posting title, or one of its joined parts (validate.specialty:
+    'Voice Agents & RAG' for a 'Voice AI Engineer' or a 'Voice and Conversational AI Engineer' post, which shows
+    it only in the bullets, as the COMMON TITLE rule asks; only a specialty within 32 characters is read for it, a
+    longer one goes for its length), has more than 4 words or 32 characters, repeats one before it in any letter
+    case, or is shown neither by the summary nor by a bullet (_specialty_shown); the first 3 left stay, in the
+    model's order. Only the first 12 are read (MAX_SPECIALTIES_READ), and any after them go unread. Changes the
+    resume; returns a note naming each one left out and why. Each check reads one specialty, the evidence once per
+    part, so it stays linear."""
     evidence, title = evidence_text(resume), resume.headline
+    # the specialty's words, in either spelling, each joined part on its own ('Voice', 'Conversational')
+    niche = [_specialty_pattern(part) for part in _SPECIALTY_JOIN.split(special) if part.strip()]
     kept: list[str] = []
     seen: set[str] = set()
     dropped: list[tuple[str, str]] = []
@@ -877,6 +960,8 @@ def clean_specialties(resume: Resume, names: list[str] | tuple = ()) -> list[str
             reason = "a quality, soft skill, field or certification"
         elif _names_a_role(item, title):
             reason = "a title or a level"
+        elif len(item) <= MAX_SPECIALTY_CHARS and any(pattern.search(item) for pattern in niche):
+            reason = "the specialty of the post's special title, shown only in the bullets"
         elif (len(item) > MAX_SPECIALTY_CHARS
               or sum(1 for word in item.split() if _SPECIALTY_WORD.search(word)) > MAX_SPECIALTY_WORDS):
             reason = f"over {MAX_SPECIALTY_WORDS} words or {MAX_SPECIALTY_CHARS} characters"

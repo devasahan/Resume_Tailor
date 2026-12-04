@@ -388,6 +388,7 @@ def test_a_summary_naming_more_than_three_skills_is_found(profile):
                        summary="Backend engineer using Python, SQL, Airflow and Spark for data teams.",
                        skills=[SkillGroup(category="Core", skills=["Python", "SQL", "Airflow", "Spark", "Docker"])])
     assert rules.summary_skill_items(resume) == ["Python", "SQL", "Airflow", "Spark"]
+    assert rules.summary_skill_list(resume) == ["Python", "SQL", "Airflow", "Spark"]  # in one sentence: a list
 
 
 # ------------------------------------------------------------------ the skills

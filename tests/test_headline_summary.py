@@ -7,11 +7,13 @@ is invented."""
 import asyncio
 import io
 import re
+from pathlib import Path
 
 import pytest
 from docx import Document
 from pypdf import PdfReader
 
+from app.llm.base import LLMClient
 from app.llm.fake_client import FakeClient
 from app.pipeline import page_fit, rules, tailor, tense, validate
 from app.pipeline.facts import candidate_facts
@@ -61,7 +63,8 @@ from .conftest import SAMPLE_JD
 from .test_ai_signs import edit_body
 from .test_api import save_profile
 from .test_api import tailor as tailor_request
-from .test_checks_v38 import Rewrites
+from .test_checks_v38 import Rewrites, Stubborn
+from .test_posting_voice import CopiesThePosting
 
 
 def person() -> Profile:
@@ -120,8 +123,14 @@ def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
     assert ('SPECIALTIES: `specialties` holds 2 or 3 short specialties printed after the headline on the line under '
             'the name ("AI Engineer | LLM Agents & RAG | Healthcare"): the areas this JD asks for most that the '
             "bullets show, in the JD's words, each one to four words") in text
-    assert ('Never the title or its level, a quality ("Leadership"), a certification, or a tool no bullet shows.'
-            in text)
+    assert ('Never the title or its level, a special title\'s specialty (see COMMON TITLE), a quality ("Leadership"), '
+            'a certification, or a tool no bullet shows.') in text
+    # a special title's specialty ('Voice' for a 'Voice AI Engineer' post) stays in the bullets: never asked for
+    # in the specialties or the summary (the COMMON TITLE rule, older than v45)
+    assert "never appears in the headline, its specialties, the summary or the job titles" in text
+    assert ("the JD's two most important areas that the bullets show (for a special title, never its specialty: "
+            "see COMMON TITLE), said as what the candidate builds") in text
+    assert "The results never name a special title's specialty either." in text
     assert text.index("\nHEADLINE: ") < text.index("\nSPECIALTIES: ") < text.index("\nSUMMARY: ")
     assert 'no " | "' in text  # the headline field itself stays the title alone
     assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD:" in text
@@ -133,8 +142,30 @@ def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
             "JD.") in text
     assert "Rewrite the summary if it is over 3 sentences or 60 words" in text
     assert "Never praise the candidate" in text and "Never write a string of short fragments" in text  # they stay
+    # the skills the summary may name: the two areas, then one or two tools for each of the two results
+    assert ("Never list the tools or skills that SKILLS lists: besides the two areas, name only the one or two tools "
+            "each result needs.") in text and "the two or three the result needs" not in text
     assert "30-40 words" not in text and "three lines at most" not in text
     assert "45-60 words" in SHORTEN_NOTE and "30-40" not in SHORTEN_NOTE
+
+
+def test_the_prompt_and_the_readme_say_the_title_starts_the_line():
+    """The line under the name is the title and its specialties, so the prompt and the README say that the title on
+    it, the summary's first words and the current job read the same; the README's '|' example is a post's title, and
+    a specialty the line has no room for gets no note."""
+    text = tailor_system("estimate")
+    assert ("so the title on the line under the name, the summary's first words and the current job read the same."
+            in text)
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert ("so the title on the line under your name, the summary's first words and your current job read the same"
+            in readme)
+    assert "it is the title on the line under your name." in readme
+    assert "so the line under your name" not in readme and "it is the line under your name" not in readme
+    assert 'a post titled "Senior Data Engineer | Python | SQL" gives the title "Senior Data Engineer"' in readme
+    assert 'becomes "Senior Data Engineer"' not in readme
+    assert "a specialty that does not fit is left off, the last one first, and no note names it." in readme
+    assert "(a little narrower, so on a long line it may show fewer specialties)" in readme
+    assert "one specialty fewer" not in readme  # on A4 a letter may show 2 fewer than its resume
 
 
 def test_the_rewrite_pass_sees_the_specialties_and_may_replace_them():
@@ -155,6 +186,73 @@ def test_the_rewrite_pass_sees_the_specialties_and_may_replace_them():
     assert new.sections.specialties == ["RAG Systems", "Fintech"]  # a label copied from the draft goes
 
 
+def sections_of(resume: Resume, specialties) -> TailorOutput:
+    return TailorOutput(jd_analysis=ANALYSIS, sections=TailoredSections(
+        headline=resume.headline, specialties=list(specialties), summary=resume.summary, skills=resume.skills,
+        experience=[ExperienceOut(company_index=e.company_index, job_title=e.job_title, bullets=e.bullets)
+                    for e in resume.experience]))
+
+
+@pytest.mark.parametrize("answer", [["LLM Agents & RAG | Healthcare"], ["Specialties: LLM Agents & RAG | Healthcare"],
+                                    ["LLM Agents & RAG", "Healthcare"]])
+def test_a_fix_given_back_as_the_draft_shows_it_keeps_each_specialty(answer):
+    """The rewrite pass is shown 'Specialties: Healthcare | LLM Agents & RAG': an answer in that shape (one string,
+    with or without its label) is read as the list it shows, never left out for its bars."""
+    resume = ai_resume(["Healthcare", "LLM Agents & RAG"])
+    fixed = validate.apply_revision(sections_of(resume, resume.specialties), resume, TailorRevision(specialties=answer))
+    assert fixed.sections.specialties == ["LLM Agents & RAG", "Healthcare"]  # in the answer's order: it was read
+    built = validate.build_resume(person(), fixed)
+    assert rules.clean_specialties(built) == [] and built.specialties == ["LLM Agents & RAG", "Healthcare"]
+
+
+@pytest.mark.parametrize("draft,answer", [(["LLM Agents & RAG", "Healthcare"], [" | "]), ([], ["(none)"]),
+                                          ([], ["Specialties: (none)"])])
+def test_a_fix_that_gives_back_no_specialty_keeps_the_drafts(draft, answer):
+    resume = ai_resume(draft)
+    fixed = validate.apply_revision(sections_of(resume, draft), resume, TailorRevision(specialties=answer))
+    assert fixed.sections.specialties == draft
+    built = validate.build_resume(person(), fixed)
+    assert rules.clean_specialties(built) == [] and built.specialties == draft  # no note about '(none)'
+
+
+def test_a_specialty_written_as_the_whole_line_is_read_part_by_part():
+    """The SPECIALTIES rule shows the printed line ('AI Engineer | LLM Agents & RAG | Healthcare'): a draft that writes
+    it as one specialty keeps its specialties, and the title goes with a note. A hand edit stays as typed."""
+    resume = ai_resume()
+    line = ["AI Engineer | LLM Agents & RAG | Healthcare"]
+    built = validate.build_resume(person(), sections_of(resume, line))
+    assert built.specialties == ["AI Engineer", "LLM Agents & RAG", "Healthcare"]
+    assert rules.clean_specialties(built) == ["Specialties: left out 'AI Engineer' (a title or a level)."]
+    assert built.specialties == ["LLM Agents & RAG", "Healthcare"]
+    assert validate.build_resume(person(), sections_of(resume, line), from_model=False).specialties == line
+
+
+class GivesTheLineBack(LLMClient):
+    """The demo model, whose fix answer gives the specialties back as the draft line shows them: one string, with its
+    label and bars."""
+
+    def __init__(self, inner):
+        self.inner, self.answers = inner, []
+
+    async def generate_structured(self, **kwargs):
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_revision":
+            self.answers = [line for line in kwargs["user"].splitlines() if line.startswith("Specialties: ")]
+            result.data["specialties"] = self.answers
+        return result
+
+
+def test_a_whole_run_keeps_the_specialties_a_fix_gives_back_as_one_line(router, db, registry):
+    client = GivesTheLineBack(CopiesThePosting(FakeClient(registry.get("demo-concise"))))
+    router.overrides["demo-concise"] = client
+    result = asyncio.run(tailor.run_tailor(router, db, profile=person(), profile_id=None, jd=SAMPLE_JD,
+                                           model_id="demo-concise", save=False))
+    assert result.status == "ok" and result.retries == 1, result.error
+    assert len(client.answers) == 1 and " | " in client.answers[0]  # 'Specialties: ETL & Python | SQL & Airflow'
+    assert client.answers == [f"Specialties: {' | '.join(result.resume.specialties)}"]
+    assert not any(note.startswith("Specialties:") for note in result.notes)
+
+
 # ------------------------------------------------------------------ the specialties: what code keeps
 def test_specialties_the_summary_or_a_bullet_shows_stay():
     resume = ai_resume(["LLM Agents & RAG", "Healthcare"])
@@ -166,6 +264,7 @@ def test_specialties_the_summary_or_a_bullet_shows_stay():
     ("Senior", "a title or a level"), ("AI Engineer", "a title or a level"),
     ("Senior AI Engineer", "a title or a level"), ("Machine Learning Engineer", "a title or a level"),
     ("8+ Years", "a title or a level"), ("Tech Lead", "a title or a level"), ("Python & Senior", "a title or a level"),
+    ("AI Engineering", "a title or a level"), ("AI", "a title or a level"),  # only words the title already shows
     ("Leadership", "a quality, soft skill, field or certification"),
     ("Stakeholder Management", "a quality, soft skill, field or certification"),
     ("Reliable Systems", "a quality, soft skill, field or certification"),
@@ -182,6 +281,124 @@ def test_a_specialty_that_breaks_the_rule_goes_with_a_note(item, reason):
     notes = rules.clean_specialties(resume)
     assert resume.specialties == ["LLM Agents & RAG", "Healthcare"]
     assert notes == [f"Specialties: left out '{item}' ({reason})."]
+
+
+PLATFORMS = ("Moved the GA4 and Google Tag Manager setup, the Meta Ads Manager reports and the AWS Secrets Manager "
+             "keys to Kubernetes on AWS and GCP, and trained 12 Salesforce administrators and 3 product managers.")
+
+
+@pytest.mark.parametrize("item,reason", [
+    ("GA4 & Google Tag Manager", None), ("Meta Ads Manager", None), ("AWS Secrets Manager", None),
+    ("AWS/GCP", None), ("AWS/GCP & Kubernetes", None), ("AWS/Azure", "not in the summary or a bullet"),
+    ("Product Manager", "a title or a level"), ("Salesforce Administrator", "a title or a level"),
+])
+def test_a_makers_platform_and_a_bare_slash_pair_are_areas(item, reason):
+    """'Manager' after its maker's name ends a platform, not a job title, and a bare slash pair is shown by each of
+    its names ('AWS/GCP': 'AWS' and 'GCP'); a job title stays one though a bullet names it, and so does a maker's
+    other role noun ('Salesforce Administrator')."""
+    resume = ai_resume([item])
+    resume.experience[1].bullets.append(PLATFORMS)
+    notes = rules.clean_specialties(resume)
+    assert resume.specialties == ([] if reason else [item])
+    assert notes == ([f"Specialties: left out '{item}' ({reason})."] if reason else [])
+
+
+def test_a_long_specialty_is_never_read_against_the_title(monkeypatch):
+    """A broken answer's one long specialty costs no more than before: only one within the length limit is read
+    against the title, so no long pattern is built from it (_names_a_role)."""
+    resume = ai_resume(["Kubernetes " * 4_000 + "Engineering"])
+    read, shown = [], rules._shown
+    monkeypatch.setattr(rules, "_shown", lambda evidence, item: read.append(len(item)) or shown(evidence, item))
+    notes = rules.clean_specialties(resume)
+    assert resume.specialties == [] and "over 4 words or 32 characters" in notes[0]
+    assert read == []  # dropped for its length, never read against the title or the text
+
+
+SPECIAL = JDAnalysis(target_role="Senior Voice AI Engineer", general_role="AI Engineer", seniority="Senior",
+                     domain="Healthcare", must_have_skills=["Python", "voice agents", "RAG"], nice_to_have_skills=[],
+                     keywords=["Python", "voice agents", "RAG"])
+
+
+@pytest.mark.parametrize("item,reason", [
+    ("Voice Agents", "the specialty of the post's special title, shown only in the bullets"),
+    ("Voice Agents & RAG", "the specialty of the post's special title, shown only in the bullets"),
+    ("voice agents", "the specialty of the post's special title, shown only in the bullets"),
+    ("Voice AI Engineer", "a title or a level"),  # the title check comes first
+])
+@pytest.mark.parametrize("title", ["Senior Voice AI Engineer", "Senior Voice and Conversational AI Engineer"])
+def test_the_specialty_of_a_special_posting_title_goes(item, reason, title):
+    """A 'Senior Voice AI Engineer' post: its specialty ('Voice', validate.specialty) shows only in the bullets (the
+    COMMON TITLE rule), so a specialty that names it, or a part of it ('Voice' of 'Voice and Conversational'), goes,
+    even when a bullet shows it. With no special title it stays, as before."""
+    def made() -> Resume:
+        resume = ai_resume(["LLM Agents & RAG", item, "Healthcare"])
+        resume.experience[0].bullets[1] = ("Design the evaluation suite for the voice agents with pytest, replaying "
+                                           "3,117 real calls before every release.")
+        return resume
+
+    special = SPECIAL.model_copy(update={"target_role": title})
+    assert validate.specialty(special) in ("Voice", "Voice and Conversational") and not validate.specialty(ANALYSIS)
+    resume = made()
+    notes = rules.clean_specialties(resume, (), validate.specialty(special))
+    assert resume.specialties == ["LLM Agents & RAG", "Healthcare"]
+    assert notes == [f"Specialties: left out '{item}' ({reason})."]
+    if "Engineer" not in item:  # a plain post (no special title): the area the bullets show stays
+        plain = made()
+        assert rules.clean_specialties(plain, (), validate.specialty(ANALYSIS)) == []
+        assert plain.specialties == ["LLM Agents & RAG", item, "Healthcare"]
+
+
+def test_a_long_specialty_is_never_searched_for_the_posts_specialty(monkeypatch):
+    """A broken answer's long specialty goes for its length: the special title's words are looked for only in one of
+    at most 32 characters, so a long specialty is never searched for them, however many parts the title has."""
+    searched, real = [], rules._specialty_pattern
+
+    class Pattern:
+        def __init__(self, words: str):
+            self.pattern = real(words)
+
+        def search(self, text: str):
+            searched.append(len(text))
+            return self.pattern.search(text)
+
+    monkeypatch.setattr(rules, "_specialty_pattern", Pattern)
+    resume = ai_resume(["Voice Agents " * 4_000, "LLM Agents & RAG"])
+    notes = rules.clean_specialties(resume, (), "Voice and Conversational")
+    assert resume.specialties == ["LLM Agents & RAG"] and "(over 4 words or 32 characters)" in notes[0]
+    assert searched == [len("LLM Agents & RAG")] * 2  # 'Voice', then 'Conversational': the short one only
+
+
+class VoicePost(Stubborn):
+    """The demo for a 'Senior Voice AI Engineer' post (a special title): its analysis names the post's title and its
+    common one, and its rewrite pass changes nothing."""
+
+    async def generate_structured(self, **kwargs):
+        result = await super().generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            result.data["jd_analysis"].update(target_role="Senior Voice AI Engineer", general_role="AI Engineer")
+        return result
+
+
+def test_a_special_title_run_keeps_its_specialty_off_the_title_line(router, db, registry):
+    """A whole run, at no cost: the first draft names the specialty after the title ('Voice Agents') and in a
+    bullet; the bullet keeps it, the line under the name does not, and the Format notes say why."""
+    def change(sections):
+        sections["experience"][0]["bullets"][0] = (
+            "Build voice agents in Python with RAG over 2,147 call scripts, cutting average handle time from 7.4 to "
+            "3.2 minutes for 43 agents.")
+        sections["specialties"] = ["Voice Agents", *sections["specialties"]]
+
+    router.overrides["demo-concise"] = VoicePost(FakeClient(registry.get("demo-concise")), change)
+    result = asyncio.run(tailor.run_tailor(router, db, profile=person(), profile_id=None, jd=AI_POST,
+                                           model_id="demo-concise", save=False, time_limit=0))
+    resume = result.resume
+    assert result.status == "ok" and result.retries == 0, result.error  # no paid call for it
+    assert "voice agents" in resume.experience[0].bullets[0] and resume.specialties
+    assert not any("voice" in item.lower() for item in resume.specialties)
+    assert ("Specialties: left out 'Voice Agents' (the specialty of the post's special title, shown only in the "
+            "bullets).") in result.notes
+    line = pdf_lines(render_resume_pdf(resume, result.style)[0])[1]
+    assert line == " | ".join([resume.headline, *resume.specialties]) and "Voice" not in line
 
 
 def test_a_repeat_a_certification_of_the_run_and_a_fourth_specialty_go():
@@ -264,6 +481,26 @@ FIRST = SUMMARY.split(". ")[0] + "."  # the role, its years and its areas
     ("Rebuild the order search service on Elasticsearch, cutting lookup time from 41 to 6 seconds.",
      "Rebuilt the order search service on Elasticsearch, cutting lookup time from 41 to 6 seconds.",
      "'Rebuild' as 'Rebuilt'"),
+    # other openings that name the employer: a word of time, the role, what the employer is
+    ("Most recently at Northwind Labs, build the claims triage agent, cutting review time from 46 to 19 minutes.",
+     "Most recently at Northwind Labs, built the claims triage agent, cutting review time from 46 to 19 minutes.",
+     "'build' as 'built'"),
+    ("Earlier, at Bluefin Commerce, ship the order search service, cutting lookup time from 41 to 6 seconds.",
+     "Earlier, at Bluefin Commerce, shipped the order search service, cutting lookup time from 41 to 6 seconds.",
+     "'ship' as 'shipped'"),
+    ("As AI Engineer at Northwind Labs, own the claims triage agent, cutting review time from 46 to 19 minutes.",
+     "As AI Engineer at Northwind Labs, owned the claims triage agent, cutting review time from 46 to 19 minutes.",
+     "'own' as 'owned'"),
+    ("At Northwind Labs, a health insurer, lead the claims team of 4, cutting review time from 46 to 19 minutes.",
+     "At Northwind Labs, a health insurer, led the claims team of 4, cutting review time from 46 to 19 minutes.",
+     "'lead' as 'led'"),
+    # a verb in capitals before its object is still a verb; so is one whose object's clause has a verb of its own
+    ("At Northwind Labs, Build the claims triage agent, cutting review time from 46 to 19 minutes.",
+     "At Northwind Labs, Built the claims triage agent, cutting review time from 46 to 19 minutes.",
+     "'Build' as 'Built'"),
+    ("At Northwind Labs, build the claims agent that cut review time from 46 to 19 minutes.",
+     "At Northwind Labs, built the claims agent that cut review time from 46 to 19 minutes.",
+     "'build' as 'built'"),
 ])
 def test_a_bare_verb_in_the_summary_becomes_the_past_tense(sentence, expected, verbs):
     resume = ai_resume(summary=f"{FIRST} {sentence} {sentence}")
@@ -286,11 +523,93 @@ def test_a_summary_in_the_past_tense_or_without_a_bare_verb_stays(summary, headl
     assert rules.summary_tense(resume) == [] and resume.summary == summary
 
 
+@pytest.mark.parametrize("sentence", [
+    # a name after the opening, never a verb
+    "At Northwind Labs, Go services cut failed nightly runs from 101 to 83 a month.",
+    "At Northwind Labs, Step Functions workflows cut review time from 46 to 19 minutes.",
+    "At Northwind Labs, Process Street checklists cut review time from 46 to 19 minutes.",
+    "Most recently at Northwind Labs, Spot instances cut compute costs from $41K to $9K a month.",
+    # a result whose subject opens with a verb's form
+    "At Northwind Labs, review tooling cut triage time from 46 to 19 minutes.",
+    "At Northwind Labs, deploy frequency doubled.",
+    "Most recently at Northwind Labs, review time halved.",
+    "Merge queues cut wait time from 40 to 9 minutes.",
+    # a clause with its own verb after the employer, then a list
+    "At Northwind Labs, the claims agent cut handle time, review backlog and churn.",
+    # an opening that does not name the employer: a noun is as likely as a verb after it
+    "In Go and Python, review tooling cut triage time from 46 to 19 minutes.",
+    "As a result, deploy frequency doubled.",
+])
+def test_a_name_or_a_noun_after_the_opening_stays(sentence):
+    summary = f"{FIRST} {sentence}"
+    resume = ai_resume(summary=summary)
+    assert rules.summary_tense(resume) == [] and resume.summary == summary
+
+
 def test_the_demo_runs_summary_needs_no_tense_fix(router, db):
     result = asyncio.run(tailor.run_tailor(router, db, profile=person(), profile_id=None, jd=SAMPLE_JD,
                                            model_id="demo-concise", save=False))
     assert not any(note.startswith("Summary: wrote") for note in result.notes)
     assert rules.summary_tense(result.resume.model_copy(deep=True)) == []
+
+
+# ------------------------------------------------------------------ the skills the summary names
+AI_ROWS = [SkillGroup(category="Languages", skills=["Python", "SQL", "LangGraph", "pytest"]),
+           SkillGroup(category="AI and Data", skills=["LLM Agents", "RAG", "Elasticsearch", "pgvector"]),
+           SkillGroup(category="Cloud", skills=["AWS", "Kubernetes", "Docker", "Terraform"])]
+LISTED = ("AI Engineer with 8+ years of experience in Python, RAG, AWS and Kubernetes for healthcare and insurance "
+          "platforms. At Northwind Labs, built the claims triage agent, cutting review time from 46 to 19 minutes. At "
+          "Bluefin Commerce, built the order search service, cutting lookup time from 41 to 6 seconds.")
+
+
+@pytest.mark.parametrize("summary,count,listed", [
+    (SUMMARY, 5, []),  # the shape v45 asks for: the post's two areas, then one or two tools for each result
+    (SUMMARY.replace("on Elasticsearch", "on Elasticsearch and AWS"), 6, []),  # over 3 sentences: within the rule
+    (LISTED, 4, ["Python", "RAG", "AWS", "Kubernetes"]),  # in one sentence: a list
+    (SUMMARY.replace("on Elasticsearch", "on Elasticsearch with Docker and Terraform"), 7,  # over 6 in all
+     ["Python", "LangGraph", "LLM Agents", "RAG", "Elasticsearch", "Docker", "Terraform"]),
+])
+def test_the_summary_lists_the_skills_again_only_in_a_list_or_over_six(summary, count, listed):
+    resume = ai_resume(summary=summary)
+    resume.skills = AI_ROWS
+    assert len(rules.summary_skill_items(resume)) == count
+    assert rules.summary_skill_list(resume) == listed
+
+
+DATA_V45 = ("Senior Data Engineer with 8+ years of experience building ETL pipelines and Airflow workflows for product "
+            "and operations organizations. At Northwind Labs, rebuilt the ETL pipeline in Python for 38 internal "
+            "teams, cutting failed nightly runs from 101 to 83 a month. At Bluefin Commerce, moved self-service "
+            "reporting to Snowflake on AWS, cutting answer times from 62 to 49 hours.")
+DATA_LISTED = ("Senior Data Engineer with 8+ years of experience in Python, ETL, Airflow and Spark for product and "
+               "operations organizations. At Northwind Labs, rebuilt the nightly pipeline for 38 internal teams, "
+               "cutting failed nightly runs from 101 to 83 a month. At Bluefin Commerce, launched self-service "
+               "reporting for 12.4K active users, cutting answer times from 62 to 49 hours.")
+
+
+@pytest.mark.parametrize("summary,named", [
+    (DATA_V45, None),  # 5 skills in the shape v45 asks for: never named
+    (DATA_LISTED, "Python, ETL, Airflow, Spark"),  # 4 in one sentence, a list: named
+])
+def test_the_rewrite_pass_names_a_skills_list_not_the_summary_v45_asks_for(router, db, registry, summary, named):
+    """The skills line is asked only along with other fixes: here two weak openings."""
+    def change(sections):
+        sections["summary"] = summary
+        jobs = sections["experience"]
+        jobs[1]["bullets"][1] = ("Used Airflow and SQL to load the nightly finance reports, giving product teams "
+                                 "fresh numbers before each stand-up.")
+        jobs[2]["bullets"][1] = ("Supported the analysts with Spark jobs that refreshed the shared dashboards, "
+                                 "cutting manual exports for finance.")
+
+    client = Rewrites(FakeClient(registry.get("demo-concise")), change)
+    router.overrides["demo-concise"] = client
+    result = asyncio.run(tailor.run_tailor(router, db, profile=person(), profile_id=None, jd=SAMPLE_JD,
+                                           model_id="demo-concise", save=False, time_limit=0))
+    assert result.status == "ok" and result.retries == 1, result.error
+    asked = client.fix_round()
+    assert "open with a weak verb" in asked
+    line = re.search(r"The summary lists the skills again \(([^)]*)\)\. Besides the JD's two areas, name only the one "
+                     r"or two tools each result needs \(SUMMARY rule\); the SKILLS section lists the rest\.", asked)
+    assert (line and line.group(1)) == named and asked.count("lists the skills again") == (named is not None)
 
 
 # ------------------------------------------------------------------ four lines and 45-60 words, by prompt version
@@ -436,6 +755,18 @@ def test_the_last_specialty_goes_when_the_line_would_wrap(paper):
     resume.headline = "Senior AI Platform Engineer for Clinical and Revenue Cycle Healthcare Platforms at Scale Today"
     lines = pdf_lines(render_resume_pdf(resume, style)[0])
     assert resume.headline.split()[-1] in lines[1] and "Retrieval" not in " ".join(lines)  # no room: the title alone
+
+
+def test_a_specialty_the_line_has_no_room_for_gets_no_note():
+    """Each of the 3 is short and shown, so clean_specialties keeps them with no note; the line leaves the last off as
+    it is drawn (its room depends on the paper, the size step and the letter), and no note names it, as the README
+    says."""
+    summary = ("Senior AI Platform Engineer with 8+ years of experience building retrieval and ranking systems on "
+               "Google Cloud and Vertex AI for revenue cycle healthcare platforms. " + SUMMARY.split(". ", 1)[1])
+    resume = ai_resume(WIDE, summary=summary, headline="Senior AI Platform Engineer")
+    assert rules.clean_specialties(resume) == [] and resume.specialties == WIDE
+    line = pdf_lines(render_resume_pdf(resume, design_style("Letter"))[0])[1]
+    assert line == " | ".join([resume.headline, *WIDE[:2]])
 
 
 def test_the_cover_letter_has_the_same_title_line_and_its_kept_file_follows_it():
