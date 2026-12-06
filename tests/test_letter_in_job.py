@@ -116,9 +116,9 @@ def test_the_letter_is_written_while_the_layout_runs(router, db, registry, profi
 def test_a_letter_waits_for_the_shorter_draft_and_quotes_it(router, db, registry):
     """Without a time limit a draft that needs bullets removed to fit its page is written again, shorter: a whole new
     draft, with new figures. The letter starts only after it and quotes the resume as it stays."""
-    # the current job (the present tense): no longer than the bullet it replaces and with its figures, so the shorter
-    # draft still fits its page with no bullet removed and is kept
-    marker = ("Rebuild the Quillmark ledger for 38 teams, cutting failed nightly runs by 17.8% (from 101 to 83 a "
+    # the current job (in the past tense, as every job): no longer than the bullet it replaces and with its figures, so
+    # the shorter draft still fits its page with no bullet removed and is kept
+    marker = ("Rebuilt the Quillmark ledger for 38 teams, cutting failed nightly runs by 17.8% (from 101 to 83 a "
               "month).")
     replaced = []
 
@@ -475,7 +475,7 @@ def test_a_run_saved_with_responsibilities_still_loads_and_uses_them(router, db,
     run_id = db.save_run(old, None, "")
     assert db.get_run(run_id).analysis.key_responsibilities == ["Run the monthly payroll close"]
     new = tailored(router, db, profile)
-    assert new.analysis.key_responsibilities == [] and new.prompt_version == "v45"
+    assert new.analysis.key_responsibilities == [] and new.prompt_version == "v46"
 
 
 # ------------------------------------------------------------------ the fitted PDF reads like the preview

@@ -129,8 +129,8 @@ def tailored(router, db, registry, profile, jd, bullets):
 def test_one_weak_bullet_is_only_noted(router, db, registry, profile, jd):
     client, result = tailored(router, db, registry, profile, jd, [HIPAA])
     assert len(client.prompts) == 1
-    assert any(w.startswith("Bullets that do not say how the work was done or what changed:") and "Configure HIPAA" in w
-               for w in result.ats_warnings)  # in the present tense: it is the current job's
+    assert any(w.startswith("Bullets that do not say how the work was done or what changed:")
+               and "Configured HIPAA" in w for w in result.ats_warnings)  # in the past tense, as written
 
 
 def test_two_weak_bullets_ask_for_the_rewrite(router, db, registry, profile, jd):

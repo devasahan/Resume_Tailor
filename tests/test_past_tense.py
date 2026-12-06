@@ -1,0 +1,272 @@
+"""Every bullet in the past tense, the current job's too (prompt v46): "Built", "Led", never "Build" or "Builds". A
+bullet states work done and its result, as the summary does ("At Northwind Labs, built ..."), so the two agree. The
+prompt asks for it, an opening the AI writes in the present is put in the past by the app at no cost
+(validate.tense_bullets), and a bullet it cannot change safely is named for the rewrite pass and the admin
+(validate.tense_slips). A run saved before prompt v46 wrote its current job in the present tense ("Build", "Lead"):
+checked again after an edit or a certification tick, it is held to its own rule, so its text and its notes stay as
+they were. Every person, employer and product here is invented."""
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from app.llm.base import LLMClient
+from app.llm.fake_client import FakeClient
+from app.pipeline import rules, tailor, tense, validate
+from app.prompts import PROMPT_VERSION, RETRY_MARKER, tailor_system
+from app.schemas import (
+    Company,
+    Contact,
+    Education,
+    ExperienceOut,
+    JDAnalysis,
+    Profile,
+    Resume,
+    SkillGroup,
+    TailoredSections,
+    TailorOutput,
+)
+
+from .test_api import save_profile
+from .test_api import tailor as tailor_request
+
+AI_POST = (
+    "Senior AI Engineer\nContoso Health is hiring a Senior AI Engineer to build LLM agents and RAG systems for our "
+    "healthcare products. You will design evaluation pipelines in Python, deploy models on AWS with Docker and "
+    "Kubernetes, and help clinical teams trust each answer. Requirements: 6+ years of experience with Python, SQL, "
+    "Machine Learning, PyTorch, AWS, Docker, Kubernetes and CI/CD. Remote."
+)
+TAYLOR_RESUME = """Taylor Quinn
+Austin, TX | taylor@example.com | (555) 010-4477
+
+EXPERIENCE
+Northwind Labs | Remote
+Mar 2022 - Present
+Contoso - Dallas, TX | Onsite  Jun 2019 - Feb 2022
+Fabrikam (Hybrid)  Jul 2016 - May 2019
+
+EDUCATION
+Tailspin University
+B.S. in Computer Science, 2016
+
+CERTIFICATIONS
+AWS Certified Solutions Architect – Professional, Amazon Web Services, 2023
+Certified ScrumMaster (CSM), Scrum Alliance, 2020
+"""
+
+# the app cannot change these openings safely: a second verb in the opening's own tense follows ('... and add ...')
+LEFT_IN_THE_PRESENT = "Rebuild the order sync service in Go and add retries, cutting failed syncs from 41 to 6 a week."
+LEFT_IN_THE_PAST = "Rebuilt the order sync service in Go and added retries, cutting failed syncs from 41 to 6 a week."
+OLDER_LEFT = "Track cloud costs in Datadog and flag waste weekly, cutting idle compute spend for the platform team."
+OLDER_PAST = "Built the ledger API in Go for 450 partner stores, cutting sync errors from 41 to 6 a week."
+
+
+def taylor_quinn(jobs: int = 3) -> Profile:
+    companies = [Company(name="Northwind Labs", start="Mar 2022", end="Present", mode="Remote"),
+                 Company(name="Contoso", start="Jun 2019", end="Feb 2022", mode="Onsite", location="Dallas, TX"),
+                 Company(name="Fabrikam", start="Jul 2016", end="May 2019", mode="Hybrid")][:jobs]
+    return Profile(name="Taylor Quinn", contact=Contact(email="taylor@example.com", location="Austin, TX"),
+                   companies=companies,
+                   education=[Education(school="Tailspin University", degree="B.S.", field="Computer Science",
+                                        end="2016")])
+
+
+def two_jobs(current: list[str], older: list[str]) -> Resume:
+    """Taylor Quinn's draft: the current job at Northwind Labs, then Contoso, with these bullets."""
+    analysis = JDAnalysis(target_role="Senior AI Engineer", seniority="Senior", domain="Healthcare",
+                          must_have_skills=["Python"], nice_to_have_skills=[], keywords=["Python", "Go"])
+    out = TailorOutput(jd_analysis=analysis, sections=TailoredSections(
+        headline="Senior AI Engineer", summary="Senior AI Engineer with 9+ years of experience.",
+        skills=[SkillGroup(category="Languages", skills=["Python", "Go", "SQL"])],
+        experience=[ExperienceOut(company_index=0, job_title="Senior AI Engineer", bullets=list(current)),
+                    ExperienceOut(company_index=1, job_title="AI Engineer", bullets=list(older))]))
+    return validate.build_resume(taylor_quinn(2), out)
+
+
+def tense_warning(warnings: list[str]) -> str:
+    return next((w for w in warnings if w.startswith(("Bullets not in the past tense",
+                                                      "Bullets not in their job's tense"))), "")
+
+
+# ------------------------------------------------------------------ the prompt (v46)
+@pytest.mark.parametrize("mode", ["estimate", "hints_only"])
+def test_the_prompt_asks_for_the_past_tense_at_every_job(mode):
+    text = tailor_system(mode)
+    assert PROMPT_VERSION == "v46"
+    assert ('- Start with a strong, specific verb that says what the candidate did (for example Built, Designed, Led, '
+            'Moved, Automated, Launched, Rebuilt, Added, Fixed, Cut, Set up, Wrote): in the past tense for every job, '
+            'the current one too ("Built", "Led", "Designed", never "Build" or "Builds"): each bullet states work '
+            'done and its result. Never open with a weak verb:') in text
+    # the self-check before answering
+    assert "ends by saying who the work was done with, is not in the past tense, opens with a weak verb" in text
+    assert "PRESENT" not in text and "its job's tense" not in text and "present for the current job" not in text
+    # the current job's example is in the past tense too
+    assert ('Strong (the current job): "Planned and launched multi-channel product campaigns in HubSpot, testing '
+            'messages by segment and turning the best into the team\'s playbook."') in text
+    assert '"Plan and launch' not in text
+
+
+def test_the_readme_says_every_bullet_is_in_the_past_tense():
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert 'Every bullet is in the past tense ("Built", "Led"), the current job\'s too' in readme
+    assert "Bullets of the current job are in the present tense" not in readme
+
+
+# ------------------------------------------------------------------ the app puts an opening in the past, at no cost
+def test_the_current_jobs_present_openings_are_put_in_the_past():
+    resume = two_jobs([
+        "Build the claims triage agent in Python with LangGraph, cutting review time from 46 to 19 minutes.",
+        "Lead a team of 4 engineers through the move to Kubernetes, cutting deploy time from 40 to 12 minutes.",
+        "Design and ship the billing API in Go with idempotent retries, cutting failed charges from 41 to 6 a week.",
+        "Leads the platform guild that set Terraform standards for 12 services, cutting setup from 3 days to 1.",
+        # a noun opening and a past one stay as written
+        "Lead time fell from 9 to 4 days after the team moved releases to trunk-based development in GitHub Actions.",
+        "Added RAG over past tickets with a PostgreSQL vector index, so suggested answers cite the right help article.",
+    ], [OLDER_PAST])
+    notes = validate.tense_bullets(resume)
+    assert resume.experience[0].bullets == [
+        "Built the claims triage agent in Python with LangGraph, cutting review time from 46 to 19 minutes.",
+        "Led a team of 4 engineers through the move to Kubernetes, cutting deploy time from 40 to 12 minutes.",
+        ("Designed and shipped the billing API in Go with idempotent retries, cutting failed charges from 41 to 6 a "
+         "week."),
+        "Led the platform guild that set Terraform standards for 12 services, cutting setup from 3 days to 1.",
+        "Lead time fell from 9 to 4 days after the team moved releases to trunk-based development in GitHub Actions.",
+        "Added RAG over past tickets with a PostgreSQL vector index, so suggested answers cite the right help article.",
+    ]
+    assert resume.experience[1].bullets == [OLDER_PAST]
+    assert notes == ["Northwind Labs: wrote 4 bullet(s) in the past tense, as every job is written."]
+
+
+def test_every_jobs_note_says_the_past_tense():
+    resume = two_jobs(["Build the claims triage agent in Python with LangGraph, cutting review time to 19 minutes."],
+                      ["Lead the move of 60 services to Kubernetes with Helm, cutting deploy time to 12 minutes."])
+    assert validate.tense_bullets(resume) == [
+        "Northwind Labs: wrote 1 bullet(s) in the past tense, as every job is written.",
+        "Contoso: wrote 1 bullet(s) in the past tense, as every job is written."]
+    assert [exp.bullets[0].split()[0] for exp in resume.experience] == ["Built", "Led"]
+
+
+# ------------------------------------------------------------------ a bullet left whole is named by the run's own rule
+def test_a_bullet_left_in_the_present_is_named_and_a_saved_run_keeps_its_rule():
+    resume = two_jobs([LEFT_IN_THE_PRESENT, LEFT_IN_THE_PAST], [OLDER_LEFT])
+    assert validate.tense_bullets(resume) == []  # left whole: changing the opening alone would leave two tenses
+    new = [("Northwind Labs", LEFT_IN_THE_PRESENT, True), ("Contoso", OLDER_LEFT, False)]
+    assert validate.tense_slips(resume) == validate.tense_slips(resume, "v46") == new
+    assert validate.tense_slips(resume, "v47") == new
+    # a run saved before prompt v46 wrote its current job in the present: there the bullet left in the past is a slip
+    saved = [("Northwind Labs", LEFT_IN_THE_PAST, True), ("Contoso", OLDER_LEFT, False)]
+    for version in ("v45", "v38", "v36", ""):
+        assert validate.tense_slips(resume, version) == saved
+
+
+def test_the_admin_is_told_by_the_runs_own_rule():
+    resume = two_jobs([LEFT_IN_THE_PRESENT, LEFT_IN_THE_PAST], [OLDER_LEFT])
+    assert tense_warning(tailor.reviewer_warnings(resume)) == (
+        f"Bullets not in the past tense: '{LEFT_IN_THE_PRESENT[:60]}...' (Northwind Labs); '{OLDER_LEFT[:60]}...' "
+        "(Contoso). Write every bullet in the past tense (\"Built\", \"Led\"), the current job's too.")
+    assert tense_warning(tailor.reviewer_warnings(resume, prompt_version="v45")) == (  # as a saved run was told
+        f"Bullets not in their job's tense: '{LEFT_IN_THE_PAST[:60]}...' (Northwind Labs); '{OLDER_LEFT[:60]}...' "
+        "(Contoso). Write the current job's bullets in the present tense (\"Build\", \"Lead\") and the others in the "
+        "past (\"Built\", \"Led\").")
+
+
+class SlipKept(LLMClient):
+    """The demo, whose draft has `bullet` as the current job's third bullet and whose rewrite pass changes nothing."""
+
+    def __init__(self, inner, bullet: str):
+        self.inner, self.bullet, self.prompts = inner, bullet, []
+
+    async def generate_structured(self, **kwargs):
+        self.prompts.append(kwargs["user"])
+        result = await self.inner.generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output" and RETRY_MARKER not in kwargs["user"]:
+            result.data["sections"]["experience"][0]["bullets"][2] = self.bullet
+        if kwargs["schema_name"] == "tailor_revision":
+            result.data = {"headline": "", "summary": "", "titles": [], "bullets": [], "skill_changes": []}
+        return result
+
+
+def test_a_new_run_names_a_current_job_bullet_left_in_the_present(router, db, registry):
+    client = SlipKept(FakeClient(registry.get("demo-concise")), LEFT_IN_THE_PRESENT)
+    router.overrides["demo-concise"] = client
+    result = asyncio.run(tailor.run_tailor(router, db, profile=taylor_quinn(), profile_id=None, jd=AI_POST,
+                                           model_id="demo-concise", save=False))
+    assert result.status == "ok" and result.prompt_version == "v46"
+    assert result.resume.experience[0].bullets[2] == LEFT_IN_THE_PRESENT  # never half in one tense, half in another
+    assert tense_warning(result.ats_warnings) == (
+        f"Bullets not in the past tense: '{LEFT_IN_THE_PRESENT[:60]}...' (Northwind Labs). Write every bullet in the "
+        "past tense (\"Built\", \"Led\"), the current job's too.")
+
+
+# ------------------------------------------------------------------ a saved run, checked again after an edit or a tick
+def edit_body(resume: Resume) -> dict:
+    return {"headline": resume.headline, "summary": resume.summary,
+            "skills": [group.model_dump() for group in resume.skills],
+            "experience": [{"company_index": exp.company_index, "job_title": exp.job_title, "bullets": exp.bullets}
+                           for exp in resume.experience]}
+
+
+SAVED_CURRENT = [  # a v45 run's current job, in the present tense, with one bullet the app left in the past
+    "Build the claims triage agent in Python with LangGraph, cutting review time from 46 to 19 minutes.",
+    LEFT_IN_THE_PAST,
+    "Design the evaluation suite for the triage agent with pytest, replaying 3,117 real claims before every release.",
+]
+NEW_CURRENT = [  # a v46 run's, in the past tense, with one bullet the app left in the present
+    "Built the claims triage agent in Python with LangGraph, cutting review time from 46 to 19 minutes.",
+    LEFT_IN_THE_PRESENT,
+    "Designed the evaluation suite for the triage agent with pytest, replaying 3,117 real claims before every release.",
+]
+
+
+@pytest.mark.parametrize("version,current,named", [("v45", SAVED_CURRENT, LEFT_IN_THE_PAST),
+                                                   ("v46", NEW_CURRENT, LEFT_IN_THE_PRESENT)])
+def test_a_run_is_checked_by_its_own_rule_after_an_edit_and_a_tick(client, version, current, named):
+    """The admin's edit and a certification tick check the run again (run_checks): its text stays as it was, and so
+    do its notes, by the rule of the prompt it was made with."""
+    db = client.app.state.db
+    db.set_settings({"certifications_section": True})
+    resume_id = save_profile(client, text=TAYLOR_RESUME)["id"]
+    run_id = tailor_request(client, jd=AI_POST, profile_id=resume_id).json()["run_id"]
+    saved = db.get_run(run_id)
+    saved.prompt_version = version
+    saved.resume.experience[0].bullets = list(current)
+    tailor.run_checks(saved, saved.jd)  # the notes it was saved with
+    db.update_run(saved)
+    before = db.get_run(run_id)
+    assert f"'{named[:60]}...' (Northwind Labs)" in tense_warning(before.ats_warnings)
+
+    edited = client.put(f"/api/runs/{run_id}/resume", json=edit_body(before.resume))
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["resume"]["experience"][0]["bullets"] == current
+    assert edited.json()["ats_warnings"] == before.ats_warnings
+
+    rows = [row["have"] for row in edited.json()["certifications"]]
+    assert rows[:2] == [True, True]  # the person's own two
+    ticked = client.put(f"/api/runs/{run_id}/certifications", json={"have": [True, False, *rows[2:]]})
+    assert ticked.status_code == 200, ticked.text
+    after = db.get_run(run_id)
+    assert [exp.bullets for exp in after.resume.experience] == [exp.bullets for exp in before.resume.experience]
+    assert after.ats_warnings == before.ats_warnings and after.prompt_version == version
+
+
+# ------------------------------------------------------------------ the demo writes the past tense at every job
+@pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
+@pytest.mark.parametrize("spelling", ["us", "eu"])
+@pytest.mark.parametrize("jobs", [3, 1])
+def test_a_whole_demo_run_is_in_the_past_tense_at_every_job(router, db, model, spelling, jobs):
+    result = asyncio.run(tailor.run_tailor(router, db, profile=taylor_quinn(jobs), profile_id=None, jd=AI_POST,
+                                           model_id=model, spelling=spelling, save=False))
+    assert result.status == "ok" and result.prompt_version == "v46"
+    bullets = [b for exp in result.resume.experience for b in exp.bullets]
+    assert bullets and [b for b in bullets if tense.past_opening(b) != b or tense.other_tense(b, current=False)] == []
+    assert not any("bullet(s) in the" in note for note in result.notes)  # nothing for the app to put right
+    assert validate.tense_slips(result.resume) == [] and tense_warning(result.ats_warnings) == ""
+    # the summary and the bullets agree: the current job's result is said with its lead bullet's own verb
+    current = result.resume.experience[0]
+    lead = " ".join(current.bullets[0].split()[:3])  # 'Rebuilt the Python'
+    assert f"At Northwind Labs, {lead[0].lower()}{lead[1:]}" in result.resume.summary
+    assert rules.summary_tense(result.resume.model_copy(deep=True)) == []
+    if jobs == 1:  # one job: the summary's last result is its second bullet, said the same way
+        second = " ".join(current.bullets[1].split()[:4])  # 'Wrote the Kubernetes services'
+        assert f"Also {second[0].lower()}{second[1:]}" in result.resume.summary
+    assert rules.current_job_figures(result.resume) is None  # its scale and results as figures, as before

@@ -198,9 +198,9 @@ def test_the_one_fix_round_removes_copied_sentences_and_phrase_skills(router, db
     assert result.status == "ok" and result.retries == 1 and len(client.prompts) == 2
     feedback = client.prompts[1]
     assert "copy the job description word for word" in feedback and "Match the keyword, not the sentence" in feedback
-    # the current job's bullets stay in the present tense, as the posting writes them: still found as copied
-    assert "'Debug complex issues across frontend, backend, and data boundaries' (Northwind Labs)" in feedback
-    assert "'Use AI tools like Copilot, Cursor, or Claude Code daily' (Northwind Labs)" in feedback
+    # the current job's bullets are put in the past tense, as every job's are: still found as copied
+    assert "'Debugged complex issues across frontend, backend, and data boundaries' (Northwind Labs)" in feedback
+    assert "'Used AI tools like Copilot, Cursor, or Claude Code daily' (Northwind Labs)" in feedback
     assert "phrases from the job description, not keywords: 'AWS-hosted systems'" in feedback
     assert "advanced SQL statements" not in result.analysis.must_have_skills  # never pushed into a bullet
     assert "SQL statements" in result.analysis.must_have_skills  # ... its keyword is

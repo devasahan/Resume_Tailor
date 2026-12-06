@@ -44,7 +44,8 @@ def parse_point(text: str, is_end: bool, today: date | None = None) -> tuple[int
 def is_current(company: Company, index: int = 0) -> bool:
     """The job the person holds now: its end is 'Present' (or 'Current', 'Now', 'Today'), or blank for the most recent
     job (index 0). A blank end on an older job is a date the reader could not read, not a current job. Its bullets are
-    in the present tense (app/prompts/system.md, app/pipeline/tense.py)."""
+    in the past tense like every job's since prompt v46; a run made before wrote them in the present tense
+    (app/prompts/system.md, validate.tense_slips)."""
     end = company.end.strip().lower().rstrip(".")
     return end in CURRENT - {""} or (end == "" and index == 0)
 

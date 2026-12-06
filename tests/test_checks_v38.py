@@ -190,7 +190,7 @@ def test_a_hint_copied_as_given_costs_no_rewrite_and_no_flag(router, db, registr
 SCALE_NOTES = ("Saved three million dollars a year on cloud spend. Handled two billion events a day for twenty "
                "thousand users.")
 SCALE_BULLETS = ["Cut cloud spend by $3M a year by moving the Spark batch jobs on AWS to spot instances",
-                 "Serve 2B events a day to 20K users from the Go edge tier, cutting pages for the on-call team"]
+                 "Served 2B events a day to 20K users from the Go edge tier, cutting pages for the on-call team"]
 
 
 def test_the_persons_figures_in_words_in_their_notes_stay_theirs(profile):
@@ -335,10 +335,10 @@ def test_the_share_counts_only_figures_beyond_the_rule():
 
 FIVE_JOBS = [  # each first bullet with its size and result, the current job 2 more figures, jobs 2 and 3 one more; the
     # current job names the post's most wanted language (Python), as the prompt asks since v39
-    [("Design the Airflow ETL platform behind claims analytics, loading 1.7TB of daily events into Snowflake for 38 "
-      "analysts."),
-     "Mentor 14 data engineers through code reviews on Spark jobs, cutting review rounds from 16 to 9 per release.",
-     ("Build dbt models in SQL with Python data quality tests, catching 17 broken loads a quarter before the morning "
+    [("Designed the Airflow ETL platform behind claims analytics, loading 1.7TB of daily events into Snowflake for "
+      "38 analysts."),
+     "Mentored 14 data engineers through code reviews on Spark jobs, cutting review rounds from 16 to 9 per release.",
+     ("Built dbt models in SQL with Python data quality tests, catching 17 broken loads a quarter before the morning "
       "reports.")],
     [("Built the Python ingestion service for 4.6K store feeds on AWS Lambda, cutting failed loads from 87 to 31 a "
       "month."),
@@ -661,15 +661,15 @@ def test_every_prompt_of_a_two_page_plan_says_so(router, db, registry):
 
 # ------------------------------------------------------------------ the rewrite pass keeps only notes still true
 def test_first_draft_notes_about_bullets_go_with_the_rewrite(profile):
-    draft = resume_of(profile, [["Build the Go order API"], ["Built the ledger"], ["Built the reports"]],
+    draft = resume_of(profile, [["Built the Go order API"], ["Built the ledger"], ["Built the reports"]],
                       summary="Backend engineer with 9+ years.")
     draft.experience[1].job_title = "Data Engineer II"
     fixed = draft.model_copy(deep=True)
     notes = [
         ("Contoso Systems: title changed from 'Data Engineer' to 'Data Engineer II' so the career path never steps "
          "down."),
-        "Northwind Labs: wrote 1 bullet(s) in the present tense, as the current job is written.",
-        "Contoso Systems: wrote 2 bullet(s) in the past tense, as every earlier job is written.",
+        "Northwind Labs: wrote 1 bullet(s) in the past tense, as every job is written.",
+        "Contoso Systems: wrote 2 bullet(s) in the past tense, as every job is written.",
         ("Fabrikam: removed the closing 'working closely with product teams' from a bullet: it said who the work was "
          "done with, not how it was done or what changed."),
         "Summary: removed 'Brings strong judgment.' (self-praise, or more than 3 sentences).",
@@ -686,7 +686,7 @@ def test_first_draft_notes_about_bullets_go_with_the_rewrite(profile):
 def test_the_rewrite_pass_drops_the_first_drafts_tense_notes(router, db, registry, profile):
     def slips(sections):
         jobs = sections["experience"]
-        jobs[0]["bullets"][1] = ("Modeled and optimised the nightly claims loads in dbt and Airflow, so analysts get "
+        jobs[0]["bullets"][1] = ("Model and optimise the nightly claims loads in dbt and Airflow, so analysts get "
                                  "fresh numbers by 7 am every weekday.")
         jobs[1]["bullets"][1] = ("Design and run the order-sync service in Go with idempotent retries, so partner "
                                  "integrations stayed stable through traffic spikes.")
@@ -699,14 +699,14 @@ def test_the_rewrite_pass_drops_the_first_drafts_tense_notes(router, db, registr
     client, result = tailored(router, db, registry, profile, slips)
     assert result.retries == 1 and "open with a weak verb" in client.fix_round()
     final = [b for exp in result.resume.experience for b in exp.bullets]
-    assert not any(b.startswith(("Model and optimize", "Designed and ran")) for b in final)  # the rewrite replaced them
+    assert not any(b.startswith(("Modeled and optimized", "Designed and ran")) for b in final)  # the rewrite's own
     assert not any("bullet(s) in the" in n for n in result.notes)
     assert any(n.startswith("Summary: removed 'Brings strong judgment") for n in result.notes)  # the summary stays
 
 
-# the demo's own current-job bullet, written in the past: the app puts it in the present, as the demo writes it
-PAST_SLIP = ("Built Spark automation for recurring operational work, replacing manual hand-offs with reliable runs the "
-             "team no longer has to watch.")
+# the demo's own current-job bullet, written in the present: the app puts it in the past, as the demo writes it
+PRESENT_SLIP = ("Build Spark automation for recurring operational work, replacing manual hand-offs with reliable runs "
+                "the team no longer had to watch.")
 WEAK_OPENINGS = [
     ("Used Airflow and SQL to load the nightly finance reports, giving product teams fresh numbers before each "
      "stand-up."),
@@ -717,24 +717,26 @@ WEAK_OPENINGS = [
 def test_a_tense_note_stays_while_the_rewrite_leaves_its_job_alone(router, db, registry, profile):
     def slip_and_weak(sections):
         jobs = sections["experience"]
-        jobs[0]["bullets"][3] = PAST_SLIP
+        jobs[0]["bullets"][3] = PRESENT_SLIP
         jobs[1]["bullets"][1], jobs[2]["bullets"][1] = WEAK_OPENINGS
 
     client, result = tailored(router, db, registry, profile, slip_and_weak)
     assert result.retries == 1 and "open with a weak verb" in client.fix_round()
-    assert "Build" + PAST_SLIP.removeprefix("Built") in result.resume.experience[0].bullets  # the rewrite kept it
+    assert "Built" + PRESENT_SLIP.removeprefix("Build") in result.resume.experience[0].bullets  # the rewrite kept it
     assert [n for n in result.notes if "bullet(s) in the" in n] == [
-        "Northwind Labs: wrote 1 bullet(s) in the present tense, as the current job is written."]
+        "Northwind Labs: wrote 1 bullet(s) in the past tense, as every job is written."]
 
 
 # ------------------------------------------------------------------ a bullet left in the other tense is named
-# the app cannot put these right safely: a second verb in the same tense follows the opening ('... and added ...'), or
+# the app cannot put these right safely: a second verb in the same tense follows the opening ('... and add ...'), or
 # a word that is as often a noun ('Track') has no object it can see; the rewrite pass and the admin are told
-CURRENT_SLIP = ("Rebuilt the order sync service in Go and added retries, replacing manual re-runs the team no longer "
-                "has to watch.")
+CURRENT_SLIP = ("Rebuild the order sync service in Go and add retries, replacing manual re-runs the team no longer "
+                "had to watch.")
 OLDER_SLIP = "Track cloud costs in Datadog and flag waste weekly, cutting idle compute spend for the platform team."
-TENSE_FIX = ("Write the current job's bullets in the present tense and the others in the past, changing only the "
-             "verbs")
+TENSE_FIX = "Write every bullet in the past tense, the current job's too, changing only the verbs"
+# a run saved before prompt v46 wrote its current job in the present tense: there a bullet left in the past is one
+SAVED_CURRENT_SLIP = ("Rebuilt the order sync service in Go and added retries, replacing manual re-runs the team no "
+                      "longer has to watch.")
 
 
 def in_the_other_tense(sections):
@@ -743,13 +745,14 @@ def in_the_other_tense(sections):
 
 
 def tense_warning(result) -> str:
-    return next((w for w in result.ats_warnings if w.startswith("Bullets not in their job's tense")), "")
+    return next((w for w in result.ats_warnings
+                 if w.startswith(("Bullets not in the past tense", "Bullets not in their job's tense"))), "")
 
 
 def test_two_bullets_left_in_the_other_tense_ask_for_the_rewrite(router, db, registry, profile):
     client, result = tailored(router, db, registry, profile, in_the_other_tense)
     asked = client.fix_round()
-    assert result.retries == 1 and asked.startswith("These bullets are not in their job's tense: ")  # on their own
+    assert result.retries == 1 and asked.startswith("These bullets are not in the past tense: ")  # on their own
     assert (f"'{CURRENT_SLIP}' (Northwind Labs, the current job); '{OLDER_SLIP}' (Contoso Systems)" in asked
             and TENSE_FIX in asked)
     final = [b for exp in result.resume.experience for b in exp.bullets]
@@ -772,7 +775,7 @@ def test_one_bullet_left_in_the_other_tense_is_named_with_other_fixes(router, db
     client, _result = tailored(router, db, registry, profile, one_and_weak)
     asked = client.fix_round()
     assert "open with a weak verb" in asked
-    assert f"These bullets are not in their job's tense: '{CURRENT_SLIP}' (Northwind Labs, the current job)" in asked
+    assert f"These bullets are not in the past tense: '{CURRENT_SLIP}' (Northwind Labs, the current job)" in asked
 
 
 def test_bullets_the_rewrite_leaves_in_the_other_tense_are_named(router, db, registry, profile):
@@ -782,12 +785,14 @@ def test_bullets_the_rewrite_leaves_in_the_other_tense_are_named(router, db, reg
     assert result.retries == 1 and CURRENT_SLIP in final and OLDER_SLIP in final
     warning = tense_warning(result)
     assert (f"'{CURRENT_SLIP[:60]}...' (Northwind Labs); '{OLDER_SLIP[:60]}...' (Contoso Systems)" in warning
-            and 'the present tense ("Build", "Lead") and the others in the past ("Built", "Led")' in warning)
+            and warning.startswith("Bullets not in the past tense: ")
+            and 'Write every bullet in the past tense ("Built", "Led"), the current job\'s too.' in warning)
 
 
 def test_only_a_run_since_the_one_page_rule_is_told_about_the_tense(profile):
     old, new = old_run(profile), old_run(profile, page_target=1)
     for result in (old, new):
-        result.resume.experience[0].bullets[1] = CURRENT_SLIP
+        result.resume.experience[0].bullets[1] = SAVED_CURRENT_SLIP
         tailor.run_checks(result, SAMPLE_JD)  # a hand edit, a certification tick or a new cover letter
-    assert tense_warning(old) == "" and CURRENT_SLIP[:60] in tense_warning(new)
+    assert tense_warning(old) == "" and SAVED_CURRENT_SLIP[:60] in tense_warning(new)
+    assert tense_warning(new).startswith("Bullets not in their job's tense: ")  # its own rule, prompt v36

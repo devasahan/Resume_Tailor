@@ -1,19 +1,24 @@
 """The tense of resume bullets.
 
-The current job is written in the present tense ("Build", "Lead") and every other job in the past ("Built", "Led")
-(app/prompts/system.md, BULLETS). A model sometimes slips ("Added RAG over ..." in the current job, "Lead the claims API
-migration ..." in an old one), so a bullet's opening verb, and the verbs joined to it ("Design and run ..."), are put
-in its job's tense here (past_opening, present_opening). As in spelling.py, only words in the lists below are changed:
-an unknown word stays as written, and so does an opening that reads as a noun ("Lead time fell from ...", "Lead data
-engineer on ...", "Shared dashboards replaced ...", "Automated Spark tests catch ..."). No other word is ever changed:
-a bullet with a second verb phrase in its opening's own form ("Rebuilt ..., wrote 300 pytest cases and caught ...",
-"Leads ..., owns ... and ships ...") is left whole, as changing its opening alone would leave its verbs in two forms.
-Only that form counts: "Leads the data team and automated ..." becomes "Lead the data team and automated ...", as its
-later verb was in the other tense already. A past opening is never turned into a weak present one ("Ran" into "Run",
+Every job is written in the past tense, the current one too ("Built", "Led"; app/prompts/system.md, BULLETS, prompt
+v46). A model sometimes slips ("Build the claims agent ...", "Lead the claims API migration ..."), so a bullet's
+opening verb, and the verbs joined to it ("Design and run ..."), are put in the past here (past_opening). As in
+spelling.py, only words in the lists below are changed: an unknown word stays as written, and so does an opening that
+reads as a noun ("Lead time fell from ...", "Lead data engineer on ..."). No other word is ever changed: a bullet with
+a second verb phrase in its opening's own form ("Design the claims API, write the OpenAPI spec and ...", "Leads ...,
+owns ... and ships ...") is left whole, as changing its opening alone would leave its verbs in two forms. Only that
+form counts: "Leads the data team and automated ..." becomes "Led the data team and automated ...", as its later verb
+was in the past already. A bullet left whole in the present only because changing it was not safe is named instead
+(other_tense), so the rewrite pass and the admin are told.
+
+A run made before prompt v46 wrote its current job in the present tense ("Build", "Lead"), and its checks still read
+it by that rule (other_tense with `current`), so a saved run's notes stay as they were. present_opening is that rule's
+step, which put a past opening there in the present, the same way: an adjective opening stays ("Shared dashboards
+replaced ...", "Automated Spark tests catch ..."), and so does a bullet with a second past verb phrase ("Rebuilt ...,
+wrote 300 pytest cases and caught ..."). A past opening is never turned into a weak present one ("Ran" into "Run",
 "Used" into "Use"): such a bullet is rewritten instead (validate.weak_openers); nor into a command when it is true only
 in the past ("Promoted to ...", "Won the 2025 hackathon"). A duty is, also before "to" or "as" ("Reported to the CTO"
--> "Report to the CTO"). A bullet left whole in the other tense only because changing it was not safe is named instead
-(other_tense), so the rewrite pass and the admin are told.
+-> "Report to the CTO").
 """
 from __future__ import annotations
 
@@ -402,9 +407,10 @@ def _subject_verb(text: str, at: int) -> bool:
 
 
 def present_opening(text: str) -> str:
-    """The bullet with its opening verb, and the verbs joined to it, in the present tense, for the current job:
-    'Added RAG over ...' -> 'Add RAG over ...', 'Designed and shipped the ...' -> 'Design and ship the ...',
-    'Leads the ...' -> 'Lead the ...'. No later word is changed. Unchanged when the opening is not a listed past or
+    """The bullet with its opening verb, and the verbs joined to it, in the present tense, as a run made before prompt
+    v46 wrote its current job (other_tense reads that rule for such a run's checks): 'Added RAG over ...' -> 'Add RAG
+    over ...', 'Designed and shipped the ...' -> 'Design and ship the ...', 'Leads the ...' -> 'Lead the ...'. No
+    later word is changed. Unchanged when the opening is not a listed past or
     third-person verb; when the words after it, up to the first comma, read as a sentence of their own ('Shared Looker
     dashboards replaced weekly exports', 'Automated Spark tests catch ...': the opening is an adjective, never one of
     _VERB_ONLY_PASTS); when another verb phrase follows in the opening's own form: a past one after a past opening
@@ -457,24 +463,25 @@ def present_opening(text: str) -> str:
 
 def other_tense(text: str, current: bool) -> bool:
     """Whether the bullet still opens with a listed verb in the other tense because the app could not change it
-    safely: present_opening left a past opening whole in the current job (`current`: 'Rebuilt the sync service in Go
-    and added retries ...'), or past_opening a present one in an older job ('Lead a team of 4 engineers to design and
-    implement ...', 'Track cloud costs in Datadog and flag waste weekly'). The rewrite pass is asked to put it right
-    and the admin is told (validate.tense_slips). Never a bullet those put right, nor one left whole on purpose: an
-    adjective opening with its own subject's verb ('Automated Spark tests catch ...', 'Shared Looker dashboards
-    replaced ...'), a passive or one-time opening ('Promoted to ...', 'Selected as ...', 'Won the 2025 hackathon'), a
-    noun opening ('Lead data engineer on ...', 'Process improvement initiatives ...'), a verb that fits both tenses
-    ('Cut', 'Set') or a weak one (WEAK_BASES: such a bullet is rewritten anyway)."""
+    safely: past_opening left a present one whole ('Lead a team of 4 engineers to design and implement ...', 'Track
+    cloud costs in Datadog and flag waste weekly'), at any job since prompt v46; or, in the current job of a run made
+    before it (`current`: written in the present tense), present_opening left a past opening whole ('Rebuilt the sync
+    service in Go and added retries ...'). The rewrite pass is asked to put it right and the admin is told
+    (validate.tense_slips). Never a bullet those put right, nor one left whole on purpose: an adjective opening with
+    its own subject's verb ('Automated Spark tests catch ...', 'Shared Looker dashboards replaced ...'), a passive or
+    one-time opening ('Promoted to ...', 'Selected as ...', 'Won the 2025 hackathon'), a noun opening ('Lead data
+    engineer on ...', 'Process improvement initiatives ...'), a verb that fits both tenses ('Cut', 'Set') or a weak
+    one (WEAK_BASES: such a bullet is rewritten anyway)."""
     if current:
         return present_opening(text) == text and _left_in_the_past(text)
     return past_opening(text) == text and _left_in_the_present(text)
 
 
 def _left_in_the_past(text: str) -> bool:
-    """other_tense in the current job: present_opening's own steps, for why it left the bullet whole. Unsure: another
-    verb phrase in the past follows ('..., wrote 300 pytest cases and caught ...'), or an opening that is always the
-    verb (_VERB_ONLY_PASTS: 'Built automated release checks ...', 'Built pipelines in Airflow ...') is followed by what
-    could be a subject with its verb or a noun. On purpose: anything else."""
+    """other_tense in the current job of a run made before prompt v46: present_opening's own steps, for why it left
+    the bullet whole. Unsure: another verb phrase in the past follows ('..., wrote 300 pytest cases and caught ...'),
+    or an opening that is always the verb (_VERB_ONLY_PASTS: 'Built automated release checks ...', 'Built pipelines in
+    Airflow ...') is followed by what could be a subject with its verb or a noun. On purpose: anything else."""
     first = _FIRST_WORD.match(text)
     if not first or _present(first.group(1)) is None:
         return False  # no listed past or third-person verb ('Cut' and 'Set' fit both tenses)
@@ -510,12 +517,12 @@ def _left_in_the_past(text: str) -> bool:
 
 
 def _left_in_the_present(text: str) -> bool:
-    """other_tense in an older job: past_opening's own steps, for why it left the bullet whole. Unsure: another verb
-    phrase in the present follows ('Design the claims API, write the OpenAPI spec and ...', 'Lead a team of 4
-    engineers to design and implement ...'), also after a word that is as often a noun when it shows no object
-    ('Track cloud costs in Datadog and flag waste weekly'). On purpose: anything else, and such a word with no other
-    verb after it ('Self-service analytics for 40 clinics', 'Track cloud costs across 40 accounts': a noun or a verb,
-    it cannot tell) or before a job title ('Lead data engineer on ...')."""
+    """other_tense in any job since prompt v46 (before it, in an older job): past_opening's own steps, for why it left
+    the bullet whole. Unsure: another verb phrase in the present follows ('Design the claims API, write the OpenAPI
+    spec and ...', 'Lead a team of 4 engineers to design and implement ...'), also after a word that is as often a
+    noun when it shows no object ('Track cloud costs in Datadog and flag waste weekly'). On purpose: anything else, and
+    such a word with no other verb after it ('Self-service analytics for 40 clinics', 'Track cloud costs across 40
+    accounts': a noun or a verb, it cannot tell) or before a job title ('Lead data engineer on ...')."""
     first = _FIRST_WORD.match(text)
     if not first or _converted(first.group(1)) is None:
         return False  # no listed present-tense verb ('Cut' and 'Set' fit both tenses)

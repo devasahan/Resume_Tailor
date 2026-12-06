@@ -587,8 +587,8 @@ def test_vague_results_are_rewritten_in_the_one_fix_round(router, db, registry, 
     if count == 2:
         assert "Replace a vague result" in client.prompts[1] and validate.plain_word_problems(result.resume) == []
     else:
-        # the current job's bullet, in the present tense (the app's tense fix)
-        assert any("'Improve operational efficiency' (Northwind Labs)" in w for w in result.ats_warnings)
+        # the current job's bullet, in the past tense as written, as every job's is
+        assert any("'Improved operational efficiency' (Northwind Labs)" in w for w in result.ats_warnings)
 
 
 def test_the_demo_writes_no_vague_results_dashes_or_bare_percentages(router, db, profile, jd):

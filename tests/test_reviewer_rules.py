@@ -552,7 +552,7 @@ def test_two_weak_openings_ask_for_the_rewrite_pass(router, db, registry, profil
                                     save=False))
     assert result.status == "ok" and result.retries == 1 and len(client.prompts) == 2
     assert "These bullets open with a weak verb: 'Used Airflow and SQL" in client.prompts[1]
-    assert "in its job's tense" in client.prompts[1]
+    assert "(BULLETS rule), in the past tense, keeping what it says." in client.prompts[1]
 
 
 class OneWeak(WeakDraft):

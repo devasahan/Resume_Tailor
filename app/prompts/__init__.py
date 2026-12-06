@@ -21,7 +21,7 @@ from ..pipeline.facts import (
 from ..pipeline.notes import clean_notes
 from ..schemas import CareerStep, Certification, Company, JDAnalysis, Resume
 
-PROMPT_VERSION = "v45"
+PROMPT_VERSION = "v46"
 RETRY_MARKER = "Your previous answer was rejected"
 
 _DIR = Path(__file__).parent
@@ -68,7 +68,8 @@ def describe_companies(
     """One line per employer: dates, work mode, how long the stay was and how much experience came before it
     (computed, so the model never does date arithmetic when choosing titles), and how many bullets to write
     (computed so the resume fits its pages, app/pipeline/page_fit.py: one, or two with TWO_PAGES_LINE last). The
-    current job (facts.is_current) is marked "Present (current role)": its bullets are in the present tense."""
+    current job (facts.is_current) is marked "Present (current role)": the headline is its title, and its bullets
+    cover the post's must-haves and name its programming language (system.md, HEADLINE and THE CURRENT JOB)."""
     bullets = bullets or bullet_caps(companies, today)
     lines = []
     for index, c in enumerate(companies):

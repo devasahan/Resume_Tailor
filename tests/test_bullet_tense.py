@@ -1,6 +1,8 @@
-"""Each bullet in its job's tense (a reviewer's rule, app/prompts/system.md): the present for the current job ("Build",
-"Lead"), the past for every other ("Built", "Led"). The prompt asks for it, and an opening the model writes in the
-wrong tense is put right by the app (app/pipeline/tense.py), on every draft, for free."""
+"""Every bullet in the past tense, the current job's too ("Built", "Led"; app/prompts/system.md, prompt v46). The prompt
+asks for it, and an opening the model writes in the present is put right by the app (app/pipeline/tense.py), on every
+draft, for free. A run made before prompt v46 wrote its current job in the present tense ("Build", "Lead"): the tests of
+present_opening and of a current-job bullet left in the past (tense.other_tense with `current`) are about that rule,
+which such a saved run's checks still read."""
 import asyncio
 
 import pytest
@@ -157,8 +159,9 @@ def profile_two_jobs() -> Profile:
 def test_the_posting_voice_and_a_posting_term_keep_their_words():
     out = make_output(n=2)
     out.jd_analysis.must_have_skills = ["deploy and monitor"]
-    out.sections.experience[0].bullets = [  # the current job: the present tense
-        "Led the platform team of 6 engineers through the move to Kubernetes, cutting deploy time from 40 to 12 minutes.",
+    out.sections.experience[0].bullets = [  # the current job: the past tense too
+        ("Lead the platform team of 6 engineers through the move to Kubernetes, cutting deploy time from 40 to 12 "
+         "minutes."),
         "Shared dashboards replaced weekly exports for 38 analysts once the Airflow loads ran before 7 am.",
     ]
     out.sections.experience[1].bullets = [  # an older job: the past tense
@@ -169,21 +172,21 @@ def test_the_posting_voice_and_a_posting_term_keep_their_words():
     resume = validate.build_resume(profile_two_jobs(), out)
     notes = validate.tense_bullets(resume, out.jd_analysis)
     current, older = resume.experience[0].bullets, resume.experience[1].bullets
-    assert current[0].startswith("Lead the platform team") and current[1].startswith("Shared dashboards replaced")
+    assert current[0].startswith("Led the platform team") and current[1].startswith("Shared dashboards replaced")
     assert older[0].startswith("Refine your craft") and older[1].startswith("Deploy and monitor")
     assert older[2].startswith("Led the move") and notes == [
-        "Northwind Labs: wrote 1 bullet(s) in the present tense, as the current job is written.",
-        "Contoso: wrote 1 bullet(s) in the past tense, as every earlier job is written."]
+        "Northwind Labs: wrote 1 bullet(s) in the past tense, as every job is written.",
+        "Contoso: wrote 1 bullet(s) in the past tense, as every job is written."]
 
 
 def test_a_bullet_left_whole_is_not_counted_in_the_notes():
     out = make_output(n=2)
-    current = [  # a second verb in the past, an adjective opening, a one-time event; then a slip that is fixed
-        ("Rebuilt the Airflow scheduler in Python, wrote 300 pytest cases and caught 17 regressions before each "
+    current = [  # a second verb in the present, an adjective opening, a one-time event; then a slip that is fixed
+        ("Rebuild the Airflow scheduler in Python, write 300 pytest cases and catch 17 regressions before each "
          "release."),
         "Automated Spark tests catch 40 regressions a quarter before each release of the claims pipeline in Snowflake.",
         "Promoted to Senior Data Engineer within 18 months for leading the Airflow migration across 40 pipelines.",
-        "Added RAG over past tickets with a PostgreSQL vector index, so suggested answers cite the right help article.",
+        "Add RAG over past tickets with a PostgreSQL vector index, so suggested answers cite the right help article.",
     ]
     older = [  # a noun opening, a second verb in the present; then a slip that is fixed
         "Lead data engineer on the Snowflake migration for 2M customer records, cutting query costs by 22%.",
@@ -193,10 +196,10 @@ def test_a_bullet_left_whole_is_not_counted_in_the_notes():
     out.sections.experience[0].bullets, out.sections.experience[1].bullets = list(current), list(older)
     resume = validate.build_resume(profile_two_jobs(), out)
     notes = validate.tense_bullets(resume, out.jd_analysis)
-    assert resume.experience[0].bullets == [*current[:3], "Add" + current[3].removeprefix("Added")]
+    assert resume.experience[0].bullets == [*current[:3], "Added" + current[3].removeprefix("Add")]
     assert resume.experience[1].bullets == [*older[:2], "Led" + older[2].removeprefix("Lead")]
-    assert notes == ["Northwind Labs: wrote 1 bullet(s) in the present tense, as the current job is written.",
-                     "Contoso: wrote 1 bullet(s) in the past tense, as every earlier job is written."]
+    assert notes == ["Northwind Labs: wrote 1 bullet(s) in the past tense, as every job is written.",
+                     "Contoso: wrote 1 bullet(s) in the past tense, as every job is written."]
 
 
 @pytest.mark.parametrize("given,expected", [
@@ -271,6 +274,7 @@ def test_a_bullet_left_whole_is_not_counted_in_the_notes():
      "Design and present to the board the zero-trust roadmap for 2026."),
 ])
 def test_a_past_opening_in_the_current_job_becomes_present(given, expected):
+    """The rule of a run made before prompt v46, whose current job was written in the present tense."""
     assert present_opening(given) == expected
 
 
@@ -328,7 +332,7 @@ def test_a_present_opening_is_left_alone_when_unsure_or_weak(text):
 # A bullet left whole in the other tense because changing its opening alone was not safe (a second verb phrase in the
 # same tense follows it, or a word that is as often a noun shows no object while one does) is named for the rewrite
 # pass and the admin (tense.other_tense, validate.tense_slips), never left silent. The end-to-end review's slips.
-LEFT_IN_THE_PAST = [  # the current job's, which is written in the present tense
+LEFT_IN_THE_PAST = [  # the current job's in a run made before prompt v46, which wrote it in the present tense
     "Rebuilt the order sync service in Go and added retries, cutting failed syncs from 41 to 6 a week.",
     "Built Tableau dashboards for 40 store managers and retired weekly spreadsheet exports.",
     "Scaled the ingestion API to 10K requests a second and added rate limits for partners.",
@@ -339,7 +343,7 @@ LEFT_IN_THE_PAST = [  # the current job's, which is written in the present tense
     "Built automated release checks in GitHub Actions, cutting failed deploys from 23 to 4 a month.",
     "Built pipelines in Airflow for 38 analysts, replacing weekly Excel exports.",
 ]
-LEFT_IN_THE_PRESENT = [  # an older job's, which is written in the past tense
+LEFT_IN_THE_PRESENT = [  # any job's since prompt v46 (an older job's before it), which is written in the past tense
     "Lead a team of 4 engineers to design and implement a Snowflake data model for finance reporting.",
     "Track cloud costs in Datadog and flag waste weekly, cutting idle compute spend by 23%.",
     "Build the order sync service in Go and add retries, cutting failed syncs from 41 to 6 a week.",
@@ -418,7 +422,7 @@ def test_the_reverse_tables_give_the_base():
 
 
 class WrongTense(LLMClient):
-    """The demo's draft with a past-tense opening in the current job and a present-tense one in an older job."""
+    """The demo's draft with a present-tense opening in the current job and in an older job."""
 
     def __init__(self, inner):
         self.inner, self.prompts = inner, []
@@ -428,7 +432,7 @@ class WrongTense(LLMClient):
         result = await self.inner.generate_structured(**kwargs)
         if kwargs["schema_name"] == "tailor_output" and RETRY_MARKER not in kwargs["user"]:
             jobs = result.data["sections"]["experience"]
-            jobs[0]["bullets"][1] = ("Modeled and optimised the nightly claims loads in dbt and Airflow, so analysts "
+            jobs[0]["bullets"][1] = ("Model and optimise the nightly claims loads in dbt and Airflow, so analysts "
                                      "get fresh numbers by 7 am every weekday.")
             jobs[1]["bullets"][1] = ("Design and run the order-sync service in Go with idempotent retries, so partner "
                                      "integrations stayed stable through traffic spikes.")
@@ -436,8 +440,8 @@ class WrongTense(LLMClient):
 
 
 @pytest.mark.parametrize("spelling,first,second", [
-    ("us", "Model and optimize the nightly claims loads", "Designed and ran the order-sync service"),
-    ("eu", "Model and optimise the nightly claims loads", "Designed and ran the order-sync service"),
+    ("us", "Modeled and optimized the nightly claims loads", "Designed and ran the order-sync service"),
+    ("eu", "Modelled and optimised the nightly claims loads", "Designed and ran the order-sync service"),
 ])
 def test_a_slip_in_any_job_is_fixed_on_the_draft(router, db, registry, profile, jd, spelling, first, second):
     client = WrongTense(FakeClient(registry.get("demo-concise")))
@@ -447,26 +451,29 @@ def test_a_slip_in_any_job_is_fixed_on_the_draft(router, db, registry, profile, 
     assert result.status == "ok" and len(client.prompts) == 1  # fixed for free, no fix round
     assert result.resume.experience[0].bullets[1].startswith(first)
     assert result.resume.experience[1].bullets[1].startswith(second)
-    assert any(n.endswith("in the present tense, as the current job is written.") for n in result.notes)
-    assert any(n.endswith("in the past tense, as every earlier job is written.") for n in result.notes)
+    assert "Northwind Labs: wrote 1 bullet(s) in the past tense, as every job is written." in result.notes
+    assert "Contoso Systems: wrote 1 bullet(s) in the past tense, as every job is written." in result.notes
 
 
 @pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
 def test_the_demo_writes_each_job_in_its_tense(registry, profile, jd, model):
-    """Both demo styles write the current job in the present tense and every other job in the past, as the prompt
-    asks, so the app has no opening to put right (and no bullet left in the past where it could not)."""
+    """Both demo styles write every job in the past tense, the current one too, as the prompt asks, so the app has no
+    opening to put right (and no bullet left in the present where it could not)."""
     reply = asyncio.run(FakeClient(registry.get(model)).generate_structured(
         system="", user="", schema={}, schema_name="tailor_output", max_tokens=1,
         context={"jd": jd, "profile": profile.model_dump()}))
     current, *older = reply.data["sections"]["experience"]
-    assert all(present_base(b.split()[0]) is None and present_opening(b) == b for b in current["bullets"])
-    assert older and all(past_opening(b) == b for job in older for b in job["bullets"])
+    openings = [b.split()[0] for b in current["bullets"]]  # never a listed verb's base form ('Build'), nor 'Builds'
+    assert all(base_of(word) is None or past(base_of(word)) == word.lower() for word in openings)
+    assert older and all(past_opening(b) == b and not tense.other_tense(b, current=False)
+                         for job in [current, *older] for b in job["bullets"])
 
 
-def test_the_prompt_asks_for_the_present_tense_in_the_current_job_only():
+def test_the_prompt_asks_for_the_past_tense_in_every_job():
     text = tailor_system("estimate")
-    assert 'in the PRESENT tense for the current job' in text and 'never "Builds" or "Built"' in text
-    assert 'in the past tense for every other job ("Built", "Led")' in text
-    assert "is not in its job's tense (present for the current job, past for every other)" in text  # the self-check
-    assert "Design and run" not in text and "Strong (the current job): \"Plan and launch" in text
+    assert 'in the past tense for every job, the current one too ("Built", "Led", "Designed", never "Build" or ' \
+           '"Builds")' in text
+    assert "in the PRESENT tense" not in text and "in the past tense for every other job" not in text
+    assert "is not in the past tense, opens with a weak verb" in text  # the self-check
+    assert "Design and run" not in text and "Strong (the current job): \"Planned and launched" in text
     assert '"Build and maintain"' in text and '"Used", "Supported", "Ran" or "Run"' in text  # banned openers

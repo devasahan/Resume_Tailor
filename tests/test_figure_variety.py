@@ -12,7 +12,6 @@ from app.llm.base import LLMClient
 from app.llm.fake_client import FakeClient
 from app.pipeline import validate
 from app.pipeline.tailor import run_tailor
-from app.pipeline.tense import present_opening
 from app.prompts import RETRY_MARKER, cover_system, tailor_system
 from app.schemas import Company, CoverLetter, Profile
 
@@ -620,7 +619,7 @@ def test_a_first_draft_with_brackets_everywhere_is_fixed_at_no_cost(router, db, 
     result = run(router, db, profile)
     assert result.status == "ok" and len(client.prompts) == 1 and result.retries == 0
     assert [exp.bullets[0] for exp in result.resume.experience] == [
-        present_opening(BRACKETS[0]),  # the current job's bullet, in the present tense
+        BRACKETS[0],  # the current job's bullet, in the past tense as written, as every job's is
         ("Launched self-service reporting for 12.4K active users, cutting the time to an answer from 62 to 49 hours "
          "with shared dashboards."),
         ("Moved order processing for 613 stores onto a tested setup, cutting missing-order tickets by 12.6%, from 87 "
@@ -634,7 +633,7 @@ def test_the_fix_rounds_answer_is_varied_too(router, db, registry, profile):
     result = run(router, db, profile)
     assert result.status == "ok" and len(client.prompts) == 2  # the two bare percentages cost the fix round
     assert bracketed(texts_of(result.resume)) == 1 and validate.unbased_percentage_problems(result.resume) == []
-    assert result.resume.experience[0].bullets[0] == present_opening(BRACKETS[0])  # now the first base in brackets
+    assert result.resume.experience[0].bullets[0] == BRACKETS[0]  # now the first base in brackets
 
 
 def test_the_shorter_draft_is_varied_too(router, db, registry, profile):

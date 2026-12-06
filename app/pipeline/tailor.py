@@ -171,23 +171,27 @@ def make_pdf(resume: Resume, style: FitStyle, document: str = "Resume") -> tuple
 def reviewer_warnings(resume: Resume, style: FitStyle | None = None, analysis: JDAnalysis | None = None,
                       prompt_version: str | None = None) -> list[str]:
     """The one-page rules (rules.py) a resume still breaks, for the admin: after a hand edit too, whose words are never
-    changed for the person, and after a run whose rewrite pass was skipped or left a bullet in the other tense
+    changed for the person, and after a run whose rewrite pass was skipped or left a bullet in the present tense
     (validate.tense_slips). Lines are measured at the run's own `style` (the design's sizes on Letter when not given);
-    a posting term in `analysis` keeps its number word, as fix_numbers keeps it. The summary is held to the limits of
-    the prompt the run was made with (`prompt_version`, None: the current one): 45-60 words in at most 4 lines since
-    prompt v45, 30-40 words in 2-3 lines before it, so a saved run's notes stay as they were."""
+    a posting term in `analysis` keeps its number word, as fix_numbers keeps it. Each rule is the one of the prompt
+    the run was made with (`prompt_version`, None: the current one), so a saved run's notes stay as they were: the
+    summary is 45-60 words in at most 4 lines since prompt v45 and 30-40 words in 2-3 lines before it, and every
+    bullet is in the past tense since prompt v46, while a run made before wrote its current job in the present."""
     style = style or design_style("Letter")
     warnings = []
     weak = rules.weak_openers(resume)
     if weak:
         warnings.append("Bullets that open with a weak verb: " + "; ".join(f"'{b[:60]}...'" for b in weak[:4])
                         + ". Start each with a strong verb that says what was built, changed or decided.")
-    slips = validate.tense_slips(resume)
+    slips = validate.tense_slips(resume, prompt_version)
     if slips:
-        warnings.append("Bullets not in their job's tense: " + "; ".join(f"'{b[:60]}...' ({company})"
-                                                                      for company, b, _current in slips[:6])
-                        + ". Write the current job's bullets in the present tense (\"Build\", \"Lead\") and the "
-                        "others in the past (\"Built\", \"Led\").")
+        named = "; ".join(f"'{b[:60]}...' ({company})" for company, b, _current in slips[:6])
+        if validate.past_at_every_job(prompt_version):
+            warnings.append(f"Bullets not in the past tense: {named}. Write every bullet in the past tense (\"Built\", "
+                            "\"Led\"), the current job's too.")
+        else:
+            warnings.append(f"Bullets not in their job's tense: {named}. Write the current job's bullets in the "
+                            "present tense (\"Build\", \"Lead\") and the others in the past (\"Built\", \"Led\").")
     long, summary_lines = rules.long_text(resume, style.paper, style, prompt_version)
     if long:
         warnings.append(f"{len(long)} bullet(s) run to 3 lines: aim for 15-22 words (1-2 lines) each.")
@@ -215,16 +219,17 @@ def reviewer_warnings(resume: Resume, style: FitStyle | None = None, analysis: J
 def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
                       written: dict[int, str] | None = None) -> list[str]:
     """The first draft's notes that stay after the rewrite pass: one about a corrected job title, the headline or the
-    summary, while that text stays as it was, and one about a job's bullets put in its tense while the rewrite changed
-    none of that job's bullets (build() then finds nothing more to change there, so it is never noted twice). A job
-    title stays as it was only when the revision wrote no other one (`written`: each job's title as the revision left
-    it, before build(), by company_index): one it wrote anew that build() brings back to the same title has build()'s
-    own notes, which say where it came from ('AI Engineer II' to 'Machine Learning Engineer II', never also the first
-    draft's 'AI Engineer' to 'Machine Learning Engineer'). Other notes about bullets (a closing teamwork clause) go, as
-    the rewrite may have replaced those bullets: build() notes what it changes in the fixed draft. A note of skills cut
-    for room ('Skills: kept each row to one line, so left out ...') stays while the revision brought in no skill the
-    first draft did not keep: those skills are still out, and build() has nothing to cut again. A note of a skill moved
-    to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision changed no skill.
+    summary, while that text stays as it was, and one about a job's bullets put in the past tense while the rewrite
+    changed none of that job's bullets (build() then finds nothing more to change there, so it is never noted twice).
+    A job title stays as it was only when the revision wrote no other one (`written`: each job's title as the revision
+    left it, before build(), by company_index): one it wrote anew that build() brings back to the same title has
+    build()'s own notes, which say where it came from ('AI Engineer II' to 'Machine Learning Engineer II', never also
+    the first draft's 'AI Engineer' to 'Machine Learning Engineer'). Other notes about bullets (a closing teamwork
+    clause) go, as the rewrite may have replaced those bullets: build() notes what it changes in the fixed draft. A
+    note of skills cut for room ('Skills: kept each row to one line, so left out ...') stays while the revision brought
+    in no skill the first draft did not keep: those skills are still out, and build() has nothing to cut again. A note
+    of a skill moved to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision
+    changed no skill.
     A note of phrases the bullets show ('Skills: left out phrases the bullets already show: ...') keeps the phrases
     the fixed draft's summary or bullets still show and its skills do not list (rules.phrases_still_shown): they are
     still out of the skills, and build() no longer sees them. The notes of qualities and certifications that no bullet
@@ -622,7 +627,7 @@ async def run_tailor(
             notes += validate.role_level_fixes(resume, out.jd_analysis)
             validate.same_title(resume)  # 'Senior AI Platform Engineer' under the name, in the summary and the job
             notes += rules.official_names(resume, out.jd_analysis, jd)  # PostgreSQL, pytest; the posting's form wins
-            notes += validate.tense_bullets(resume, out.jd_analysis)  # present: the current job; past: the rest
+            notes += validate.tense_bullets(resume, out.jd_analysis)  # every job in the past tense, the current one too
             notes += validate.trim_teamwork_tails(resume, out.jd_analysis)  # no bullet ends on who it was done with
             notes += rules.fix_numbers(resume, out.jd_analysis)  # '7 schools', '500K+': before the figure checks
             notes += rules.summary_trim(resume, out.jd_analysis)  # no self-praise, at most 3 sentences
@@ -661,23 +666,23 @@ async def run_tailor(
 
         def reviewer_feedback(resume: Resume, asked: bool) -> list[str]:
             """The one-page rules' rewrite instructions (rules.py): each line when its problem is clear on its own
-            (2 weak openings, 2 bullets left in the other tense or 3-line bullets, a summary of 5 lines or more, which
-            is over its 4 since prompt v45, self-praise, 3 "so" endings in a job), else all of them only with a fix
-            round asked anyway (`asked`): most rules are kept in code for free, and under the time limit the rewrite
-            pass is often skipped."""
+            (2 weak openings, 2 bullets left in the present tense or 3-line bullets, a summary of 5 lines or more,
+            which is over its 4 since prompt v45, self-praise, 3 "so" endings in a job), else all of them only with a
+            fix round asked anyway (`asked`): most rules are kept in code for free, and under the time limit the
+            rewrite pass is often skipped."""
             strong, soft = [], []
             weak = rules.weak_openers(resume)
             if weak:
                 (strong if len(weak) >= rules.MIN_WEAK_OPENERS_FOR_RETRY else soft).append(
                     "These bullets open with a weak verb: " + "; ".join(f"'{b}'" for b in weak[:6]) + ". Start each "
-                    "with a strong, specific verb that says what was built, changed or decided (BULLETS rule), in its "
-                    "job's tense, keeping what it says.")
+                    "with a strong, specific verb that says what was built, changed or decided (BULLETS rule), in the "
+                    "past tense, keeping what it says.")
             slips = validate.tense_slips(resume)  # the app could not change these safely
             if slips:
                 named = [f"'{b}' ({company}{', the current job' if now else ''})" for company, b, now in slips[:6]]
                 (strong if len(slips) >= validate.MIN_TENSE_SLIPS_FOR_RETRY else soft).append(
-                    "These bullets are not in their job's tense: " + "; ".join(named) + ". Write the current job's "
-                    "bullets in the present tense and the others in the past, changing only the verbs (BULLETS rule).")
+                    "These bullets are not in the past tense: " + "; ".join(named) + ". Write every bullet in the past "
+                    "tense, the current job's too, changing only the verbs (BULLETS rule).")
             long, summary_lines = rules.long_text(resume, paper)
             if long:
                 (strong if len(long) >= rules.MIN_LONG_BULLETS_FOR_RETRY else soft).append(
@@ -720,9 +725,9 @@ async def run_tailor(
             job titles that do not read as a career path or never reach the target's field (only the job before the
             current one outside it: along with other fixes), a current job that does not name the job post's most
             wanted programming language, or breaks the one-page rules (reviewer_feedback: weak openings, bullets left
-            in the other tense, ...). The model gets the numbered draft and returns only
-            what it changes (a TailorRevision): far less to write than a whole new draft, and everything that was
-            fine stays word for word."""
+            in the present tense, ...). The model gets the numbered draft and returns only what it changes (a
+            TailorRevision): far less to write than a whole new draft, and everything that was fine stays word for
+            word."""
             feedback = []
             density = validate.metric_density_problems(value[1], own_figures)
             if density:
@@ -875,7 +880,7 @@ async def run_tailor(
                 feedback.append(
                     "These bullets do not say how the work was done or what changed: " + validate.weak_bullet_list(weak)
                     + ". Rewrite each one following the BULLETS rule: the tool or method used and what changed for "
-                    "the business, its users or the team, in its job's tense and 15-22 words; drop an ending that only "
+                    "the business, its users or the team, in the past tense and 15-22 words; drop an ending that only "
                     "says who the work was done with. Keep the must-have phrases each one shows."
                 )
             feedback += reviewer_feedback(value[1], bool(feedback))

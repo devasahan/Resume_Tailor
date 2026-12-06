@@ -1598,49 +1598,56 @@ def fix_repeated_words(resume: Resume) -> list[str]:
 
 # ------------------------------------------------------------------ the past tense, teamwork endings, weak bullets
 def tense_bullets(resume: Resume, analysis: JDAnalysis | None = None) -> list[str]:
-    """Every bullet in its job's tense (system.md, BULLETS): the present for the current job (facts.is_current: 'Added
-    RAG over ...' -> 'Add RAG over ...', see tense.present_opening), the past for every other ('Lead the ...' -> 'Led
-    the ...', tense.past_opening). A bullet in the posting's own voice is left for the rewrite pass, which replaces it
-    whole, and a change that would lose a mention of a posting term is not made. Returns one note per employer."""
+    """Every bullet in the past tense, the current job's too (system.md, BULLETS, prompt v46): 'Build the ...' ->
+    'Built the ...', 'Lead the ...' -> 'Led the ...' (tense.past_opening). A bullet in the posting's own voice is left
+    for the rewrite pass, which replaces it whole, and a change that would lose a mention of a posting term is not
+    made. Returns one note per employer."""
     terms = _posting_terms(analysis)
     notes = []
     for exp in resume.experience:
-        current = is_current(resume.profile.companies[exp.company_index], exp.company_index)
-        change = tense.present_opening if current else tense.past_opening
         changed = 0
         for index, bullet in enumerate(exp.bullets):
             if _POSTING_VOICE.search(bullet):
                 continue
-            new = change(bullet)
+            new = tense.past_opening(bullet)
             if new == bullet or any(mention_count(new, term) < mention_count(bullet, term) for term in terms):
                 continue
             exp.bullets[index] = new
             changed += 1
         if changed:
             company = resume.profile.companies[exp.company_index].name
-            how = ("present tense, as the current job is written" if current
-                   else "past tense, as every earlier job is written")
-            notes.append(f"{company}: wrote {changed} bullet(s) in the {how}.")
+            notes.append(f"{company}: wrote {changed} bullet(s) in the past tense, as every job is written.")
     return notes
 
 
 # tense_bullets' note, after its employer's name: kept after the rewrite pass while that job's bullets stay as they were
-TENSE_NOTE = re.compile(r"wrote \d+ bullet\(s\) in the (?:present|past) tense, as ")
+TENSE_NOTE = re.compile(r"wrote \d+ bullet\(s\) in the past tense, as ")
 MIN_TENSE_SLIPS_FOR_RETRY = 2  # like weak openings: one is named only along with other fixes
+PAST_AT_EVERY_JOB = 46  # prompt v46: every job's bullets in the past tense, the current job's too
 
 
-def tense_slips(resume: Resume) -> list[tuple[str, str, bool]]:
+def past_at_every_job(prompt_version: str | None) -> bool:
+    """Whether a run was made with prompt v46 or later, whose bullets are in the past tense at every job, the current
+    one too ('v46'; None: a new run; see made_since). A run made before wrote its current job in the present tense
+    ('Build', 'Lead'), and its checks keep that rule (tense_slips)."""
+    return made_since(prompt_version, PAST_AT_EVERY_JOB)
+
+
+def tense_slips(resume: Resume, prompt_version: str | None = None) -> list[tuple[str, str, bool]]:
     """(company, bullet, whether it is the current job) for each bullet tense_bullets left whole in the other tense
-    because changing it was not safe (tense.other_tense: 'Rebuilt the sync service in Go and added retries ...' in the
-    current job, 'Lead a team of 4 engineers to design and implement ...' in an older one), never one left whole on
-    purpose. A bullet in the posting's own voice is left out, as the rewrite pass replaces it whole. The rewrite pass
-    is asked to put them in their job's tense, and the admin sees them."""
+    because changing it was not safe (tense.other_tense), never one left whole on purpose: a bullet left in the
+    present tense at any job ('Lead a team of 4 engineers to design and implement ...'). A run made before prompt v46
+    (`prompt_version`; None: the current prompt, see past_at_every_job) wrote its current job in the present tense,
+    so there a bullet left in the past is named instead ('Rebuilt the sync service in Go and added retries ...'): a
+    saved run's checks stay as they were. A bullet in the posting's own voice is left out, as the rewrite pass
+    replaces it whole. The rewrite pass is asked to put them in the past tense, and the admin sees them."""
+    present = not past_at_every_job(prompt_version)  # the current job is written in the present tense
     slips = []
     for exp in resume.experience:
         company = resume.profile.companies[exp.company_index]
         current = is_current(company, exp.company_index)
         slips += [(company.name, bullet, current) for bullet in exp.bullets
-                  if not _POSTING_VOICE.search(bullet) and tense.other_tense(bullet, current)]
+                  if not _POSTING_VOICE.search(bullet) and tense.other_tense(bullet, current and present)]
     return slips
 
 
@@ -1724,9 +1731,9 @@ _RESULT_WORDS = re.compile(
     r"|to\s+(?:catch|keep|cut|stop|prevent|avoid|handle|reduce|lower|speed|let|help|save|free|spot|flag|protect"
     r"|meet|pass))\b"
     r"|(?:,|\band)\s+(?:ending|replacing|turning)\b", re.IGNORECASE)
-# a bullet that leads with its result, in the current job's present tense too ('Reduce ...', 'Bring ... from ... to
-# ...'): only as the opening, where 'end' or 'lower' is the verb, and never the first part of a compound ('End-to-end
-# ownership of ...', 'Lower-cost ...')
+# a bullet that leads with its result in the present tense too, as a run made before prompt v46 wrote its current job
+# ('Reduce ...', 'Bring ... from ... to ...'): only as the opening, where 'end' or 'lower' is the verb, and never the
+# first part of a compound ('End-to-end ownership of ...', 'Lower-cost ...')
 _RESULT_OPENING = re.compile(r"^\s*(?:reduce|increase|improve|shorten|eliminate|remove|end|bring|raise|lower|replace"
                              r"|double|halve|speed\s+up)s?(?![\w-])", re.IGNORECASE)
 # '... to give analysts same-day data': 'to' and a verb that says what changed, the purpose the work served; never a

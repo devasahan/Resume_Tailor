@@ -3,8 +3,8 @@
 It builds generic but structurally valid output from the job description so the whole app (compare
 mode, review, fit-to-one-page, export, history) can be tried before any API key exists. Its text
 is template-based and is NOT a measure of what real models write. Its bullets name only tools that each job
-could have used during its dates, are 15-22 words with a strong opening verb, in the present tense for the current
-job and the past tense for every other, as the prompt asks. Its headline is followed by 2-3 specialties (v45: the post's
+could have used during its dates, are 15-22 words with a strong opening verb, in the past tense at every job, the
+current one too (v46), as the prompt asks. Its headline is followed by 2-3 specialties (v45: the post's
 top terms its bullets show, paired, then the post's industry when it names one of INDUSTRIES), and its summary is 3
 sentences of 45-60 words in at most 4 lines (v45): the title, the years and the post's first two terms with that
 industry, then the current job's lead result and an older job's (for one job, its second bullet), in the past tense,
@@ -211,16 +211,11 @@ def job_facts(jd: str) -> dict:
 # Each job's first bullet with estimated figures: the job's biggest win, with its size and its result. The result is
 # written in a different shape each time, as the prompt asks: its base in brackets (once), its base in words, or the
 # real numbers alone.
-LEADS = [  # (past, present): the current job is written in the present tense
-    ("Rebuilt the {k1} pipeline for {size}, cutting failed nightly runs by {result} (from {was} to {now} a month).",
-     "Rebuild the {k1} pipeline for {size}, cutting failed nightly runs by {result} (from {was} to {now} a month)."),
-    ("Launched {k1} self-service reporting for {size}, and answer times dropped by {result}, from {was} to {now} hours.",
-     ("Launch {k1} self-service reporting for {size}, and answer times have dropped by {result}, from {was} to {now} "
-     "hours.")),
-    (("Moved {k1} order processing for {size} to a tested setup, cutting missing-order tickets from {was} to {now} a "
+LEADS = [  # the same at every job, in the past tense, the current one too (prompt v46)
+    "Rebuilt the {k1} pipeline for {size}, cutting failed nightly runs by {result} (from {was} to {now} a month).",
+    "Launched {k1} self-service reporting for {size}, and answer times dropped by {result}, from {was} to {now} hours.",
+    ("Moved {k1} order processing for {size} to a tested setup, cutting missing-order tickets from {was} to {now} a "
      "week."),
-     ("Move {k1} order processing for {size} to a tested setup, cutting missing-order tickets from {was} to {now} a "
-     "week.")),
 ]
 LEAD_SIZES = ["38 internal teams", "12.4K active users", "613 stores", "47 partner companies", "83K customers",
               "23 regional offices", "4.6K merchants", "2.3K clinics", "36 product teams"]
@@ -242,13 +237,13 @@ CURRENT_COUNTS = ("23", "17")
 # The current job names the post's language where the work used it: in its second bullet (its first is its biggest
 # win), and the concise demo in its third too, so a test that swaps one bullet keeps it. Each shows the keyword and the
 # figure of the bullet it stands in for (CONCISE[1] and DETAILED[1]: k3, count1; CONCISE[2]: k1, count2).
-LANGUAGE_BULLETS = [  # (past, present)
+LANGUAGE_BULLETS = [  # (an older job's form, as the summary quotes it; the current job's, with its figure)
     ("Wrote the {k3} services in {lang} with tests on every change, letting the team ship weekly without rollbacks.",
-     ("Write the {k3} services in {lang} with tests on every change, letting {count1} teams ship weekly without "
+     ("Wrote the {k3} services in {lang} with tests on every change, letting {count1} teams ship weekly without "
       "rollbacks.")),
     (("Designed {k1} components in {lang} for the core customer workflow with simple, testable interfaces, cutting "
       "regressions in each release."),
-     ("Design {k1} components in {lang} for the core customer workflow with simple, testable interfaces, catching "
+     ("Designed {k1} components in {lang} for the core customer workflow with simple, testable interfaces, catching "
       "{count2} regressions a quarter before release.")),
 ]
 ABOVE_SENIOR = ("Principal", "Lead", "Staff")  # levels the demo steps down from through Senior
@@ -258,86 +253,61 @@ COMPANY_RE = re.compile(
     r"([A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*(?:[ \t]+[A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*){0,3})"
 )
 
-CONCISE = [  # (past, present), 15-22 words, each with its result; one ends with a "so ..." clause
-    ("Migrated legacy {k1} jobs to a versioned setup, running old and new side by side until the results matched.",
-     "Migrate legacy {k1} jobs to a versioned setup, running old and new side by side until the results match."),
+CONCISE = [  # 15-22 words, each with its result, in the past tense at every job (v46); one ends with a "so ..." clause
+    "Migrated legacy {k1} jobs to a versioned setup, running old and new side by side until the results matched.",
     (("Streamlined {k3} reporting with a shared, automated pipeline, letting managers see current numbers each morning "
-     "instead of weekly exports."),
-     ("Streamline {k3} reporting with a shared, automated pipeline, letting {count1} managers see current numbers each "
-     "morning instead of weekly exports.")),
+      "instead of weekly exports."),
+     ("Streamlined {k3} reporting with a shared, automated pipeline, letting {count1} managers see current numbers "
+      "each morning instead of weekly exports.")),
     (("Designed {k1} components for the core customer workflow with simple, testable interfaces, cutting regressions "
-     "in each release."),
-     ("Design {k1} components for the core customer workflow with simple, testable interfaces, catching {count2} "
-     "regressions a quarter before release.")),
-    (("Built {k2} automation for recurring operational work, replacing manual hand-offs with reliable runs the team no "
+      "in each release."),
+     ("Designed {k1} components for the core customer workflow with simple, testable interfaces, catching {count2} "
+      "regressions a quarter before release.")),
+    ("Built {k2} automation for recurring operational work, replacing manual hand-offs with reliable runs the team no "
      "longer had to watch."),
-     ("Build {k2} automation for recurring operational work, replacing manual hand-offs with reliable runs the team no "
-     "longer has to watch.")),
-    (("Turned loosely defined requests into scoped {k3} deliverables with clear acceptance criteria, cutting late "
+    ("Turned loosely defined requests into scoped {k3} deliverables with clear acceptance criteria, cutting late "
      "changes during delivery."),
-     ("Turn loosely defined requests into scoped {k3} deliverables with clear acceptance criteria, cutting late changes "
-     "during delivery.")),
-    (("Documented {k1} and {k2} conventions and coached teammates through reviews, making onboarding faster and the "
+    ("Documented {k1} and {k2} conventions and coached teammates through reviews, making onboarding faster and the "
      "team's work more consistent."),
-     ("Document {k1} and {k2} conventions and coach teammates through reviews, making onboarding faster and the team's "
-     "work more consistent.")),
-    (("Reworked {k3} processes that caused repeated rework, tracing failure points and rolling out fixes that kept "
+    ("Reworked {k3} processes that caused repeated rework, tracing failure points and rolling out fixes that kept "
      "issues from coming back."),
-     ("Rework {k3} processes that cause repeated rework, tracing failure points and rolling out fixes, keeping issues "
-     "from coming back.")),
-    (("Introduced {k2} monitoring and alerting for customer-facing services, catching problems before users reported "
+    ("Introduced {k2} monitoring and alerting for customer-facing services, catching problems before users reported "
      "them and feeding fixes into planning."),
-     ("Introduce {k2} monitoring and alerting for customer-facing services, catching problems before users report them "
-     "and feeding fixes into planning.")),
-    (("Hardened {k2} deployments with staged rollouts, health checks and quick rollbacks, letting the team release "
+    ("Hardened {k2} deployments with staged rollouts, health checks and quick rollbacks, letting the team release "
      "during working hours."),
-     ("Harden {k2} deployments with staged rollouts, health checks and quick rollbacks, letting the team release during "
-     "working hours.")),
-    ("Standardized how {k1} and {k3} work was reviewed and tested, so reviews took fewer rounds as the team grew.",
-     "Standardize how {k1} and {k3} work is reviewed and tested, so reviews take fewer rounds as the team grows."),
+    "Standardized how {k1} and {k3} work was reviewed and tested, so reviews took fewer rounds as the team grew.",
 ]
-DETAILED = [  # (past, present), deliberately long
-    (("Migrated legacy {k1} jobs to a versioned, documented setup, running both side by side until every output "
-      "matched, so the cut-over caused no downtime."),
-     ("Migrate legacy {k1} jobs to a versioned, documented setup, running both side by side until every output "
-      "matches, so the cut-over causes no downtime.")),
-    (("Streamlined recurring {k3} reporting with a shared automated pipeline and clear ownership, so managers saw "
-      "current numbers every morning instead of weekly exports."),
-     ("Streamline recurring {k3} reporting with a shared automated pipeline and clear ownership, so managers see "
-      "current numbers every morning instead of weekly exports.")),
-    (("Cut release lead time from 47 to 36 days, a 23.4% drop, by redesigning {k1} workflows across teams and "
-      "documenting trade-offs for every release."),
-     ("Cut release lead time from 47 to 36 days, a 23.4% drop, by redesigning {k1} workflows across teams and "
-      "documenting trade-offs for every release.")),  # 'Cut' is the same word in both tenses
-    (("Owned the day-to-day execution of {k2} initiatives from intake to hand-off, tracking risks openly and reporting "
-      "status to leadership in plain language."),
-     ("Own the day-to-day execution of {k2} initiatives from intake to hand-off, tracking risks openly and reporting "
-      "status to leadership in plain language.")),
-    (("Partnered with stakeholders to translate ambiguous requirements into clear {k3} deliverables, validating "
-      "assumptions early, agreeing on acceptance criteria, and reducing late changes during delivery."),
-     ("Partner with stakeholders to translate ambiguous requirements into clear {k3} deliverables, validating "
-      "assumptions early, agreeing on acceptance criteria, and reducing late changes during delivery.")),
-    (("Mentored colleagues on {k1} and {k2} practices through reviews, pairing sessions and short written guides, "
-      "raising consistency and shortening onboarding for new team members."),
-     ("Mentor colleagues on {k1} and {k2} practices through reviews, pairing sessions and short written guides, "
-      "raising consistency and shortening onboarding for new team members.")),
-    (("Improved {k3} processes by identifying recurring failure points, proposing practical fixes, and following up "
-      "with owners until the changes were adopted and measured."),
-     ("Improve {k3} processes by identifying recurring failure points, proposing practical fixes, and following up "
-      "with owners until the changes are adopted and measured.")),
-    (("Monitored {k2} health with simple dashboards and alerts, triaged issues quickly, and wrote post-incident notes "
-      "that fed back into the team's planning."),
-     ("Monitor {k2} health with simple dashboards and alerts, triage issues quickly, and write post-incident notes "
-      "that feed back into the team's planning.")),
-    (("Hardened {k2} deployments with staged rollouts, automated health checks and one-step rollbacks agreed with "
-      "operations, letting the team release during working hours without late-night follow-ups."),
-     ("Harden {k2} deployments with staged rollouts, automated health checks and one-step rollbacks agreed with "
-      "operations, letting the team release during working hours without late-night follow-ups.")),
-    (("Standardized how {k1} and {k3} work was reviewed and tested, writing short checklists that cut back-and-forth "
-      "in reviews as the team doubled."),
-     ("Standardize how {k1} and {k3} work is reviewed and tested, writing short checklists that cut back-and-forth "
-      "in reviews as the team doubles.")),
+DETAILED = [  # deliberately long, in the past tense at every job (v46)
+    ("Migrated legacy {k1} jobs to a versioned, documented setup, running both side by side until every output "
+     "matched, so the cut-over caused no downtime."),
+    ("Streamlined recurring {k3} reporting with a shared automated pipeline and clear ownership, so managers saw "
+     "current numbers every morning instead of weekly exports."),
+    ("Cut release lead time from 47 to 36 days, a 23.4% drop, by redesigning {k1} workflows across teams and "
+     "documenting trade-offs for every release."),
+    ("Owned the day-to-day execution of {k2} initiatives from intake to hand-off, tracking risks openly and reporting "
+     "status to leadership in plain language."),
+    ("Partnered with stakeholders to translate ambiguous requirements into clear {k3} deliverables, validating "
+     "assumptions early, agreeing on acceptance criteria, and reducing late changes during delivery."),
+    ("Mentored colleagues on {k1} and {k2} practices through reviews, pairing sessions and short written guides, "
+     "raising consistency and shortening onboarding for new team members."),
+    ("Improved {k3} processes by identifying recurring failure points, proposing practical fixes, and following up "
+     "with owners until the changes were adopted and measured."),
+    ("Monitored {k2} health with simple dashboards and alerts, triaged issues quickly, and wrote post-incident notes "
+     "that fed back into the team's planning."),
+    ("Hardened {k2} deployments with staged rollouts, automated health checks and one-step rollbacks agreed with "
+     "operations, letting the team release during working hours without late-night follow-ups."),
+    ("Standardized how {k1} and {k3} work was reviewed and tested, writing short checklists that cut back-and-forth "
+     "in reviews as the team doubled."),
 ]
+
+
+def written(template: str | tuple[str, str], current: bool) -> str:
+    """A template as a job writes it, in the past tense at every job, the current one too (prompt v46): a pair holds
+    an older job's text and the current job's, which gives its scale or a result as a figure (CURRENT_COUNTS); a single
+    text is the same at every job."""
+    if isinstance(template, str):
+        return template
+    return template[1] if current else template[0]
 
 
 def count(text: str, term: str) -> int:
@@ -608,7 +578,9 @@ class FakeClient(LLMClient):
 
         estimate = ctx.get("metrics", "estimate") == "estimate"
         experience = []
-        made: dict[tuple[int, int], tuple[str, dict]] = {}  # (job, bullet) -> its past form and its words: the summary
+        # (job, bullet) -> its text as an older job writes it (without the current job's own figures) and its words:
+        # the summary quotes it
+        made: dict[tuple[int, int], tuple[str, dict]] = {}
         for index, company in enumerate(companies):
             end = str(company.get("end", ""))
             n = counts[min(index, len(counts) - 1)]
@@ -617,17 +589,17 @@ class FakeClient(LLMClient):
             mine = [term for term in k if fits_era(term, index, end)] or GENERIC  # only what this job could use
             lead = first_project(str(company.get("projects", "")))  # the person's own work, from their notes
             bullets = []
-            present = is_current(Company.model_validate(company), index)  # the present tense, as the prompt asks
+            held = is_current(Company.model_validate(company), index)  # the current job: its own figures
             for j in range(n):
                 template = bank[(index * 2 + j) % len(bank)]
-                if j >= len(bank) and "23.4%" in template[0]:  # the one invented figure: once per job
+                if j >= len(bank) and "23.4%" in written(template, held):  # the one invented figure: once per job
                     template = bank[(index * 2 + j + 1) % len(bank)]
                 if j == 0 and ctx.get("metrics", "estimate") == "estimate":  # opens with its size and its result
                     template = LEADS[index % len(LEADS)]
                 # the language: in the second bullet, and in the concise demo's third too
                 if index == current and language and j in ((1, 2) if bank is CONCISE else (1,)):
                     template = tuple(text.replace("{lang}", language) for text in LANGUAGE_BULLETS[j - 1])
-                past, template = template[0], template[1] if present else template[0]  # each bank: (past, present)
+                past, template = written(template, False), written(template, held)
                 alone = index == current and n == 1 and language and not lead  # one bullet: it names the language
                 first = language if alone else lead if j == 0 and lead else mine[j % len(mine)]
                 values = {"k1": first, "k2": mine[(j + 1) % len(mine)], "k3": mine[(j + 2) % len(mine)],

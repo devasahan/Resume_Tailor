@@ -632,9 +632,9 @@ def go_in_common_forms(sections):
     """The current job names Go only as people write it: 'the Go payment gateway', 'from Python to Go'."""
     current = sections["experience"][0]
     current["bullets"] = [
-        bullet.replace("Rebuild the Go pipeline", "Rebuild the Go payment gateway")
-        .replace("Write the PostgreSQL services in Go", "Port the PostgreSQL ledger from Python to Go")
-        .replace("Design Kubernetes components in Go", "Design the Go settlement scheduler on Kubernetes")
+        bullet.replace("Rebuilt the Go pipeline", "Rebuilt the Go payment gateway")
+        .replace("Wrote the PostgreSQL services in Go", "Ported the PostgreSQL ledger from Python to Go")
+        .replace("Designed Kubernetes components in Go", "Designed the Go settlement scheduler on Kubernetes")
         for bullet in current["bullets"]]
     assert not any(" in Go" in bullet for bullet in current["bullets"])  # the change took
 
@@ -803,5 +803,5 @@ def test_a_post_for_work_not_built_in_code_asks_for_no_language(router, db):
     assert not any("programming language" in w for w in result.ats_warnings)
 
 
-def test_the_prompt_version_is_v45():
-    assert PROMPT_VERSION == "v45"
+def test_the_prompt_version_is_v46():
+    assert PROMPT_VERSION == "v46"
