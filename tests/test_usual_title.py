@@ -854,13 +854,13 @@ def test_a_senior_ai_developer_run_with_a_letter_keeps_the_posts_title_outside_t
     assert resume["headline"] == "Senior AI Engineer" and resume["summary"].startswith("Senior AI Engineer with ")
     assert run["analysis"]["target_role"] == "Senior AI Developer" and run["analysis"]["general_role"] == "AI Engineer"
     assert run["cover_letter"]["paragraphs"][0].startswith(
-        "I am writing to apply for the Senior AI Developer position at Contoso Learning.")
+        "The Senior AI Developer role at Contoso Learning is built around ")
     run_id = run["run_id"]
     pdf = client.get(f"/api/runs/{run_id}/resume.pdf?download=1")
     text = "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.content)).pages)
     assert "Senior AI Engineer" in text and "Developer" not in text
     letter = client.get(f"/api/runs/{run_id}/cover.pdf").content
-    assert "Senior AI Developer position" in " ".join(
+    assert "The Senior AI Developer role at Contoso Learning" in " ".join(
         " ".join(page.extract_text() for page in PdfReader(io.BytesIO(letter)).pages).split())
     assert client.get("/api/runs").json()["runs"][0]["target_role"] == "Senior AI Developer"  # History
     assert [row["role"] for row in client.get("/api/downloads").json()["downloads"]] == ["Senior AI Developer"]
@@ -965,7 +965,7 @@ def test_the_prompt_names_the_usual_noun_of_each_field():
     assert "whatever noun the posting uses" not in text
     assert '"Backend Engineer" for "Payments Backend Engineer", "AI Engineer" for "Senior AI Developer");' in text
     assert '(for a "Senior Voice AI Engineer" or a "Senior AI Developer" post: "Senior AI Engineer")' in text
-    assert PROMPT_VERSION == "v45"
+    assert PROMPT_VERSION == "v48"
 
 
 @pytest.mark.parametrize("target,general,usual", [

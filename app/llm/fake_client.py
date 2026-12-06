@@ -19,6 +19,9 @@ post, whose titles then climb to "Senior AI Engineer"), while the analysis keeps
 letter and History. Its middle jobs fit their work and each older title is one of its time (v42): a senior AI post's
 five jobs read Junior Software Engineer, Software Engineer, Data Engineer, AI Engineer, Senior AI Engineer, and a job
 that ended before 2023 is a "Machine Learning Engineer", not an "AI Engineer", unless its notes name that title.
+Its cover letter has the shape the letter prompt asks for (v48): 4 paragraphs of 280-360 words in plain, confident
+sentences: why the person fits the role, the post's next needs one by one (each named as the post names it, then the
+resume's own result for it), two first steps on the work the post describes ("I will ..."), and a short close.
 
 Styles:  concise | detailed (too many long bullets, includes one invented number so the check can flag it)
          flaky (returns invalid JSON until the retry feedback appears in the prompt)
@@ -34,12 +37,12 @@ import os
 import re
 
 from ..parsing.heuristic import parse_resume_text
-from ..pipeline import languages
+from ..pipeline import languages, tense
 from ..pipeline.facts import experience_months, is_current, is_expired, years_phrase
 from ..pipeline.notes import clean_notes
 from ..pipeline.validate import dated_title, same_certification, usual_title
 from ..prompts import RETRY_MARKER
-from ..schemas import Company, JDAnalysis, SkillGroup
+from ..schemas import Company, CoverLetter, JDAnalysis, SkillGroup
 from .base import LLMClient, LLMResult, Usage
 from .registry import ModelSpec
 
@@ -524,6 +527,139 @@ def demo_certifications(jd: str, own: list[dict]) -> list[dict]:
             picks.append({"name": name, "issuer": issuer, "candidate_index": -1})
     return picks
 
+
+# ---------------------------------------------------------------------- the cover letter (prompt v48)
+# What a post says the new hire will do, in its own words: 'You will build the platform behind our AI features: ...'
+# -> ('build', 'the platform behind our AI features'); else 'We are looking for a Senior Data Engineer to own the
+# pipelines that move ...' -> ('own', 'the pipelines that move ...'). The work ends at a comma, a colon, a full stop,
+# a bracket, a line break or a figure, so the letter repeats no number of the post.
+_WORK = "build|own|shape|run|lead|design|maintain|scale|develop|create|manage|improve"
+POST_WORK = re.compile(rf"\b[Yy]ou(?:\s+will|['’]ll)\s+({_WORK})\s+([A-Za-z][^.:;,()\n\d]{{2,80}})")
+POST_WORK_TO = re.compile(rf"\bto\s+({_WORK})\s+((?:the|our)\s[^.:;,()\n\d]{{2,80}})")
+# words that cannot end the work ('the pipelines that move data into our' was cut at its 80 characters)
+_OPEN_END = frozenset({"a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "our", "so",
+                       "that", "the", "to", "which", "with", "your"})
+_THEIRS = {"our": "your", "we": "you", "us": "you"}  # the post's own voice, as the letter says it to the reader
+_THEIR_WORD = re.compile(r"\b(?:our|we|us)\b")  # lower case only: 'US' is a country
+# the years of experience a post asks for: '5+ years', '5 years', the 3 of '3-5 years'; never 'founded 12 years ago'
+POST_YEARS = re.compile(r"(?<![\d.,-])(\d{1,2})(?:\s?(?:-|–|to)\s?\d{1,2})?\+?\s{0,3}(?:years?|yrs?)\b"
+                        r"(?!\s+(?:ago|old)\b)", re.IGNORECASE)
+FACTS_YEARS = re.compile(r"experience: (\d+)\+ years")  # as facts.candidate_facts writes them
+# The prompt asks for 280-360 words. The demo adds a sentence of LETTER_MORE to paragraph 3 while its letter has fewer
+# than LETTER_AIM words (the app's own fixes may take a few out afterwards), and leaves out the sentences that only
+# sum a paragraph up while it has more than LETTER_MOST (bullets much longer than the usual 15-22 words).
+LETTER_AIM, LETTER_MOST = 290, 360
+LETTER_MORE = (
+    "I keep each change small and easy to undo, so a mistake costs minutes and not a release.",
+    "I also write down how each piece works, so the next person can run it without me.",
+    "I plan the work in short steps that the team can check, and I say early when a step slips.",
+    "I ask my questions where the whole team can read them, so the answers help the next new hire too.",
+    "When a plan changes, I say what it costs before the work starts.",
+    "I test each fix on real data before it ships, and I show the team how I checked it.",
+    "I hand over each piece with its notes, its tests and a named owner, so nothing depends on me alone.",
+)
+
+
+def posted_work(jd: str) -> tuple[str, str] | None:
+    """(verb, work) the post says the new hire will do, as the letter says it back: the post's 'our' is 'your' ('build',
+    'the platform behind your AI features'); None when the post says it in no such sentence. The first sentence that
+    gives at least 2 whole words of work counts, a 'You will ...' one before any other; the work ends on no word that
+    leaves it open ('... into our')."""
+    for pattern in (POST_WORK, POST_WORK_TO):
+        for found in pattern.finditer(jd):
+            words = found.group(2).split()
+            if not found.group(2)[-1].isspace() and jd[found.end():found.end() + 1].isalnum():
+                words = words[:-1]  # cut inside a word, at its 80 characters or at a figure ('the S3 buckets')
+            while words and words[-1].lower() in _OPEN_END:
+                words = words[:-1]
+            if len(words) >= 2:
+                return found.group(1), _THEIR_WORD.sub(lambda word: _THEIRS[word.group(0)], " ".join(words))
+    return None
+
+
+def _lowered(text: str) -> str:
+    """The text with a small first letter, unless it opens with a name or an abbreviation ('ETL jobs', 'A/B tests')."""
+    return text[:1].lower() + text[1:] if text[1:2].islower() else text
+
+
+_REGULAR_PAST = re.compile(r"[a-z]{3,}ed")  # 'turned', 'shipped'
+
+
+def _in_the_past(bullet: str) -> str | None:
+    """The bullet as something the person did, with its opening verb in the past tense ('Build the ETL jobs ...' ->
+    'Built the ETL jobs ...'; as it is when it opens so already), or None when it cannot be said so after "I": its
+    opening stays in the present ('Document the checks and coach ...': tense.past_opening leaves a second verb alone),
+    is no verb ('Lead time fell ...', 'Shared dashboards replaced ...') or is a passive ('Promoted to ...'), as the
+    tense module reads a listed verb. A verb it does not list counts by its ending ('Turned ...')."""
+    text = tense.past_opening(bullet)
+    word = text.split(" ", 1)[0].lower().rsplit("-", 1)[-1]
+    if word in tense.SAME:  # 'Cut', 'Set': the same word in both tenses
+        return text
+    if word in tense.PAST_TO_BASE:  # an action: tense can say it in the present, or would but for a second verb
+        acted = (tense.present_opening(text) != text or tense.other_tense(text, current=True)
+                 or tense.PAST_TO_BASE[word] in tense.WEAK_BASES)  # 'Ran', 'Used': a plain past action too
+        return text if acted else None
+    return text if _REGULAR_PAST.fullmatch(word) else None
+
+
+def _stop(text: str) -> str:
+    """The text as a sentence, with one full stop: '... what I will do first at Fabrikam Inc.' has its own."""
+    return text if text.endswith(".") else text + "."
+
+
+def _did(lead: str, done: str) -> str:
+    """A resume bullet, with its opening in the past (_in_the_past), as a sentence of the letter in the first person:
+    ('At Contoso', 'Built the ETL jobs, cutting failed runs from 101 to 83 a month.') -> 'At Contoso I built the ETL
+    jobs, cutting failed runs from 101 to 83 a month.'"""
+    return f"{lead} I {_lowered(done.rstrip('.'))}."
+
+
+def _reads_plain(sentence: str, terms: list[str]) -> bool:
+    """Whether the letter's own checks would name nothing in the sentence: wording that sounds machine-written or
+    unsure, praise, a percentage without its base or one that disagrees with it (`terms`: the post's own keywords)."""
+    from ..pipeline import rules, validate  # late, as in fits_era
+
+    probe = CoverLetter(greeting="Dear Hiring Manager,", paragraphs=[sentence], closing="Sincerely,")
+    return not (validate._plain_problems([("", sentence)], terms) or rules.weak_letter_wording(probe)
+                or validate.unbased_percentages(sentence) or validate.base_mismatches(sentence))
+
+
+def letter_proofs(jobs: list[dict], terms: list[str]) -> list[tuple[str, tuple[str, str] | None]]:
+    """The 3 needs the demo's letter answers, in the post's order (`terms`: its must-haves, then its keywords), each
+    with its proof from the final resume, (employer, bullet), or None when no bullet is left. The post's first need
+    always leads. The next 2 are the first ones a bullet names; when fewer have one, the needs after them. A proof is
+    the bullet that names its need: one with a figure first, then the most recent job (`jobs` in the resume's order).
+    A need no bullet names gets the next job's first bullet. A bullet is used once, said in the past tense
+    (_in_the_past: one that cannot be is no proof), and never one the letter's own checks would name (_reads_plain)."""
+    from ..pipeline import validate  # late, as in fits_era
+
+    # (job, bullet number, employer, bullet in the past tense) of every bullet the letter may say again
+    left = [(index, number, job["company"], _in_the_past(" ".join(bullet.split())))  # its spaces as one
+            for index, job in enumerate(jobs) for number, bullet in enumerate(job["bullets"])]
+    left = [entry for entry in left if entry[3] and _reads_plain(_did("There", entry[3]), terms)]
+
+    def proof(need: str, named: bool = True) -> tuple[str, str] | None:
+        if named:
+            found = sorted((entry for entry in left if validate.mentions(entry[3], need)),
+                           key=lambda entry: (not validate.has_figure(entry[3]), entry[0], entry[1]))
+        else:  # each job's first bullet, the most recent job first, then any other bullet
+            found = sorted(left, key=lambda entry: (entry[1] > 0, entry[0], entry[1]))
+        if not found:
+            return None
+        left.remove(found[0])
+        return found[0][2], found[0][3]
+
+    answered = [(terms[0], proof(terms[0]) or proof(terms[0], named=False))]
+    for term in terms[1:]:
+        found = proof(term) if len(answered) < 3 else None
+        if found:
+            answered.append((term, found))
+    for term in terms[1:]:
+        if len(answered) < 3 and term not in [need for need, _proof in answered]:
+            answered.append((term, proof(term, named=False)))
+    return sorted(answered, key=lambda pair: terms.index(pair[0]))
+
+
 class FakeClient(LLMClient):
     def __init__(self, spec: ModelSpec):
         self.spec = spec
@@ -741,16 +877,88 @@ class FakeClient(LLMClient):
         return summary
 
     def _cover_letter(self, ctx: dict) -> dict:
+        """The letter the prompt asks for (v48), from what tailor._write_letter gives a demo model: 4 paragraphs of
+        280-360 words in plain, confident sentences, with no figure and no fact about the company of its own.
+        1. Why the person fits: the role and the company, the post's first need and the job where they do that work
+           (with their years as the facts give them, unless the post asks for more), then the resume's result for it.
+        2. The post's next two needs, one by one: each named as the post names it ('Your post also asks for RAG.'),
+           then its proof from the resume (letter_proofs), said as what was done. A need is one of the post's
+           must-haves, then its keywords; never a plain word of the role's own title or of the company's name
+           ('Engineer', 'Contoso'), which the demo's own analysis may list.
+        3. What the post says the new hire will do, in its own words (posted_work), then two first steps on that work,
+           each said as "I will ..." ('First, I will take over the RAG work at Contoso: ...').
+        4. An offer to walk the reader through the first result, and thanks."""
         company = ctx.get("company_name") or "your company"
-        manager = ctx.get("hiring_manager") or "Hiring Manager"
-        role = ctx.get("target_role") or "the open role"
-        keywords = (ctx.get("keywords") or GENERIC)[:3] + GENERIC[:3]
-        return {
-            "greeting": f"Dear {manager},",
-            "paragraphs": [
-                f"I am writing to apply for the {role} position at {company}. My background in {keywords[0]} and {keywords[1]} matches what the role asks for.",
-                f"In my recent roles I have worked closely with stakeholders, kept delivery predictable, and built practical experience with {keywords[2]}. I focus on clear communication and on leaving work in a state others can build on.",
-                f"I would welcome the chance to discuss how I can contribute to {company}. Thank you for your time and consideration.",
-            ],
-            "closing": "Sincerely,",
-        }
+        role = f"The {ctx['target_role']} role" if ctx.get("target_role") else "This role"
+        jd = ctx.get("jd") or ""
+        # the post's needs in its order; a word of the role's title or the company's name is none, unless it is a skill
+        named = re.findall(r"[\w+#]+", f"{ctx.get('target_role') or ''} {ctx.get('company_name') or ''}".lower())
+        terms = [term for term in dict.fromkeys([*(ctx.get("must_haves") or []), *(ctx.get("keywords") or []),
+                                                 *GENERIC])
+                 if term.strip() and (term in VOCAB or term.lower() not in named)]
+        jobs = [job for job in ctx.get("jobs") or [] if job.get("bullets")]
+        (need, first), *others = letter_proofs(jobs, terms)
+        now = next((job for job in jobs if job.get("current")), None)
+        latest = now or (jobs[0] if jobs else None)
+
+        years = FACTS_YEARS.search(ctx.get("facts") or "")
+        asked = max((int(number) for number in POST_YEARS.findall(jd)), default=0)
+        behind = (f", with {years.group(1)}+ years of professional experience behind me"
+                  if years and int(years.group(1)) >= asked else "")
+        title = ctx.get("headline") or ctx.get("target_role") or ""
+        work = ((("I do today" if now else "I did most recently") + (f" as {title}" if title else "")
+                 + f" at {latest['company']}") if latest else "I have done in my recent jobs")
+        opening = [_stop(f"{role} at {company} is built around {need}, and that is the work {work}{behind}")]
+        sums_up = []  # (paragraph, sentence): what a letter that is too long leaves out, in this order
+        if first:
+            opening += [_did("There" if first[0] == latest["company"] else f"At {first[0]}", first[1]),
+                        "It is the result that matters most for this job, because your post asks for the same work."]
+            sums_up.append((opening, opening[-1]))
+        else:
+            opening.append("My resume shows that work job by job, with the tools I used and what changed.")
+
+        proved = [(term, found) for term, found in others if found]
+        if proved:
+            (second, (employer, done)), *more = proved
+            proofs = [f"Your post also asks for {second}.", _did(f"At {employer}", done)]
+            for third, (other, done) in more:
+                again = "in the same job" if other == employer else f"at {other}"
+                proofs.append(f"It asks for {third} as well, and " + _did(again, done))
+            proofs += [f"It asks for {term} as well, and my resume shows where I have done that work."
+                       for term, found in others if not found]
+            proofs.append("Each of these results is on my resume, with the tools I used and what changed.")
+            sums_up.insert(0, (proofs, proofs[-1]))
+        else:
+            proofs = [f"Your post also asks for {others[0][0]} and {others[1][0]}.",
+                      "My resume shows where I have done both, with the tools I used and what changed."]
+
+        posted = posted_work(jd)
+        start = (f"Your post says the new hire will {posted[0]} {posted[1]}, and that is where I will start."
+                 if posted else "")
+        if not start or not _reads_plain(start, terms):  # a post's buzzword is never said back
+            start = "In this role I will start with the work your post describes."
+        plan = [start,
+                (f"First, I will take over the {need} work at {company}: I will learn how it runs today, find what "
+                 "fails most often and fix that first."),
+                (f"Second, I will bring my {others[0][0]} experience to the same work, with tests on every change and "
+                 "a clear owner for each failure, so problems show up in review and not in production."),
+                "Both are work I have done before, so I can start on them in my first weeks."]
+        sums_up.append((plan, plan[-1]))
+        walk = f"the {need} work at {first[0]}" if first else f"my {need} work"
+        close = [_stop(f"I can walk you through {walk} and what I will do first at {company}"),
+                 "Thank you for your time."]
+
+        paragraphs = [opening, proofs, plan, close]
+
+        def words() -> int:
+            return sum(len(sentence.split()) for paragraph in paragraphs for sentence in paragraph)
+
+        for sentence in LETTER_MORE:
+            if words() >= LETTER_AIM:
+                break
+            plan.append(sentence)
+        for paragraph, sentence in sums_up:
+            if words() > LETTER_MOST:
+                paragraph.remove(sentence)
+        return {"greeting": f"Dear {ctx.get('hiring_manager') or 'Hiring Manager'},",
+                "paragraphs": [" ".join(paragraph) for paragraph in paragraphs], "closing": "Sincerely,"}

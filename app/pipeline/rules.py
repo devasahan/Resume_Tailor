@@ -26,13 +26,18 @@
 and the checks that ask for the rewrite pass, or warn the admin, when the model broke one: weak opening verbs ("Used",
 "Supported", "Run"), bullets of 3 lines, a summary over 4 lines (over 3 in a run made before prompt v45), self-praise,
 a summary that lists the skills, more than one "so ..." ending in a job, a current job with too few figures.
+
+The cover letter (prompt v48: plain, confident statements) gets the same care: letter_fixes writes its names and
+numbers as the resume does and takes the clearest hedges out ("I believe that my work ..." -> "My work ...",
+drop_hedges), and weak_letter_wording names what is left for the admin ("I hope", "I am writing to", "strong
+communication skills").
 """
 from __future__ import annotations
 
 import re
 
 from ..render.pdf import MAX_SPECIALTIES, items_on_one_line
-from ..schemas import FitStyle, JDAnalysis, Profile, Resume, SkillGroup
+from ..schemas import CoverLetter, FitStyle, JDAnalysis, Profile, Resume, SkillGroup
 from . import languages, tense
 from .facts import is_current
 from .numerals import normal
@@ -198,10 +203,12 @@ def fix_numbers(resume: Resume, analysis: JDAnalysis | None = None) -> list[str]
 def letter_fixes(paragraphs: list[str], analysis: JDAnalysis | None = None, posting: str = "",
                  companies: list[str] | None = None, skills: list[str] | None = None) -> list[str]:
     """A cover letter's paragraphs with the resume's official names and numbers (official_names, fix_numbers), so the
-    two documents write them the same way; `companies` and `skills`: the resume's employers and skills items."""
+    two documents write them the same way; `companies` and `skills`: the resume's employers and skills items. Then its
+    clearest hedges go (drop_hedges). Only a letter the AI wrote comes here: one changed through the editing API keeps
+    its words as typed."""
     writing = _writing(analysis, posting)
     keep = _number_keep(analysis, list(companies or []), list(skills or []))
-    return [normal(_named(paragraph, writing), keep) for paragraph in paragraphs]
+    return [drop_hedges(normal(_named(paragraph, writing), keep)) for paragraph in paragraphs]
 
 
 def number_words(resume: Resume, analysis: JDAnalysis | None = None) -> list[str]:
@@ -426,6 +433,63 @@ def summary_skill_list(resume: Resume) -> list[str]:
         if len(named) > MAX_SENTENCE_SKILLS:
             return named
     return []
+
+
+# ---------------------------------------------------------------------- the cover letter's voice
+_HEDGE_ADVERB = r"(?:truly|really|firmly|genuinely|strongly)"
+_CONTRACTED = r"(?:['\u2019](?:m|ve|d|ll|re|s))?\s"  # a subject may carry its verb: "I'm", "we've", "it's"
+_AFTER_THAT = rf"(?:I|my|your|our|this|these|the|we|it|its){_CONTRACTED}"  # what starts the clause after 'that'
+_STARTS_CLAUSE = rf"(?:I|my|your|our|we){_CONTRACTED}"  # ... and with no 'that': never 'I believe the numbers.'
+# 'I believe that my work ...', 'I am confident I can ...': a hedge in front of a whole clause. Taken out only where
+# what is left says the same thing plainly: at the start of a sentence or of a clause (after ', ', '; ', ': ', 'and',
+# 'but' or 'so'), before 'that' and a subject, or before a subject that can only start a clause ('I', 'my', 'your',
+# 'our', 'we'), with at least 3 words after it. 'I believe in small, tested changes', 'I believe it.', 'I believe the
+# numbers.', 'I think about failure modes' and 'I am confident in my SQL work' say something else and stay.
+_HEDGE = re.compile(
+    r"(?:^|(?<=[.!?]\s)|(?<=[,;:]\s)|(?<=\b[Aa]nd\s)|(?<=\b[Bb]ut\s)|(?<=\b[Ss]o\s))"
+    rf"I(?:(?:\s+{_HEDGE_ADVERB})?\s+(?:believe|think|feel)|\s+am\s+confident|['\u2019]m\s+confident)\s+"
+    rf"(?:that\s+(?={_AFTER_THAT})|(?={_STARTS_CLAUSE}))"
+    r"(?=\S+(?:\s+\S+){2})")
+
+
+def drop_hedges(paragraph: str) -> str:
+    """A paragraph of an AI-written cover letter without its clearest hedges (_HEDGE): 'I believe my experience with
+    Airflow makes ...' -> 'My experience with Airflow makes ...', 'I am confident that I can cut ...' -> 'I can cut
+    ...', '..., and I believe your team needs ...' -> '..., and your team needs ...'. The word that now starts a
+    sentence gets its capital. A hedge that cannot be taken out safely stays, and weak_letter_wording names it."""
+    parts, last = [], 0
+    for found in _HEDGE.finditer(paragraph):
+        parts.append(paragraph[last:found.start()])
+        last = found.end()
+        if found.start() == 0 or paragraph[found.start() - 2] in ".!?":  # a sentence starts here
+            parts.append(paragraph[last].upper())
+            last += 1
+    return "".join(parts) + paragraph[last:]
+
+
+# What the cover letter prompt's CONFIDENT VOICE rule forbids: a hedge ('I believe', 'I think', 'I feel'; never 'I
+# believe in ...' or 'I think about ...'), a wish ('I hope', 'I would love'), a feeling in place of a fact ('I am
+# confident', 'I am excited'), the stock opening 'I am writing to', and 'I might', 'I could' (never 'I could not'),
+# 'perhaps', 'potentially'
+WEAK_LETTER = re.compile(
+    rf"\bI\s+(?:{_HEDGE_ADVERB}\s+)?(?:believe|think|feel)\b(?!\s+(?:in|about|of)\b)"
+    r"|\bI\s+(?:hope|would\s+love)\b|\bI['\u2019]d\s+love\b"
+    r"|\bI(?:\s+am|['\u2019]m)\s+(?:confident|excited|eager|thrilled|writing\s+to)\b"
+    r"|\bI\s+would\s+welcome\s+the\s+(?:opportunity|chance)\b|\bI\s+(?:might|could)\b(?!\s+not\b)"
+    r"|\b(?:perhaps|potentially)\b", re.IGNORECASE)
+
+
+def weak_letter_wording(letter: CoverLetter) -> list[str]:
+    """A cover letter's wording that sounds unsure (WEAK_LETTER) and its praise a reader cannot check (SELF_PRAISE,
+    sentence by sentence: 'strong communication skills', 'proven track record'), each with its paragraph, for the
+    admin's warning: "'I hope' (paragraph 4)". Kept apart from validate.cover_plain_problems, which names what
+    sounds machine-written."""
+    found = []
+    for number, paragraph in enumerate(letter.paragraphs, 1):
+        found += [f"'{match.group(0)}' (paragraph {number})" for match in WEAK_LETTER.finditer(paragraph)]
+        found += [f"'{match.group(0).strip()}' (paragraph {number})"
+                  for sentence in _sentence_pieces(paragraph)[0::2] for match in SELF_PRAISE.finditer(sentence)]
+    return list(dict.fromkeys(found))
 
 
 # ---------------------------------------------------------------------- skills

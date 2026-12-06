@@ -11,6 +11,7 @@ from functools import cache
 from pathlib import Path
 
 from ..pipeline.facts import (
+    UNKNOWN_YEARS,
     bullet_caps,
     experience_before,
     is_current,
@@ -21,7 +22,7 @@ from ..pipeline.facts import (
 from ..pipeline.notes import clean_notes
 from ..schemas import CareerStep, Certification, Company, JDAnalysis, Resume
 
-PROMPT_VERSION = "v45"
+PROMPT_VERSION = "v48"
 RETRY_MARKER = "Your previous answer was rejected"
 
 _DIR = Path(__file__).parent
@@ -164,7 +165,7 @@ def tailor_user(
         count=str(len(companies)),
         companies=describe_companies(companies, bullets, today, pages),
         projects=projects_block(companies),
-        facts=facts.strip() or "Total professional experience: unknown (do not state a number of years).",
+        facts=facts.strip() or UNKNOWN_YEARS,
         hints=hints.strip() or "(none given)",
         certifications=certifications_block(certifications, today, certifications_section),
         extra=SHORTEN_NOTE if shorten else "",
@@ -187,7 +188,7 @@ def revise_user(
         count=str(len(companies)),
         companies=describe_companies(companies, bullets, today, pages),
         projects=projects_block(companies),
-        facts=facts.strip() or "Total professional experience: unknown (do not state a number of years).",
+        facts=facts.strip() or UNKNOWN_YEARS,
         hints=hints.strip() or "(none given)",
         certifications=certifications_block(certifications, today, certifications_section),
         must_haves=", ".join(analysis.must_have_skills) or "(none)",
@@ -203,21 +204,41 @@ def cover_system(spelling: str = "us") -> str:
     return _fill(_read("cover_system.md"), spelling_rule=_spelling_rule(spelling), sign_off=SIGN_OFF[spelling])
 
 
-def cover_user(jd: str, resume: Resume, role: str, company: str, manager: str, hints: str) -> str:
-    experience = []
+def letter_experience(resume: Resume) -> str:
+    """The final resume's jobs as the cover letter reads them, most recent first: a line with the job's title, its
+    employer and its dates as the profile writes them, joined by "to" and never by a dash, which the letter must not
+    copy ("Senior Data Engineer at Northwind Labs, Feb 2023 to now (current job):"; the job held now, facts.is_current,
+    ends "now (current job)"), then every bullet the resume prints, one per line."""
+    lines: list[str] = []
     for exp in resume.experience:
-        company_name = resume.profile.companies[exp.company_index].name
-        top = "; ".join(exp.bullets[:2])
-        experience.append(f"- {exp.job_title} at {company_name}: {top}")
+        company = resume.profile.companies[exp.company_index]
+        end = "now (current job)" if is_current(company, exp.company_index) else company.end.strip() or "?"
+        lines.append(f"{exp.job_title} at {company.name}, {company.start.strip() or '?'} to {end}:")
+        lines += [f"- {bullet}" for bullet in exp.bullets]
+    return "\n".join(lines) or "(none)"
+
+
+def cover_user(jd: str, resume: Resume, analysis: JDAnalysis, company: str, manager: str, hints: str,
+               facts: str = "") -> str:
+    """What the cover letter is written from (prompt v48): the job post, the application (the company, the hiring
+    manager and the post's own title), the job's needs as the analysis lists them, the computed facts (the years of
+    experience; `facts` "" in a run saved without them: unknown, as in tailor_user) and the final resume: its headline,
+    its summary and every bullet of every job, with the job's dates (letter_experience). Never the project notes, the
+    skills list, the certifications or the job post's link."""
     return _fill(
         _read("cover.md"),
         jd=jd.strip(),
         company=company or "(not given)",
         manager=manager or "(not given)",
-        role=role,
+        role=analysis.target_role,
+        seniority=analysis.seniority.strip() or "(not stated)",
+        domain=analysis.domain.strip() or "(not stated)",
+        must_haves=", ".join(analysis.must_have_skills) or "(none)",
+        nice_to_haves=", ".join(analysis.nice_to_have_skills) or "(none)",
+        facts=facts.strip() or UNKNOWN_YEARS,
         headline=resume.headline,
         summary=resume.summary,
-        experience="\n".join(experience),
+        experience=letter_experience(resume),
         hints=hints.strip() or "(none given)",
     )
 

@@ -36,7 +36,7 @@ from ..schemas import (
 from ..storage.db import Database
 from ..timing import Steps
 from . import languages, rules, spelling, validate
-from .facts import candidate_facts
+from .facts import candidate_facts, is_current
 from .fit import (
     MAX_PAGES,
     render_smallest,
@@ -93,8 +93,9 @@ LAST_MODEL_SECONDS = 250.0
 LETTER_WAIT_SECONDS = 120.0
 # A resume asked for with its cover letter: the letter is written alongside the layout, once the resume text is final,
 # and the AI calls for the resume leave as much of the time limit free as the last letter took with that model (its
-# successful call, in this process), or LETTER_SECONDS_DEFAULT before the first one.
-LETTER_SECONDS_DEFAULT = 8.0
+# successful call, in this process), or LETTER_SECONDS_DEFAULT before the first one (a letter of 4 paragraphs and
+# 280-360 words since prompt v48, about 90 words more than before).
+LETTER_SECONDS_DEFAULT = 10.0
 _LETTER_SECONDS: dict[str, float] = {}
 # The PDF is made once the letter's request is on its way (in a thread, which would slow the letter's preparation down,
 # and the letter takes longer), waiting at most this long for it
@@ -311,7 +312,10 @@ def run_checks(result: TailorResult, jd_text: str) -> None:
     """(Re)compute coverage, ATS warnings and claim flags from the current resume text. A run saved before the
     one-page rule (page_target 0, prompt v36) keeps that prompt's limits and gets no one-page warnings, nor the notes on
     the job post's language at the current job (prompt v39: a warning while it is missing, a flag to confirm it); a run
-    made before the fuller skills rows (prompt v43) keeps its own aim for the number of skills."""
+    made before the fuller skills rows (prompt v43) keeps its own aim for the number of skills. A cover letter is read
+    as well: its wording (what sounds machine-written, and what sounds unsure, each in a warning of its own), its
+    percentages, its dashes, its spelling, and its figures, which are the person's own when their hints, the computed
+    facts or their project notes give them."""
     assert result.resume is not None and result.analysis is not None
     result.coverage = validate.keyword_coverage(result.resume, result.analysis)
     result.ats_warnings = validate.ats_lint(result.resume, result.page_target, result.prompt_version)
@@ -341,6 +345,11 @@ def run_checks(result: TailorResult, jd_text: str) -> None:
     if letter_plain:
         result.ats_warnings.append("Cover letter wording that can sound machine-written: " + "; ".join(letter_plain[:6])
                                    + ". Plain words read as your own.")
+    # what the hedge fix left in an AI-written letter, or the person typed: 'I hope', 'strong communication skills'
+    unsure = rules.weak_letter_wording(result.cover_letter) if result.cover_letter else []
+    if unsure:
+        result.ats_warnings.append("Cover letter wording that sounds unsure, or praise a reader cannot check: "
+                                   + "; ".join(unsure[:6]) + ". Say plainly what you did and what you will do.")
     unbased = validate.unbased_percentage_problems(result.resume, result.cover_letter, jd_text)
     if unbased:
         result.ats_warnings.append(
@@ -422,8 +431,8 @@ def run_checks(result: TailorResult, jd_text: str) -> None:
             "These figures look rounded or approximate: " + ", ".join(rounded[:8])
             + ". Replace them with your real numbers (specific values such as 23.4% or 21% read as measured)."
         )
-    if result.cover_letter:
-        result.flags += validate.cover_flags(result.cover_letter, result.hints, own)
+    if result.cover_letter:  # the years the facts give ('8+ years') are the person's own in the letter too
+        result.flags += validate.cover_flags(result.cover_letter, allowed, own)
 
 
 def _layout_rank(fitted: Fitted) -> tuple[int, float, float, bool]:
@@ -955,9 +964,9 @@ async def run_tailor(
             return letter, why, time.perf_counter() - began
 
         async def start_letter(final: Resume, out: TailorOutput) -> None:
-            """Start writing the letter (once), from the final text: after the trimming (the letter quotes each job's
-            first bullets) and any shorter draft (a whole new draft with new figures, which a letter written before it
-            would not have). Returns once the letter's request is on its way (or the letter has ended; at most
+            """Start writing the letter (once), from the final text: after the trimming (the letter reads every bullet
+            the resume prints) and any shorter draft (a whole new draft with new figures, which a letter written before
+            it would not have). Returns once the letter's request is on its way (or the letter has ended; at most
             LETTER_START_SECONDS), so the PDF's thread does not slow its preparation down: the letter takes longer than
             the PDF, so the run ends sooner."""
             nonlocal letter_task
@@ -1123,10 +1132,13 @@ async def _write_letter(
     wait: float | None = None,
     pending_cost: float = 0.0, steps: Steps | None = None, sending: asyncio.Event | None = None,
 ) -> tuple[CoverLetter | None, str | None]:
-    """The cover letter for a final resume: (letter, None), or (None, why no letter was written). Never raises, so a
-    letter never fails the resume it goes with; the reason starts with one of LETTER_NOTES, so a later letter can
-    replace it. `outcome` gets what it spent. A model is waited for as long as for the resume (SWITCH_AFTER_SECONDS
-    before the next model is tried); the last one `wait` seconds (LAST_MODEL_SECONDS when not given).
+    """The cover letter for a final resume: (letter, None), or (None, why no letter was written). It is written in one
+    call from the job post, the job's needs (`analysis`), the computed `facts` and every bullet of the resume
+    (prompts.cover_user), and the app's own fixes follow at no cost: dashes, names and numbers, the clearest hedges,
+    the figures' shapes, the spelling. Never raises, so a letter never fails the resume it goes with; the reason
+    starts with one of LETTER_NOTES, so a later letter can replace it. `outcome` gets what it spent. A model is waited
+    for as long as for the resume (SWITCH_AFTER_SECONDS before the next model is tried); the last one `wait` seconds
+    (LAST_MODEL_SECONDS when not given).
     `pending_cost`: spent on the draft, not saved yet, so the daily cost cap counts it. `steps` (the Add/Rewrite
     cover letter job's) gets a mark after each step. `sending` (a letter written inside a tailoring job) is set just
     before the model is asked, so the job starts its layout then.
@@ -1137,6 +1149,7 @@ async def _write_letter(
     exact = validate.posting_terms(analysis)
     posting = " ".join(sorted(validate.posting_figures(jd)))  # the post's own figures: a quote keeps its '38.0%'
     notes = validate.project_notes(resume.profile)  # the person's project notes: their figures are their own
+    employers = resume.profile.companies
 
     def mark(name: str) -> None:
         """A step of the Add/Rewrite job; a letter written inside a tailoring job marks none (it runs alongside)."""
@@ -1146,7 +1159,7 @@ async def _write_letter(
     def parse(data: dict) -> CoverLetter:
         raw = CoverLetterOut.model_validate(data)
         greeting, paragraphs, closing = validate.clean_cover_letter(raw.greeting, raw.paragraphs, raw.closing)
-        paragraphs = rules.letter_fixes(paragraphs, analysis, jd, [c.name for c in resume.profile.companies],
+        paragraphs = rules.letter_fixes(paragraphs, analysis, jd, [company.name for company in employers],
                                         [item for group in resume.skills for item in group.skills])
         letter = CoverLetter(
             greeting=greeting, paragraphs=paragraphs, closing=closing,
@@ -1163,7 +1176,7 @@ async def _write_letter(
         schema = strict_json_schema(CoverLetterOut)
         mark("cover models")
         system_prompt = cover_system(style)
-        user_prompt = cover_user(jd, resume, analysis.target_role, company_name, hiring_manager, hints)
+        user_prompt = cover_user(jd, resume, analysis, company_name, hiring_manager, hints, facts)
         mark("cover prompts")
         if pending_cost > 0:
             router.check_cost_cap(pending_cost)
@@ -1172,9 +1185,15 @@ async def _write_letter(
         await generate_validated(
             router, chain, system=system_prompt, user=user_prompt,
             schema=schema, schema_name="cover_letter", parse=parse,
+            # read only by the demo models, which have no prompt to read (never sent to a provider, saved with the
+            # run or logged): what the letter is written from, as cover_user gives it; never the job post's link
             context={
                 "company_name": company_name, "hiring_manager": hiring_manager,
                 "target_role": analysis.target_role, "keywords": analysis.keywords,
+                "must_haves": analysis.must_have_skills, "facts": facts, "jd": jd, "headline": resume.headline,
+                "jobs": [{"company": employers[exp.company_index].name,
+                          "current": is_current(employers[exp.company_index], exp.company_index),
+                          "bullets": list(exp.bullets)} for exp in resume.experience],
             },
             outcome=outcome,
             # with a total `wait`, a backup letter model gets its turn after half of it

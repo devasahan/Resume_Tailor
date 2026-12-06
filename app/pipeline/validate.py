@@ -3870,8 +3870,9 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
 
 
 def cover_flags(letter: CoverLetter, hints: str, notes: str = "") -> list[Flag]:
-    """A letter paragraph with a figure the person did not give: not whole in the hints (see _persons_figures: the
-    letter writes their '40 percent' as '40%'), and not whole in their project notes (`notes`, see note_figures)."""
+    """A letter paragraph with a figure the person did not give: not whole in `hints` (the hints with the computed
+    facts, as claim_flags reads them, so the letter's '8+ years' is theirs; see _persons_figures: the letter writes
+    their '40 percent' as '40%'), and not whole in their project notes (`notes`, see note_figures)."""
     flags: list[Flag] = []
     persons, own = _persons_figures(hints), note_figures(notes)
     for paragraph in letter.paragraphs:
