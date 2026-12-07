@@ -345,8 +345,10 @@ def run_checks(result: TailorResult, jd_text: str) -> None:
     if letter_plain:
         result.ats_warnings.append("Cover letter wording that can sound machine-written: " + "; ".join(letter_plain[:6])
                                    + ". Plain words read as your own.")
-    # what the hedge fix left in an AI-written letter, or the person typed: 'I hope', 'strong communication skills'
-    unsure = rules.weak_letter_wording(result.cover_letter) if result.cover_letter else []
+    # what the hedge fix left in an AI-written letter, or the person typed: 'I hope', 'strong communication skills';
+    # but not a word the note above shows already ('results-driven' is in both lists): each word is named once
+    unsure = [item for item in (rules.weak_letter_wording(result.cover_letter) if result.cover_letter else [])
+              if item not in letter_plain[:6]]  # a 7th, which the note above leaves out, stays here
     if unsure:
         result.ats_warnings.append("Cover letter wording that sounds unsure, or praise a reader cannot check: "
                                    + "; ".join(unsure[:6]) + ". Say plainly what you did and what you will do.")

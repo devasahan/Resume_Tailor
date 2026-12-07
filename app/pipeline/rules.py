@@ -35,6 +35,7 @@ communication skills").
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 
 from ..render.pdf import MAX_SPECIALTIES, items_on_one_line
 from ..schemas import CoverLetter, FitStyle, JDAnalysis, Profile, Resume, SkillGroup
@@ -441,14 +442,19 @@ _CONTRACTED = r"(?:['\u2019](?:m|ve|d|ll|re|s))?\s"  # a subject may carry its v
 _AFTER_THAT = rf"(?:I|my|your|our|this|these|the|we|it|its){_CONTRACTED}"  # what starts the clause after 'that'
 _STARTS_CLAUSE = rf"(?:I|my|your|our|we){_CONTRACTED}"  # ... and with no 'that': never 'I believe the numbers.'
 # 'I believe that my work ...', 'I am confident I can ...': a hedge in front of a whole clause. Taken out only where
-# what is left says the same thing plainly: at the start of a sentence or of a clause (after ', ', '; ', ': ', 'and',
-# 'but' or 'so'), before 'that' and a subject, or before a subject that can only start a clause ('I', 'my', 'your',
-# 'our', 'we'), with at least 3 words after it. 'I believe in small, tested changes', 'I believe it.', 'I believe the
-# numbers.', 'I think about failure modes' and 'I am confident in my SQL work' say something else and stay.
+# what is left says the same thing plainly: at the start of a sentence or of a clause (after '; ', ': ', 'and', 'but'
+# or 'so'), before 'that' and a subject, or before a subject that can only start a clause ('I', 'my', 'your', 'our',
+# 'we'), with at least 3 words after it; after ', ' only before 'I', so the words before the comma still tell of the
+# person ('As a data engineer, I am confident that I can ...' -> 'As a data engineer, I can ...', never 'As a data
+# engineer, my experience fits ...'). 'I believe in small, tested changes', 'I believe it.', 'I believe the numbers.',
+# 'I think about failure modes' and 'I am confident in my SQL work' say something else and stay, and so does 'I feel'
+# with no 'that' before 'my', 'your' or 'our', which may start what is felt ('I feel my best when ...', 'I feel your
+# pain'); before 'I' or 'we' it goes ('I feel we can ship ...' -> 'We can ship ...').
+_HEDGE_WORDS = rf"I(?:(?:\s+{_HEDGE_ADVERB})?\s+(?:believe|think|feel)|\s+am\s+confident|['\u2019]m\s+confident)\s+"
 _HEDGE = re.compile(
-    r"(?:^|(?<=[.!?]\s)|(?<=[,;:]\s)|(?<=\b[Aa]nd\s)|(?<=\b[Bb]ut\s)|(?<=\b[Ss]o\s))"
-    rf"I(?:(?:\s+{_HEDGE_ADVERB})?\s+(?:believe|think|feel)|\s+am\s+confident|['\u2019]m\s+confident)\s+"
-    rf"(?:that\s+(?={_AFTER_THAT})|(?={_STARTS_CLAUSE}))"
+    r"(?:(?:^|(?<=[.!?]\s)|(?<=[;:]\s)|(?<=\b[Aa]nd\s)|(?<=\b[Bb]ut\s)|(?<=\b[Ss]o\s))"
+    rf"{_HEDGE_WORDS}(?:that\s+(?={_AFTER_THAT})|(?<!feel\s)(?={_STARTS_CLAUSE})|(?=(?:I|we){_CONTRACTED}))"
+    rf"|(?<=,\s){_HEDGE_WORDS}(?:that\s+)?(?=I{_CONTRACTED}))"
     r"(?=\S+(?:\s+\S+){2})")
 
 
@@ -479,16 +485,48 @@ WEAK_LETTER = re.compile(
     r"|\b(?:perhaps|potentially)\b", re.IGNORECASE)
 
 
+# What the post asks for, said back as the post says it (prompt v48, paragraph 2): 'Your post asks for strong SQL
+# skills.', 'It also asks for a proven track record ...', 'You want a detail-oriented engineer.', 'Your second
+# requirement is ...'. An ask is 'asks for', 'looking for' or 'calls for' anywhere; 'needs', 'wants', 'requires' and
+# the like only as the verb of 'you', 'they', 'it' or the post, the job, the role, the team or the company, with its
+# object after it (never the noun in 'I understand your needs and bring ...', 'the needs of your team with ...' or
+# 'what your post needs: ...'); or 'need is', 'requirement is', 'needs are', 'requirements are' (never 'what your
+# team needs is ...')
+_POST_ASKS = re.compile(
+    r"\b(?:asks?|asked|asking|looks?|looking|calls?|calling)\s+for\b"
+    r"|\b(?:you|they|it|post|posting|job|role|team|company|description|listing|opening)(?:['\u2019](?:re|ll))?"
+    r"(?:\s+(?:also|are|is|will)){0,2}\s+(?:wants?|needs?|requires?|seeks?|seeking|expects?|mentions?|lists?|names?"
+    r"|stresses|puts?)\b(?=\s+(?!(?:and|or|of|is|are|to|that|which|in|at|on|with|by|from|for)\b)\w)"
+    r"|\b(?:need|requirement)\s+is\b|\b(?:needs|requirements)\s+are\b", re.IGNORECASE)
+_FIRST_PERSON = re.compile(r"\b(?:I|my|me|mine)\b", re.IGNORECASE)
+
+
+def _praise(sentence: str) -> list[str]:
+    """SELF_PRAISE in one sentence of a letter, but not the words of what the post asks for (_POST_ASKS) when no 'I',
+    'my', 'me' or 'mine' comes between the ask and them: 'strong SQL skills' in 'Your post asks for strong SQL
+    skills.' is the post's requirement; in 'I bring strong SQL skills.' and 'Your post asks for SQL, and I bring
+    strong SQL skills.' it is praise. Each pattern reads the sentence once, so a long text takes linear time."""
+    asks = [ask.end() for ask in _POST_ASKS.finditer(sentence)]
+    persons = [person.start() for person in _FIRST_PERSON.finditer(sentence)]
+    found = []
+    for match in SELF_PRAISE.finditer(sentence):
+        ask = bisect_right(asks, match.start())  # the asks that end before the praise
+        if ask and bisect_left(persons, asks[ask - 1]) == bisect_left(persons, match.start()):
+            continue  # no 'I' or 'my' since the last ask: the post's own words
+        found.append(match.group(0).strip())
+    return found
+
+
 def weak_letter_wording(letter: CoverLetter) -> list[str]:
     """A cover letter's wording that sounds unsure (WEAK_LETTER) and its praise a reader cannot check (SELF_PRAISE,
-    sentence by sentence: 'strong communication skills', 'proven track record'), each with its paragraph, for the
-    admin's warning: "'I hope' (paragraph 4)". Kept apart from validate.cover_plain_problems, which names what
-    sounds machine-written."""
+    sentence by sentence: 'strong communication skills', 'proven track record'; never the post's words for what it
+    asks for, _praise), each with its paragraph, for the admin's warning: "'I hope' (paragraph 4)". Kept apart from
+    validate.cover_plain_problems, which names what sounds machine-written."""
     found = []
     for number, paragraph in enumerate(letter.paragraphs, 1):
         found += [f"'{match.group(0)}' (paragraph {number})" for match in WEAK_LETTER.finditer(paragraph)]
-        found += [f"'{match.group(0).strip()}' (paragraph {number})"
-                  for sentence in _sentence_pieces(paragraph)[0::2] for match in SELF_PRAISE.finditer(sentence)]
+        found += [f"'{praise}' (paragraph {number})"
+                  for sentence in _sentence_pieces(paragraph)[0::2] for praise in _praise(sentence)]
     return list(dict.fromkeys(found))
 
 

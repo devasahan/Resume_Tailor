@@ -221,9 +221,10 @@ def test_the_letter_prompt_asks_for_fit_requirements_with_proof_and_a_plan(style
     # 2. requirement by requirement: each named as the post says it, then the proof with its real number
     assert ("  2. How the candidate's experience matches the job's requirements, requirement by requirement: take the "
             "post's next two most important needs (one, when the post has only two). For each, first name the "
-            "requirement as the post says it (without the words this prompt bans below), then give the candidate's "
-            "proof: the employer, what the candidate did, and the real result, with its figure and that figure's base "
-            "when the resume gives one. Write each proof as what was done, never as a list of skills or tools.") in text
+            "requirement as the post says it (without its years of experience, which paragraph 1 handles, and "
+            "without the words this prompt bans below), then give the candidate's proof: the employer, what the "
+            "candidate did, and the real result, with its figure and that figure's base when the resume gives one. "
+            "Write each proof as what was done, never as a list of skills or tools.") in text
     assert f'For example (structure only; never reuse its wording): "{EXAMPLE}"' in text
     # 3. how they will solve the project or problem the post describes: two first steps, each "I will ...", no guess
     assert ("3. Find the project or problem the new hire will work on: the project, product, platform, team or "
@@ -231,9 +232,12 @@ def test_the_letter_prompt_asks_for_fit_requirements_with_proof_and_a_plan(style
             "describes.") in text
     assert ("  3. How the candidate will solve the company's project or problem: name the project, product, platform "
             "or problem the job description describes, in the post's own words (never a whole sentence copied from "
-            'it). Then give two concrete first steps the candidate will take on it, each said as "I will ..." with '
-            "what they will do and how, and each the kind of work the resume proves. Never guess the company's plans, "
-            "customers, size, figures or problems beyond what the job description says.") in text
+            "it, and without the words this prompt bans below). Then give two concrete first steps the candidate "
+            'will take on it, each said as "I will ..." with what they will do and how, and each the kind of work '
+            "the resume proves. Never guess the company's plans, customers, size, figures or problems beyond what the "
+            "job description says.") in text
+    # the post's own words, in paragraphs 2 and 3 alike, never bring back a word the PLAIN WORDS rule bans
+    assert text.count("without the words this prompt bans below") == 2
     assert "How the candidate will contribute" not in text and "two concrete first things" not in text
     assert "  4. A short close: offer to walk the reader through one piece of work the letter names" in text
     # the job's most important needs, each with the person's best proof and its real number
@@ -449,8 +453,10 @@ def test_the_demo_letter_shows_fit_requirements_and_first_steps(router, db, regi
     # ... and a result of the resume, with the resume's own numbers
     bullets = [bullet for exp in result.resume.experience for bullet in exp.bullets]
     assert validate.has_figure(why.split(". ", 1)[1]) and figures(why) <= figures(*bullets) | {years}
-    # 2. requirement by requirement: each named as the post says it, then its proof, with a figure the resume has
-    assert len(requirements_in(proof, SAMPLE_JD, [employer.name for employer in person.companies])) == 2
+    # 2. requirement by requirement: each named as the post says it, then its proof, with a figure the resume has;
+    # never with the years the post asks for ('5+ years of experience required'): paragraph 1 decides on the years
+    named = requirements_in(proof, SAMPLE_JD, [employer.name for employer in person.companies])
+    assert len(named) == 2 and not any(fake_client.POST_YEARS.search(need) for need in named), named
     assert validate.has_figure(proof) and figures(proof) <= figures(*bullets)
     # 3. the work the post describes, then two first steps, each said plainly ("I will ..."); 4. the offer and thanks
     first_steps(will, SAMPLE_JD)
@@ -485,7 +491,9 @@ def test_a_demo_letter_for_an_ai_or_a_python_post(router, db, registry, profile,
     why, proof, will, close = written_letter.paragraphs
     assert 280 <= words(written_letter) <= 360
     assert why.startswith(f"The {result.analysis.target_role} role at {company} is built around ")
-    assert len(requirements_in(proof, jd, [employer.name for employer in profile.companies])) == 2
+    named = requirements_in(proof, jd, [employer.name for employer in profile.companies])
+    # never with the years the post asks for (the Python post: '6+ years with Python, SQL and PostgreSQL')
+    assert len(named) == 2 and not any(fake_client.POST_YEARS.search(need) for need in named), named
     first_steps(will, jd)
     assert close.startswith("I can walk you through the ") and close.endswith(f"at {company}. Thank you for your time.")
     assert rules.weak_letter_wording(written_letter) == [] and letter_warnings(result) == []  # no hedge, no note
@@ -760,6 +768,18 @@ HEDGED = [  # as a model wrote it -> as the letter keeps it
     ("I believe I'm ready to lead this work.", "I'm ready to lead this work."),  # a subject with its verb
     ("I think that it’s the right role for me.", "It’s the right role for me."),
     ("I am confident we've built the right checks.", "We've built the right checks."),
+    # after a comma, only before 'I': the words before the comma tell of the person, who stays the subject
+    ("As a data engineer, I am confident that I can cut the nightly load.",
+     "As a data engineer, I can cut the nightly load."),
+    ("Having rebuilt the nightly load, I believe I'm ready to lead this work.",
+     "Having rebuilt the nightly load, I'm ready to lead this work."),
+    ("As a data engineer, I believe my checks fit your team. I think we can ship the first version in a month.",
+     "As a data engineer, I believe my checks fit your team. We can ship the first version in a month."),
+    ("I feel I can do the same at Fabrikam.", "I can do the same at Fabrikam."),
+    # 'I feel' with no 'that' goes only before 'I' or 'we', which can only start a clause
+    ("I feel we can ship the first version in a month.", "We can ship the first version in a month."),
+    ("I feel we're ready to run it at Fabrikam.", "We're ready to run it at Fabrikam."),
+    ("It broke twice, so I feel we need a second check.", "It broke twice, so we need a second check."),
 ]
 KEPT = [  # a sentence that says something else, or that cannot lose its hedge safely -> what the warning names in it
     ("I believe in small, tested changes.", []),
@@ -779,6 +799,20 @@ KEPT = [  # a sentence that says something else, or that cannot lose its hedge s
     ("I do not think my work is done.", []),
     ("What I believe my team needs most is time.", ["'I believe' (paragraph 1)"]),
     ("At Northwind Labs I cut failed nightly runs from 101 to 83 a month.", []),
+    # with the hedge gone, the words before the comma would tell of something else ('As a data engineer, my experience')
+    ("As a data engineer, I am confident that my experience fits your team.", ["'I am confident' (paragraph 1)"]),
+    ("Having led the billing migration at Contoso, I believe my experience fits your team.",
+     ["'I believe' (paragraph 1)"]),
+    ("Having rebuilt the nightly load, I am confident that the same checks will help your team.",
+     ["'I am confident' (paragraph 1)"]),
+    ("If hired, I believe my first step would be to read the on-call notes.", ["'I believe' (paragraph 1)"]),
+    # 'feel' with what is felt after it, not a clause: with 'I feel' gone, no sentence is left
+    ("I feel my best when I can own a system end to end.", ["'I feel' (paragraph 1)"]),
+    ("I feel my way through a new codebase by reading its tests first.", ["'I feel' (paragraph 1)"]),
+    ("I feel your pain with slow nightly loads at Fabrikam.", ["'I feel' (paragraph 1)"]),
+    ("I ran it for 3 years, and I feel my best on that kind of work.", ["'I feel' (paragraph 1)"]),
+    # ... and a pattern cannot tell those from a clause after 'my', 'your' or 'our', so this one stays too
+    ("I feel my experience with Airflow makes me a fit for this team.", ["'I feel' (paragraph 1)"]),
 ]
 
 
@@ -800,6 +834,23 @@ def test_a_paragraph_loses_each_hedge_and_keeps_its_other_fixes():
     assert rules.letter_fixes([paragraph]) == [(
         "At Northwind Labs I moved 7 PostgreSQL clusters. We can ship the first version in a month, and your team "
         "needs the same checks. I can do the same at Fabrikam.")]
+
+
+def test_the_readme_says_what_the_hedge_fix_does():
+    """The README tells the owner what code does: the clearest hedges go, at no cost, and the others stay and are
+    named in the Format notes. Never that every sentence starting 'I believe that' loses those words: 'I believe that
+    is why the team grew.' and 'I believe this work fits your team.' keep them (KEPT)."""
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert 'If the AI still starts a sentence with "I believe that" or "I am confident that"' not in readme
+    assert ('If the AI still writes "I believe", "I think", "I feel" or "I am confident" in front of a statement, the '
+            'app takes those words out in the clearest cases ("I believe that my work fits your team" becomes "My '
+            'work fits your team"), at no cost. In other cases the words stay ("I believe that is why the team '
+            'grew"), and the Format notes name them.') in readme
+    # the README's two examples, as the code treats them
+    assert rules.letter_fixes(["I believe that my work fits your team."]) == ["My work fits your team."]
+    kept = "I believe that is why the team grew."
+    assert rules.letter_fixes([kept]) == [kept]
+    assert rules.weak_letter_wording(letter(kept)) == ["'I believe' (paragraph 1)"]
 
 
 class Hedging(Recording):
@@ -889,6 +940,101 @@ def test_unsure_wording_gets_its_own_warning(profile):
     result.cover_letter = None
     run_checks(result, POST)
     assert not any(w.startswith("Cover letter wording") for w in result.ats_warnings)
+
+
+def test_a_word_named_as_machine_written_is_not_named_again_as_unsure(profile):
+    """'results-driven' is in both lists (machine-written words, and praise a reader cannot check): the note on
+    machine-written words names it, so the note on unsure wording does not name it again."""
+    resume = validate.build_resume(profile, make_output())
+    result = TailorResult(requested_model="m", resume=resume, analysis=needs(), cover_letter=letter(
+        "I am a results-driven engineer who builds ETL pipelines.", "I will start with the nightly loads."))
+    run_checks(result, POST)
+    assert [w for w in result.ats_warnings if w.startswith("Cover letter wording")] == [
+        ("Cover letter wording that can sound machine-written: 'results-driven' (paragraph 1). Plain words read as "
+         "your own.")]
+
+
+def test_a_word_the_machine_written_note_does_not_show_is_still_named(profile):
+    """That note shows its first 6 words: a 7th that is praise as well stays in the note on unsure wording, so it is
+    named once. Other praise in the same sentence ('Proven') stays as well."""
+    resume = validate.build_resume(profile, make_output())
+    result = TailorResult(requested_model="m", resume=resume, analysis=needs(), cover_letter=letter(
+        "We leverage robust, seamless, innovative and holistic synergy at Contoso.",
+        "Proven and results-driven, I build ETL pipelines.", "Thank you for your time."))
+    run_checks(result, POST)
+    assert [w for w in result.ats_warnings if w.startswith("Cover letter wording")] == [
+        ("Cover letter wording that can sound machine-written: 'leverage' (paragraph 1); 'robust' (paragraph 1); "
+         "'seamless' (paragraph 1); 'innovative' (paragraph 1); 'holistic' (paragraph 1); 'synergy' (paragraph 1). "
+         "Plain words read as your own."),
+        ("Cover letter wording that sounds unsure, or praise a reader cannot check: 'Proven' (paragraph 2); "
+         "'results-driven' (paragraph 2). Say plainly what you did and what you will do.")]
+
+
+# ------------------------------------------------------------------ the post's words are not the person's praise
+ASKED = [  # paragraph 2 names each requirement as the post says it (prompt v48): the post's words, never praise
+    "Your post asks for strong SQL skills. At Northwind Labs I wrote the Snowflake models in SQL.",
+    "Your post also asks for excellent communication skills.",
+    "It asks for a proven track record of shipping data pipelines as well, and at Contoso I shipped 12 of them.",
+    "You need excellent communication skills, and at Contoso I wrote the on-call guide for 38 teams.",
+    "The role requires a highly motivated engineer, and at Contoso I took over the billing load in my first month.",
+    "You want a detail-oriented engineer.",
+    "You are looking for strong problem-solving abilities.",
+    "You are seeking a team player who can lead incidents.",
+    "Your post asks for clear writing, strong communication skills and SQL.",
+    "Your second requirement is strong leadership.",
+    "I know your post asks for strong Python skills.",
+]
+PRAISED = [  # the person's own praise, after an ask or after a 'needs' that asks for nothing -> what the warning names
+    ("I bring strong SQL skills.", "strong SQL skills"),
+    ("Your post asks for SQL, and I bring strong SQL skills.", "strong SQL skills"),
+    ("I know your post asks for SQL. I have excellent communication skills.", "excellent communication skills"),
+    ("I understand your team's needs and bring excellent communication skills.", "excellent communication skills"),
+    ("I meet the needs of your team with strong SQL skills.", "strong SQL skills"),
+    ("I bring what your post needs: strong SQL skills.", "strong SQL skills"),
+    ("What your team needs is strong leadership, which I have shown at Contoso.", "strong leadership"),
+    ("I know what the role requires and have a proven track record of delivering it.", "proven track record"),
+    ("With excellent communication skills, I am ready to lead your data team.", "excellent communication skills"),
+]
+
+
+@pytest.mark.parametrize("text", ASKED)
+def test_what_the_post_asks_for_is_not_praise_of_the_person(text):
+    assert rules.weak_letter_wording(letter(text)) == []
+
+
+@pytest.mark.parametrize("text,praise", PRAISED)
+def test_the_persons_own_praise_is_named_after_any_ask(text, praise):
+    assert rules.weak_letter_wording(letter(text)) == [f"'{praise}' (paragraph 1)"]
+
+
+def test_a_letter_that_names_the_posts_requirements_gets_no_unsure_warning(profile):
+    """The admin's warnings (run_checks) on a letter written as prompt v48 asks, paragraph 2 naming each requirement
+    as the post says it: none. Praise of the person in the same letter is still named."""
+    resume = validate.build_resume(profile, make_output())
+    asked = letter("The Senior Data Engineer role at Fabrikam is built around nightly billing pipelines.",
+                   ("Your post asks for strong SQL skills. At Northwind Labs I wrote the Snowflake models in SQL. It "
+                    "also asks for excellent communication skills, and at Contoso I wrote the on-call guide for 38 "
+                    "teams."),
+                   "Your post says the new hire will build your billing pipelines. I will start with the loads.",
+                   "I can walk you through the billing load. Thank you for your time.")
+    result = TailorResult(requested_model="m", resume=resume, analysis=needs(), cover_letter=asked)
+    run_checks(result, POST)
+    assert not [warning for warning in result.ats_warnings if warning.startswith("Cover letter wording")]
+    asked.paragraphs[3] = "I bring strong SQL skills. Thank you for your time."
+    run_checks(result, POST)
+    assert [warning for warning in result.ats_warnings if warning.startswith("Cover letter wording")] == [
+        ("Cover letter wording that sounds unsure, or praise a reader cannot check: 'strong SQL skills' (paragraph "
+         "4). Say plainly what you did and what you will do.")]
+
+
+def test_praise_after_many_asks_is_read_in_linear_time():
+    """Each praise finds the last ask before it with a bisect, never by reading the sentence again: a sentence of
+    61,200 characters with 1,800 praises takes milliseconds (reading it again for each praise took seconds)."""
+    text = "Your post asks for strong SQL skills, and I bring strong SQL skills " * 900
+    started = time.perf_counter()
+    assert rules.weak_letter_wording(letter(text, text)) == [
+        "'strong SQL skills' (paragraph 1)", "'strong SQL skills' (paragraph 2)"]
+    assert time.perf_counter() - started < 1.0
 
 
 # ------------------------------------------------------------------ the years are the person's own figure
@@ -995,12 +1141,16 @@ LONG_TEXTS = [
     "I would welcome the " * 1000, "I would" + " " * 20000 + "love", "I am" + " " * 20000 + "writing to",
     "I am writing " * 1500, "I could " * 2800, "I think" + " " * 20000 + "about", "perhaps " * 2500,
     "strong " * 3000 + "skills", "strong" + " " * 20000 + "skills", "strong " + "x" * 20000 + " skills",
+    "your team needs " * 1600, "you" + " also" * 5000 + " need strong skills", "post needs" + " " * 20000,
+    "you'll " * 3000 + "need strong skills", "Your post asks for strong SQL skills " * 700,
     "proven track record of " * 900, "Known for " * 2000, "brings " * 3000, "Brings" + " " * 20000 + "7 years",
     "You will build " * 1400, "you " * 5000, "You will build our" + " " * 20000, "You will" + " " * 20000 + "build it",
     "You will build the " + "platform " * 2300, "to build the " * 1600, "to" + " " * 20000 + "build the platform",
     "to own our" + " x" * 10000, "5 years " * 2600, "5" + " " * 20000 + "years", "5-" * 10000, "3 to " * 4000,
     "5+ years of " * 1700, "I. " * 7000, "I! I believe my " * 1300, "so I think I " * 1600, "a" * 20000,
     "I believe I'm " * 1500, "I think that it's" + " " * 20000 + "the right role", "I believe that I'" * 1200,
+    ", I believe that my " * 1000, ", I believe that I" + " " * 20000 + "can help your team", ", I feel my " * 1800,
+    "I feel we " * 2200, "and I feel my " * 1500, "I feel" + " " * 20000 + "we can ship it",
     # bullets that open with a verb: the demo model reads their tense
     "Built " + "x, and " * 2900, "Built the load and " * 1100, "Rebuilt " + "a" * 20000, "Cut " * 5000,
     "Document the checks " + "and coach " * 2000, "Promoted to " * 1700, "Build" + " " * 20000 + "the checks",
