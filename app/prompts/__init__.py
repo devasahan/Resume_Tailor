@@ -266,6 +266,16 @@ def parse_user(resume_text: str) -> str:
     return f"<resume_text>\n{resume_text.strip()}\n</resume_text>"
 
 
+def certificates_system() -> str:
+    """How the Base-resume reader's model reads a file uploaded to the Profile page's Certifications box (a certificate,
+    a list or a resume). Not a tailoring prompt: PROMPT_VERSION does not cover it."""
+    return _read("certificates_system.md")
+
+
+def certificates_user(file_text: str) -> str:
+    return f"<file_text>\n{file_text.strip()}\n</file_text>"
+
+
 def job_facts_system() -> str:
     return _read("job_facts_system.md")
 

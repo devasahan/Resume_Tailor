@@ -3,13 +3,16 @@
 A model does the extraction when one is chosen (the resume text IS sent to that provider). If none is
 chosen, or the model fails or the daily cost cap is reached, the rule-based parser runs instead. An
 upload is saved as read; the Profile page lists it with warnings, and a bad read is fixed by deleting
-it and uploading again (or choosing another reader in Settings).
+it and uploading again (or choosing another reader in Settings). Certificate files uploaded for the
+Certifications box are read the same way, by app/parsing/certificates.py with the helpers here.
 """
 from __future__ import annotations
 
 import io
 import re
 import zipfile
+from collections.abc import Callable
+from typing import Any
 
 import pdfplumber
 from docx import Document
@@ -96,33 +99,52 @@ def _paragraph_text(paragraph: Paragraph, styles: tuple[dict, tuple[bool, bool]]
     return f"• {text}" if drawn and not heading else text
 
 
+def file_kind(filename: str) -> str:
+    """'pdf', 'docx' or 'txt' (also for '.md' and a name without one), from the file's name; "" for any other."""
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    return {"pdf": "pdf", "docx": "docx", "txt": "txt", "md": "txt", "": "txt"}.get(ext, "")
+
+
+def pdf_text(data: bytes, *, page_text: Callable[[Any], str] | None = None, separator: str = "\n") -> str:
+    """The text of a PDF's first MAX_PDF_PAGES pages, each page's after `separator`; ValueError when it cannot be read.
+    `page_text` reads one page (pdfplumber's text when it is None)."""
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            return separator.join(page_text(page) if page_text else (page.extract_text() or "")
+                                  for page in pdf.pages[:MAX_PDF_PAGES])
+    except Exception as exc:
+        raise ValueError(f"Could not read the PDF: {exc}") from exc
+
+
+def open_docx(data: bytes):
+    """A DOCX file as python-docx reads it; ValueError when it cannot be read or expands into something huge (a DOCX
+    is a zip)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if sum(info.file_size for info in archive.infolist()) > MAX_UNZIPPED_BYTES:
+                raise ValueError("The DOCX expands to an unreasonable size.")
+        return Document(io.BytesIO(data))
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Could not read the DOCX: {exc}") from exc
+
+
 def extract_text(data: bytes, filename: str) -> str:
     if len(data) > MAX_BYTES:
         raise ValueError("File is larger than 5 MB.")
-    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
-    if ext == "pdf":
-        try:
-            with pdfplumber.open(io.BytesIO(data)) as pdf:
-                text = "\n".join((page.extract_text() or "") for page in pdf.pages[:MAX_PDF_PAGES])
-        except Exception as exc:
-            raise ValueError(f"Could not read the PDF: {exc}") from exc
-    elif ext == "docx":
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                if sum(info.file_size for info in archive.infolist()) > MAX_UNZIPPED_BYTES:
-                    raise ValueError("The DOCX expands to an unreasonable size.")
-            doc = Document(io.BytesIO(data))
-        except ValueError:
-            raise
-        except Exception as exc:
-            raise ValueError(f"Could not read the DOCX: {exc}") from exc
+    kind = file_kind(filename)
+    if kind == "pdf":
+        text = pdf_text(data)
+    elif kind == "docx":
+        doc = open_docx(data)
         styles = _list_styles(doc)
         lines = [_paragraph_text(p, styles) for p in doc.paragraphs]
         for table in doc.tables:  # some resumes keep contact info or dates in tables
             for row in table.rows:
                 lines.extend(cell.text for cell in row.cells)
         text = "\n".join(lines)
-    elif ext in ("txt", "md", ""):
+    elif kind == "txt":
         text = data.decode("utf-8", errors="replace")
     else:
         raise ValueError("Upload a PDF, DOCX or TXT file.")

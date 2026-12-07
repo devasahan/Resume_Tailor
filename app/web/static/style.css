@@ -252,6 +252,7 @@ table.jobs tr:hover td { background: none; }
 .cert-list summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .cert-list p { margin: 6px 0; }
 .cert-list textarea { min-height: 0; font-size: 13px; margin-bottom: 6px; }
+.cert-list .cert-notes { margin: 6px 0 0 18px; padding: 0; color: var(--warn); }
 .project-list { margin-top: 10px; }
 .project-list summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .project-list p { margin: 6px 0; }

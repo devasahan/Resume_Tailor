@@ -110,6 +110,14 @@ class Profile(BaseModel):
 
 
 # ---------------------------------------------------------------- what the model returns
+class CertificateFile(BaseModel):
+    """The certifications one uploaded file shows (a certificate, a list, or a resume's Certifications section), each
+    copied exactly as written; [] when it shows none."""
+    # The answer of the Base-resume reader's model for a file uploaded to the Profile page's Certifications box
+    # (app/parsing/certificates.py). The docstring above is part of its schema; this comment is not.
+    certifications: list[Certification]
+
+
 class JDAnalysis(BaseModel):
     company: str = ""  # hiring company as the JD names it; "" if it does not (default keeps older runs loadable)
     target_role: str

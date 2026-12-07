@@ -651,6 +651,12 @@ class FakeClient(LLMClient):
             data = self._cover_letter(ctx)
         elif schema_name == "profile":
             data = parse_resume_text(ctx.get("resume_text", "")).model_dump()
+        elif schema_name == "certificates":  # a file for the Profile page's Certifications box: read as the rules do
+            # imported here: that module imports the router, which imports this one
+            from ..parsing.certificates import read_certificate_text
+
+            rows = read_certificate_text(ctx.get("certificate_text", ""), ctx.get("person", ""))
+            data = {"certifications": [row.model_dump() for row in rows]}
         else:
             data = {}
         text = json.dumps(data)
