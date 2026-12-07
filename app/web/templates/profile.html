@@ -3,14 +3,21 @@
 {% block content %}
 <div class="page-head">
   <h1>Base resumes</h1>
-  <p class="sub">Upload a resume and it is saved. The app keeps only its fixed facts (name, contact details, employers with dates and work mode, education, certifications) and writes everything else for each job.</p>
+  <p class="sub">Upload a resume and it is saved.</p>
+  <details class="more"><summary>More</summary>
+    <p>The app keeps only its fixed facts (name, contact details, employers with dates and work mode, education,
+      certifications) and writes everything else for each job.</p>
+  </details>
 </div>
 
 <div class="panel">
-  <div class="drop" id="drop">
+  <div class="drop drop-row" id="drop">
     <div class="icon-box"><span class="icon i-upload" aria-hidden="true"></span></div>
-    <div class="drop-title">Drop resumes here</div>
-    <div class="small muted">PDF, DOCX or TXT, up to 5 MB each. You can add several at once.</div>
+    <div class="drop-text">
+      <div class="drop-title">Drop resumes here</div>
+      <div class="small muted">PDF, DOCX or TXT, up to 5 MB each. You can add several at once.</div>
+    </div>
+    <span class="drop-or muted" aria-hidden="true">or</span>
     <button class="primary" id="choose" type="button">Choose files</button>
     <input type="file" id="file" accept=".pdf,.docx,.txt" multiple class="hidden">
   </div>
@@ -39,6 +46,13 @@ function contactText(c) {
   return [c.email, c.phone, c.linkedin, c.github, c.website, c.location].filter(Boolean).join(' | ');
 }
 
+// A box's help text: its first sentence, then the rest behind More (a native details box, so the keyboard and screen
+// readers open it with no script)
+function helpText(first, rest) {
+  return [el('p', { class: 'small muted help', text: first }),
+    el('details', { class: 'more' }, el('summary', { text: 'More' }), el('p', { class: 'small muted', text: rest }))];
+}
+
 function resumeCard(r) {
   const p = r.profile, c = p.contact || {};
   const contact = contactText(c);
@@ -53,7 +67,7 @@ function resumeCard(r) {
       el('div', {},
         el('div', { class: 'resume-name', text: p.name }),
         el('div', { class: 'small muted', text: [r.filename || 'Saved profile', 'uploaded ' + when(r.created_at), r.read_with ? 'read with ' + r.read_with : ''].filter(Boolean).join(' · ') })),
-      el('div', { class: 'row' },
+      el('div', { class: 'row actions' },
         el('a', { class: 'btn small primary', href: `/tailor?resume=${r.id}`, text: 'Tailor with this' }),
         el('button', { class: 'small danger', type: 'button', onclick: remove, text: 'Delete' }))),
     line,
@@ -64,11 +78,8 @@ function resumeCard(r) {
     p.education.length ? el('div', { class: 'small' }, el('strong', { text: 'Education: ' }),
       p.education.map(e => [degreeText(e), e.school, e.location, [e.start, e.end].filter(Boolean).join(' - ')]
         .filter(Boolean).join(' | ')).join('; ')) : null,
-    linksBox(r, line),
-    projectsBox(r),
-    educationBox(r),
-    certificationsBox(r),
-    r.warnings.length ? notice('warn', 'Check:', r.warnings) : null);
+    r.warnings.length ? notice('warn', 'Check:', r.warnings) : null,
+    el('div', { class: 'resume-boxes' }, linksBox(r, line), projectsBox(r), educationBox(r), certificationsBox(r)));
 }
 
 // The person's links as new resumes and cover letters print them, each a link (the admin's only, for now): LinkedIn,
@@ -120,12 +131,12 @@ function linksBox(r, line) {
     finally { save.disabled = false; }
   });
   return el('details', { class: 'link-list', 'data-resume': r.id }, summary,
-    el('p', { class: 'small muted', text: 'Your LinkedIn, GitHub and website, as new resumes and cover letters print '
-      + 'them, each a link. What the upload read is filled in: type, change or clear any of them. LinkedIn takes a '
-      + 'linkedin.com address, GitHub a github.com or gitlab.com one, and Website any other site of yours.' }),
+    helpText('Your LinkedIn, GitHub and website, as new resumes and cover letters print them, each a link.',
+      'What the upload read is filled in: type, change or clear any of them. LinkedIn takes a linkedin.com address, '
+      + 'GitHub a github.com or gitlab.com one, and Website any other site of yours.'),
     el('div', { class: 'link-fields' }, LINK_FIELDS.map(([key, name]) =>
       el('label', {}, el('span', { text: name }), inputs[key]))),
-    el('div', { class: 'row' }, save, status));
+    el('div', { class: 'row actions' }, save, status));
 }
 
 // A certification's dates as printed: 'Mar 2023 - Mar 2026', 'Feb 2020', 'Expires Mar 2026'
@@ -194,13 +205,13 @@ function certificationsBox(r) {
   });
   const summary = el('summary', { text: `Certifications you have passed (${certs.length})` });
   return el('details', { class: 'cert-list', 'data-resume': r.id, open: reading }, summary,
-    el('p', { class: 'small muted', text: 'Paste the certifications this person has passed, one per line: name | issuer | date earned - date it expires (rows copied from a table work too). '
-      + (CERTIFICATIONS_ON ? 'For each job, the 2 or 3 that fit it best (3 at most) are put on the resume automatically, before Education, with their dates. ' : '')
-      + 'An expired one is never printed. List only exams that were really passed: employers check them.' }),
+    helpText('Paste the certifications this person has passed, one per line: name | issuer | date earned - date it expires (rows copied from a table work too). ',
+      '' + (CERTIFICATIONS_ON ? 'For each job, the 2 or 3 that fit it best (3 at most) are put on the resume automatically, before Education, with their dates. ' : '')
+      + 'An expired one is never printed. List only exams that were really passed: employers check them.'),
     switchNote(),
     el('p', { class: 'small muted', text: 'Or upload your certificates (PDF or Word files with text): what is read is '
       + 'added here for you to check and save.' }),
-    box, expiredNote, el('div', { class: 'row' }, save, upload, pick, status),
+    box, expiredNote, el('div', { class: 'row actions' }, save, upload, pick, status),
     el('ul', { class: 'small cert-notes', hidden: true }));
 }
 
@@ -293,11 +304,14 @@ function projectsBox(r) {
     finally { save.disabled = false; }
   });
   return el('details', { class: 'project-list', 'data-resume': r.id }, summary,
-    el('p', { class: 'small muted', text: 'For each employer, list the products and projects you really worked on there; dates help. You can paste your notes as they are: links and lists of sources are left out. The AI writes that job\'s bullets about this work: what you built or ran for it, how, and what changed. The notes themselves are never printed.' }),
+    helpText('For each employer, list the products and projects you really worked on there; dates help.',
+      'You can paste your notes as they are: links and lists of sources are left out. The AI writes that job\'s '
+      + 'bullets about this work: what you built or ran for it, how, and what changed. The notes themselves are never '
+      + 'printed.'),
     jobs.map((job, i) => el('label', { class: 'project' },
       el('span', { class: 'small' }, el('strong', { text: job.name }), ` · ${job.start || '?'} - ${job.end || 'Present'}`),
       areas[i])),
-    el('div', { class: 'row' }, save, status));
+    el('div', { class: 'row actions' }, save, status));
 }
 
 // The degree as a new resume prints it, by the same rules as app/render/pdf.py degree_text: 'B.S. in Computer Science';
@@ -371,10 +385,12 @@ function educationBox(r) {
   });
   return el('details', { class: 'education-list', 'data-resume': r.id },
     el('summary', { text: `Education (${schools.length})` }),
-    el('p', { class: 'small muted', text: "Write the degree exactly as on your diploma (for example B.S. or Bachelor of Science) and the school's town (for example St. Louis, MO). New resumes print it as 'B.S. in Computer Science · School · St. Louis, MO'." }),
+    helpText('Write the degree exactly as on your diploma (for example B.S. or Bachelor of Science) and the school\'s '
+      + 'town (for example St. Louis, MO).',
+      "New resumes print it as 'B.S. in Computer Science · School · St. Louis, MO'."),
     rows.map(inputs => el('div', { class: 'education-row' }, EDUCATION_FIELDS.map(([key, label]) =>
       el('label', {}, el('span', { text: label.replace(/ \(.*\)$/, '') }), inputs[key])))),
-    el('div', { class: 'row' }, save, status));
+    el('div', { class: 'row actions' }, save, status));
 }
 
 async function load() {

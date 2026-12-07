@@ -31,7 +31,23 @@
       {% endif %}
     </div>
   </header>
-  <main>{% block content %}{% endblock %}</main>
+  <main>
+    {% if user and active in ("profile", "tailor") %}
+    <ol class="flow" aria-label="Steps">
+      {% for href, number, label, key in [("/profile", 1, "Add your resume", "profile"),
+                                          ("/tailor", 2, "Tailor to a job", "tailor"), (None, 3, "Download", None)] %}
+      <li>
+        {%- if href %}<a href="{{ href }}"{% if active == key %} aria-current="step"{% endif %}>
+        {%- else %}<span class="flow-step">{% endif -%}
+        <span class="n" aria-hidden="true">{{ number }}</span>
+        <span><span class="sr-only">Step {{ number }}: </span>{{ label }}</span>
+        {%- if href %}</a>{% else %}</span>{% endif -%}
+      </li>
+      {% endfor %}
+    </ol>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
   <footer>AI-drafted content. Check every title, skill and number before you send a resume.{% if user and user.is_admin %} Resume text is sent only to the models chosen in Settings.{% endif %}</footer>
   <script src="/static/app.js?v={{ asset_version }}"></script>
   {% block scripts %}{% endblock %}

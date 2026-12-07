@@ -3,16 +3,23 @@
 {% block content %}
 <div class="page-head">
   <h1>History</h1>
-  <p class="sub" id="sub">Every click on a Download button, by every account, grouped by day in Texas time (Arlington). Previews are not counted. Type part of a company or job title to find a job; each row links to its job post (Job link) and opens its resume, cover letter and job description.</p>
+  <p class="sub" id="sub">Every click on a Download button, by every account, grouped by day in Texas time
+    (Arlington).</p>
+  <details class="more"><summary>More</summary>
+    <p>Previews are not counted. Type part of a company or job title to find a job; each row links to its job post
+      (Job link) and opens its resume, cover letter and job description.</p>
+  </details>
 </div>
 <div class="panel">
-  <div class="row">
-    <label for="account" style="margin:0">Account</label>
-    <select id="account" style="width:auto"><option value="">All accounts</option></select>
-    <label for="company" style="margin:0">Company</label>
-    <input id="company" type="text" list="companies" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Any company" style="width:13em">
-    <label for="role" style="margin:0">Job title</label>
-    <input id="role" type="text" list="roles" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Any job title" style="width:13em">
+  <div class="row filters">
+    <div class="filter"><label for="account">Account</label>
+      <select id="account"><option value="">All accounts</option></select></div>
+    <div class="filter"><label for="company">Company</label>
+      <input id="company" type="text" list="companies" maxlength="200" autocomplete="off" spellcheck="false"
+        placeholder="Any company"></div>
+    <div class="filter"><label for="role">Job title</label>
+      <input id="role" type="text" list="roles" maxlength="200" autocomplete="off" spellcheck="false"
+        placeholder="Any job title"></div>
     <button type="button" class="link-btn" id="clear">Clear</button>
   </div>
   <datalist id="companies"></datalist><datalist id="roles"></datalist>
@@ -105,7 +112,7 @@ function day(group, open, today, partial) {  // partial: older downloads of this
       el('span', { class: 'day-meta', title: 'Each tailored job counted once, however often it was downloaded; and what those jobs cost',
         text: `${counted(count.resume, 'resume', more)} · ${counted(count.cover_letter, 'cover letter', more)} · ${money(dayCost(group.items))}`
           + (partial ? ' (older ones not shown)' : '') })),
-    el('div', { class: 'table-wrap' }, el('table', { class: 'wide' },
+    el('div', { class: 'table-wrap' }, el('table', { class: 'wide zebra' },
       el('thead', {}, el('tr', {}, ['Time', 'Account', 'Resume of', 'Company', 'Job title', 'Job link', 'File', 'Model', 'Cost', 'Open'].map(h => el('th', { text: h })))),
       el('tbody', {}, group.items.map(row)))));
 }

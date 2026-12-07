@@ -84,10 +84,51 @@ header.top :focus-visible { outline-color: #fff; }
 .panel, .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .panel { padding: 20px; margin-bottom: 18px; }
 .card { padding: 16px 18px; }
-.card-title { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700; margin: 0 0 14px; }
+.card-title { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; margin: 0 0 12px; }
 .card-title label { margin: 0; font-size: inherit; font-weight: inherit; }
 .step-num { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-text); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex: none; }
+.panel > h2:first-child { margin-bottom: 10px; }
 @media (max-width: 600px) { .panel { padding: 16px; } }
+
+/* ------------------------------------------------------------------ shared rows and help text */
+/* A row of buttons: the same gaps everywhere; a status line after them takes the rest of the row, or wraps below. */
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.actions > span:not(.icon) { flex: 1 1 14em; min-width: 0; }
+/* Long help: the first sentence shows, the rest opens with More (a native details box: keyboard and screen readers). */
+p.help { margin: 0 0 2px; }
+details.more { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+details.more > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer;
+  color: var(--accent); font-size: 13px; font-weight: 600; padding: 1px 4px; margin-left: -4px; border-radius: 6px; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::after { content: ""; width: 6px; height: 6px; border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); transition: transform .15s; }
+details.more[open] > summary::after { transform: translateY(1px) rotate(-135deg); }
+details.more > summary:hover { background: var(--accent-soft); }
+details.more > p { margin: 4px 0 0; }
+.sub + details.more { max-width: 780px; margin: 2px 0 0; font-size: 14px; }
+
+/* ------------------------------------------------------------------ steps bar (Profile and Tailor) */
+.flow { list-style: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 22px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+  font-size: 14px; }
+.flow li { display: flex; align-items: center; gap: 4px; }
+.flow li + li::before { content: ""; width: 24px; height: 2px; border-radius: 2px; background: var(--line-strong);
+  margin: 0 4px; }
+.flow a, .flow .flow-step { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px;
+  border-radius: 9px; color: var(--muted); text-decoration: none; font-weight: 600; }
+.flow a:hover { background: var(--row-hover); color: var(--text); }
+.flow .n { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line-strong); display: inline-flex;
+  align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex: none; }
+.flow [aria-current] { background: var(--accent-soft); color: var(--text); }
+.flow [aria-current] .n { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+@media (max-width: 600px) {
+  .flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-bottom: 18px;
+    font-size: 12.5px; }
+  .flow li + li::before { display: none; }
+  .flow li, .flow a, .flow .flow-step { width: 100%; }
+  .flow a, .flow .flow-step { flex-direction: column; gap: 4px; padding: 6px 4px; text-align: center;
+    line-height: 1.25; }
+}
 
 /* ------------------------------------------------------------------ forms */
 label { display: block; font-weight: 600; font-size: 13.5px; margin: 12px 0 6px; }
@@ -172,7 +213,16 @@ details.day[open] > summary { border-bottom: 1px solid var(--line); }
 .totals { margin: 14px 0 0; font-size: 15px; }
 .totals:empty { display: none; }
 .day-meta { margin-left: auto; color: var(--muted); font-weight: 500; font-size: 13.5px; text-align: right; }
-details.day .table-wrap { padding: 0 8px 4px; }
+details.day .table-wrap { padding: 0 8px 4px; max-height: min(75vh, 720px); overflow: auto; }
+details.day th { position: sticky; top: 0; z-index: 1; box-shadow: inset 0 -1px 0 var(--line); }
+table.zebra tbody tr:nth-child(even) td { background: var(--bg); }
+table.zebra tbody tr:hover td { background: var(--row-hover); }
+.filters { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 14px; }
+.filters #clear { align-self: flex-end; }
+.filters label { margin: 0 0 4px; line-height: 20px; }
+.filters .filter { flex: 1 1 13em; min-width: 0; max-width: 18em; }
+.filters .filter input, .filters .filter select { width: 100%; height: 44px; }
+@media (max-width: 600px) { .filters .filter { max-width: none; } }
 
 /* ------------------------------------------------------------------ log in, sign up, account */
 .auth { max-width: 440px; margin: 28px auto; }
@@ -188,6 +238,17 @@ details.day .table-wrap { padding: 0 8px 4px; }
 
 /* ------------------------------------------------------------------ profile */
 .drop { border: 2px dashed var(--line-strong); border-radius: var(--radius); padding: 36px 16px; text-align: center; background: var(--bg); display: flex; flex-direction: column; gap: 8px; align-items: center; transition: border-color .15s, background-color .15s; }
+.drop.drop-row { flex-direction: row; flex-wrap: wrap; text-align: left; gap: 10px 14px; padding: 14px 16px; }
+.drop.drop-row .icon-box { width: 44px; height: 44px; border-radius: 12px; margin: 0; }
+.drop.drop-row .icon-box .icon { width: 22px; height: 22px; }
+.drop.drop-row .drop-text { flex: 1 1 12em; min-width: 0; }
+@media (max-width: 600px) {
+  .drop.drop-row .drop-or { display: none; }
+  .drop.drop-row button { width: 100%; }
+}
+.drop.drop-row .drop-title { font-size: 16px; }
+.drop.drop-row button { margin: 0; }
+.drop-or { font-size: 14px; }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
 .drop .icon-box { margin-bottom: 4px; }
 .drop-title { font-weight: 700; font-size: 17px; }
@@ -195,11 +256,27 @@ details.day .table-wrap { padding: 0 8px 4px; }
 .upload { margin: 8px 0; font-size: 14px; display: flex; align-items: center; } .upload .notice { margin: 0; flex: 1; }
 .section-head { display: flex; align-items: baseline; gap: 8px; margin: 28px 0 12px; }
 .section-head h2 { margin: 0; }
-#list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
+#list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.card.resume { padding: 18px 20px; }
+.card.resume > * { min-width: 0; }
+.resume-boxes { margin-top: 12px; display: grid; gap: 8px; align-content: start; }
+.resume-boxes > details { margin: 0; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+  background: var(--panel); }
+.resume-boxes > details[open] { padding-bottom: 12px; }
+.resume-boxes > details > summary { padding: 2px 0; }
+.resume-boxes .actions { margin-top: 8px; }
+/* wide screens: the facts (contact, employers, education) on the left, the boxes on the right */
+@media (min-width: 900px) {
+  .card.resume { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    grid-template-rows: repeat(5, auto) 1fr; column-gap: 28px; align-items: start; }
+  .card.resume > .resume-head { grid-column: 1 / -1; grid-row: 1; }
+  .card.resume > :not(.resume-head):not(.resume-boxes) { grid-column: 1; }
+  .card.resume > .resume-boxes { grid-column: 2; grid-row: 2 / -1; margin-top: 0; }
+}
 .card.resume .resume-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; margin-bottom: 8px; flex-wrap: wrap; }
 .resume-name { font-weight: 700; font-size: 17px; }
-table.jobs { margin: 10px 0; font-size: 13.5px; }
-table.jobs td { padding: 6px 8px 6px 0; }
+table.jobs { margin: 10px 0; font-size: 13.5px; width: auto; max-width: 100%; }
+table.jobs td { padding: 6px 16px 6px 0; }
 table.jobs td:nth-child(2) { white-space: nowrap; }
 table.jobs tr:hover td { background: none; }
 
@@ -284,3 +361,8 @@ table.jobs tr:hover td { background: none; }
 .tabs button.on, .tabs button.on:hover:not(:disabled) { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(16, 24, 40, .14); }
 iframe.pdf { display: block; width: 100%; height: 820px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 @media (max-width: 600px) { iframe.pdf { height: 70vh; } }
+
+/* ------------------------------------------------------------------ settings */
+input.short { max-width: 12em; }
+.save-bar { padding: 14px 20px; }
+.switches label { align-items: center; }
