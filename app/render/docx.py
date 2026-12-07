@@ -1,9 +1,10 @@
 """DOCX export (editable copy), in the PDF's look: Inter (Word shows Arial where Inter is not installed), the same
 sizes, colours, gaps and order, from the same helpers. Plain paragraphs, tab stops and the built-in bullet style: no
 tables or text boxes. Word paginates the resume itself; keep-with-next and keep-together ask it to break pages the way
-the PDF does. SemiBold and Bold text is bold here, Medium text regular: Word knows bold or not. The contact line's
-email, LinkedIn, GitHub and website are real hyperlinks, in the line's gray (no blue underline), as they are links on
-the PDF."""
+the PDF does, and a two-page resume's planned break (FitStyle.break_before_job: page 2 starts at the third job) is a
+page break before that job's line. SemiBold and Bold text is bold here, Medium text regular: Word knows bold or not. The
+contact line's email, LinkedIn, GitHub and website are real hyperlinks, in the line's gray (no blue underline), as they
+are links on the PDF."""
 from __future__ import annotations
 
 import math
@@ -59,9 +60,11 @@ from .pdf import (
     certification_dates,
     certification_runs,
     contact_runs,
+    education_dates,
     education_runs,
     fit_size,
     fmt_dates,
+    page_break_job,
     person_name,
     skills_column,
     split_job_line,
@@ -316,32 +319,41 @@ def resume_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> by
     _skills(doc, resume, body, width, unit, style.inline_skills)
 
     _heading(doc, "EXPERIENCE", body, width, unit)
+    page_two = page_break_job(style, len(resume.experience))
     for index, exp in enumerate(resume.experience):
         company = p.companies[exp.company_index]
         dates = fmt_dates(company.start, company.end)
         room = width - (text_width(dates, REGULAR, DATE_SIZE * body) + DATE_GAP * body if dates else 0.0)
         left, rest = split_job_line(company, exp.job_title, JOB_SIZE * body, room)
         row = _row(doc, left, dates, width, JOB_SIZE * body, body, rest)
-        row.paragraph_format.space_before = Pt(JOB_GAP * unit if index else 0.0)
+        row.paragraph_format.space_before = Pt(JOB_GAP * unit if index and index != page_two else 0.0)
+        if index == page_two:  # page 2 starts here, at its top, as on the PDF
+            row.paragraph_format.page_break_before = True
         row.paragraph_format.space_after = Pt(BULLETS_GAP * unit if exp.bullets else 0.0)
         row.paragraph_format.keep_with_next = True  # a job's line stays with its first bullet
         for number, bullet in enumerate(exp.bullets):
             _bullet(doc, bullet, body, last=number == len(exp.bullets) - 1, unit=unit, whole_job=bool(style.layout))
 
-    if p.education:
+    def education() -> None:
         _heading(doc, "EDUCATION", body, width, unit)
         for index, edu in enumerate(p.education):
-            row = _row(doc, education_runs(edu, style.layout), fmt_dates(edu.start, edu.end), width, body, body)
+            row = _row(doc, education_runs(edu, style.layout), education_dates(edu, style.layout), width, body, body)
             row.paragraph_format.space_before = Pt(ENTRY_GAP * unit if index else 0.0)
             row.paragraph_format.keep_with_next = bool(edu.details)
             if edu.details:
                 doc.add_paragraph().add_run(edu.details)
 
-    if resume.certifications:  # only ones the person has, best for the job first
+    def certifications() -> None:  # only ones the person has, best for the job first
         _heading(doc, "CERTIFICATIONS", body, width, unit)
         for index, cert in enumerate(resume.certifications):
             row = _row(doc, certification_runs(cert), certification_dates(cert), width, body, body)
             row.paragraph_format.space_before = Pt(ENTRY_GAP * unit if index else 0.0)
+
+    # since the two-page layout Certifications come before Education; before it, after (as on the PDF)
+    sections = [(resume.certifications, certifications), (p.education, education)]
+    for entries, draw in sections if style.layout >= 2 else sections[::-1]:
+        if entries:
+            draw()
 
     buffer = BytesIO()
     doc.save(buffer)

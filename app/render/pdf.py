@@ -16,9 +16,11 @@ values (FitStyle.inline_skills), so a very large skills section does too.
 
 The code is a small typesetter: measure text, wrap it into lines, draw the lines top to bottom. Drawing in reading order
 also gives a clean text layer for ATS extraction. A page break never splits a bullet, and never leaves a section heading
-or a job line alone at the bottom of a page. Laying out needs no fonts (text widths come from the font tables,
-text_width): a sheet notes what to draw, and only the file made (Sheet.finish) loads the fonts and draws it, so a size
-that is only tried (a fit step, a cover letter size) costs no font load.
+or a job line alone at the bottom of a page. A resume made since the two-page layout (FitStyle.layout 2) prints its
+Certifications before Education and only the graduation date on an education row, and a two-page one for a career of 5
+or more jobs starts page 2 at its third job (FitStyle.break_before_job). Laying out needs no fonts (text widths come
+from the font tables, text_width): a sheet notes what to draw, and only the file made (Sheet.finish) loads the fonts
+and draws it, so a size that is only tried (a fit step, a cover letter size) costs no font load.
 
 The latest resume PDFs are kept in memory (remember_resume_pdf), so the preview and the downloads that follow a run
 serve the file its job made instead of laying the resume out again. A cover letter's PDF is kept the same way once its
@@ -48,6 +50,7 @@ try:
 except ImportError:  # an fpdf2 without it has nothing to forget
     SubsetMap = None
 
+from ..pipeline.facts import CURRENT
 from ..schemas import (
     EMAIL_RE,
     Certification,
@@ -240,6 +243,17 @@ def fmt_dates(start: str, end: str) -> str:
     if start and end:
         return f"{start} – {end}"
     return start or end or ""
+
+
+def education_dates(edu: Education, layout: int = 0) -> str:
+    """An education row's dates on the right. Since the two-page layout (`layout` 2): only the graduation date, as
+    written ('May 2020', or '2020' when only the year is known), and nothing when there is none (a start date alone
+    is no graduation date); a study still going on ('Present') keeps its range ('Aug 2024 – Present'). Before it (0
+    and 1): the range, 'Aug 2016 – May 2020'."""
+    end = edu.end.strip().lower().rstrip(".")
+    if layout < 2 or (end and end in CURRENT):
+        return fmt_dates(edu.start, edu.end)
+    return edu.end
 
 
 # ---------------------------------------------------------------------- measuring
@@ -472,6 +486,9 @@ class Sheet:
         self.text_x = TEXT_INDENT * size  # a bullet's text, in points from the left margin
         self.bullet_x = MARKER_END * size - text_width("• ", REGULAR, size)  # its marker: "• " ends at MARKER_END
         self._wraps: dict[tuple, list[Line]] = {}  # the keep rules measure a block before drawing it
+        # the page each job of a resume starts on, in order (resume_sheet): the two-page plan and its trimming read
+        # where the page break falls without making the file (app/pipeline/page_fit.py)
+        self.job_pages: list[int] = []
 
     # ------------------------------------------------------------------ measuring and wrapping
     def measure(self, text: str, weight: str, size: float, tracking: float = 0.0) -> float:
@@ -568,14 +585,23 @@ class Sheet:
     # ------------------------------------------------------------------ drawing
     def _ensure(self, height: float) -> None:
         if self.y + height > self.bottom + 0.01:
-            self.pdf.add_page()
-            self._notes.append(("page",))
-            self.y = self.top
+            self._new_page()
+
+    def _new_page(self) -> None:
+        self.pdf.add_page()
+        self._notes.append(("page",))
+        self.y = self.top
 
     def keep(self, height: float) -> None:
         """Start a new page unless the next `height` points fit on this one (never more than a page body, so a
         block taller than a page cannot cause an empty page)."""
         self._ensure(min(height, self.bottom - self.top))
+
+    def page_break(self) -> None:
+        """Start a new page now, unless nothing is drawn on this one yet (a planned break: the job that starts page 2
+        of a two-page resume, FitStyle.break_before_job)."""
+        if self.y > self.top + 0.01:
+            self._new_page()
 
     def _draw(self, line: Line, x: float, y: float, size: float, height: float) -> None:
         """Note a line to draw from (x, y) on the current page (finish() draws it), and a link over each stretch of it
@@ -1062,19 +1088,23 @@ def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> S
             start += BULLET_GAP * unit * (len(kept) - 1)
         jobs.append((left, rest, dates, exp.bullets, start))
     sheet.heading("EXPERIENCE", keep=jobs[0][4] if jobs else 0.0)
+    page_two = page_break_job(style, len(jobs))
     for index, (left, rest, dates, bullets, start) in enumerate(jobs):
         sheet.space(JOB_GAP * unit if index else 0.0)
+        if index == page_two:
+            sheet.page_break()  # the planned break: page 1 holds only the jobs before it
         sheet.keep(start)  # a job line never sits alone at the bottom of a page (layout 1: a job is never split)
+        sheet.job_pages.append(sheet.pdf.page)
         sheet.row(left, dates, rest, JOB_SIZE * size)
         if bullets:
             sheet.space(BULLETS_GAP * unit)
         for number, bullet in enumerate(bullets):
             sheet.bullet(bullet, after=BULLET_GAP * unit if number < len(bullets) - 1 else 0.0)
 
-    if p.education:
+    def education() -> None:
         entries = []
         for edu in p.education:
-            left, dates = education_runs(edu, style.layout), fmt_dates(edu.start, edu.end)
+            left, dates = education_runs(edu, style.layout), education_dates(edu, style.layout)
             extra = [Run(edu.details)] if edu.details else []
             height = sheet.row_height(left, dates) + (sheet.para_height(extra) if extra else 0.0)
             entries.append((left, dates, extra, height))
@@ -1086,7 +1116,7 @@ def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> S
             if extra:
                 sheet.para(extra)
 
-    if resume.certifications:  # only ones the person has, best for the job first
+    def certifications() -> None:  # only ones the person has, best for the job first
         rows = [(certification_runs(cert), certification_dates(cert)) for cert in resume.certifications]
         heights = [sheet.row_height(left, dates) for left, dates in rows]
         sheet.heading("CERTIFICATIONS", keep=heights[0])
@@ -1094,7 +1124,21 @@ def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> S
             sheet.space(ENTRY_GAP * unit if index else 0.0)
             sheet.keep(height)
             sheet.row(left, dates)
+
+    # since the two-page layout Certifications come before Education; before it, after
+    sections = [(resume.certifications, certifications), (p.education, education)]
+    for entries, draw in sections if style.layout >= 2 else sections[::-1]:
+        if entries:
+            draw()
     return sheet
+
+
+def page_break_job(style: FitStyle, jobs: int) -> int:
+    """The place in the experience of the job that starts a new page (FitStyle.break_before_job: 2, the third job, for
+    a two-page resume of 5 or more jobs since the two-page layout), or -1 for none (an older layout, a one-page
+    resume, or a break past the last of the `jobs`). The PDF and the Word copy break there."""
+    place = style.break_before_job if style.layout >= 2 else 0
+    return place if 0 < place < jobs else -1
 
 
 # ---------------------------------------------------------------------- recent resume PDFs

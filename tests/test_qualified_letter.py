@@ -284,8 +284,8 @@ def test_the_prompts_example_passes_the_letters_own_checks():
     assert not BRACKET_BASE.search(EXAMPLE) and rules.letter_fixes([EXAMPLE]) == [EXAMPLE]
 
 
-def test_the_prompt_version_is_v48_for_the_new_letter():
-    assert prompts.PROMPT_VERSION == "v48"
+def test_the_prompt_version_is_v49_with_the_new_letter():
+    assert prompts.PROMPT_VERSION == "v49"
 
 
 # ------------------------------------------------------------------ what the letter is written from

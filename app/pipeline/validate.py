@@ -828,13 +828,14 @@ def names_credential(text: str, term: str, confirmed: bool = False) -> bool:
 
 
 def resolve_certifications(
-    profile: Profile, picks: list[CertificationPick], today=None
+    profile: Profile, picks: list[CertificationPick], today=None, most: int = MAX_CERTIFICATIONS
 ) -> tuple[list[Certification], list[CertificationChoice]]:
     """(printed, rows) for the model's picks. A pick is one of the person's own when its number points at one of
     their certifications, or when its name is one of theirs in another spelling: that certification is then printed
     exactly as the person wrote it, with its dates. One of theirs that has expired is never printed (nor shown).
     Any other pick is a row the person can tick on the Tailor page, never printed on its own. Duplicates go; at
-    most MAX_CERTIFICATIONS rows, in the model's order (best first)."""
+    most MAX_CERTIFICATIONS rows, in the model's order (best first), and at most `most` printed (3 for a new run,
+    PRINTED_CERTIFICATIONS; a run saved before printed up to 4)."""
     own = profile.certifications
     rows: list[CertificationChoice] = []
     for pick in picks:
@@ -857,13 +858,14 @@ def resolve_certifications(
         rows.append(row)
         if len(rows) == MAX_CERTIFICATIONS:
             break
-    return printed_certifications(rows), rows
+    return printed_certifications(rows, most), rows
 
 
-def printed_certifications(rows: list[CertificationChoice]) -> list[Certification]:
-    """What the resume prints for these rows: the ones the person has, best first."""
+def printed_certifications(rows: list[CertificationChoice], most: int = MAX_CERTIFICATIONS) -> list[Certification]:
+    """What the resume prints for these rows: the ones the person has, best first, at most `most` (the run's layout's:
+    schemas.most_certifications, 3 since the two-page layout, 4 before)."""
     return [Certification(name=r.name, issuer=r.issuer, year=r.year, expires=r.expires)
-            for r in rows if r.have][:MAX_CERTIFICATIONS]
+            for r in rows if r.have][:most]
 
 
 def change_certifications(profile: Profile, added: list[Certification], dropped: list[str]) -> None:

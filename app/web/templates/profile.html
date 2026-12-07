@@ -146,8 +146,8 @@ function switchNote() {
       el('a', { href: '/settings', text: 'Switch it on in Settings' }), '.');
 }
 
-// The certifications this person has passed. While the Certifications section is on, the best ones that fit each job
-// (up to 4) are printed; while it is off, the list is only kept here for later.
+// The certifications this person has passed. While the Certifications section is on, the 2 or 3 that fit each job best
+// (3 at most) are printed; while it is off, the list is only kept here for later.
 function certificationsBox(r) {
   let certs = r.profile.certifications || [];  // as shown: the save is refused if it changed since (another tab)
   const box = el('textarea', { rows: Math.min(12, Math.max(4, certs.length + 1)), maxlength: 20000, spellcheck: 'false',
@@ -182,7 +182,7 @@ function certificationsBox(r) {
   const summary = el('summary', { text: `Certifications you have passed (${certs.length})` });
   return el('details', { class: 'cert-list', 'data-resume': r.id }, summary,
     el('p', { class: 'small muted', text: 'Paste the certifications this person has passed, one per line: name | issuer | date earned - date it expires (rows copied from a table work too). '
-      + (CERTIFICATIONS_ON ? 'For each job, the best ones that fit, up to 4, are put on the resume automatically, after Education, with their dates. ' : '')
+      + (CERTIFICATIONS_ON ? 'For each job, the 2 or 3 that fit it best (3 at most) are put on the resume automatically, before Education, with their dates. ' : '')
       + 'An expired one is never printed. List only exams that were really passed: employers check them.' }),
     switchNote(),
     box, expiredNote, el('div', { class: 'row' }, save, status));

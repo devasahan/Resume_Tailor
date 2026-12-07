@@ -73,7 +73,9 @@
       <div id="cert-note"></div>
       <div class="certs hidden" id="certs">
         <h3 class="certs-title">Certifications for this job</h3>
-        <p class="small muted">The AI picked the best certifications for this job. Tick the ones you have: only ticked ones are on your resume, and they are remembered for your next jobs with this resume.</p>
+        <p class="small muted">The AI picked the best certifications for this job. Tick the ones you have: only
+          ticked ones are on your resume (3 at most, in this order), and they are remembered for your next jobs
+          with this resume.</p>
         <div class="cert-rows" id="cert-rows"></div>
       </div>
       <div class="preview-bar hidden" id="toggles">
@@ -304,7 +306,7 @@ function timingLine(run, pageMs) {
   return parts.join(' · ');
 }
 
-// The AI's picks for this job, each with an "I have it" tick: only ticked ones are printed on the resume.
+// The AI's picks for this job, each with an "I have it" tick: only ticked ones are printed on the resume (the first 3).
 function showCertifications(run) {
   const rows = run.certifications || [];
   $('#certs').classList.toggle('hidden', !rows.length);

@@ -1,7 +1,8 @@
 """Certifications: the AI picks the 4 best for each job, and only the ones the person has are ever printed.
 
 A pick that is one of the person's own (read from their resume, or ticked "I have it" on the Tailor page) is
-printed under CERTIFICATIONS, after EDUCATION. Every other pick is only a suggestion on the Tailor page.
+printed under CERTIFICATIONS, before EDUCATION, 3 at most (after it, up to 4, in a run made before the two-page
+layout). Every other pick is only a suggestion on the Tailor page.
 Certification names never appear in the headline, summary, skills or bullets, so unticking really takes one off.
 All of this needs Settings > Certifications section on (it is off by default), so these tests switch it on;
 test_certification_switch.py covers the switch itself.
@@ -357,7 +358,8 @@ def test_a_demo_run_prints_only_the_persons_own(router, db, certified):
         ("Microsoft Certified: Azure Solutions Architect Expert", False)]
     assert result.resume.certifications == [AWS, CSM] and result.resume.profile == certified
     text = text_of(render_resume_pdf(result.resume, result.style)[0])
-    assert text.index("EDUCATION") < text.index("CERTIFICATIONS") < text.index("Scrum Alliance")
+    # before Education since the two-page layout (prompt v49)
+    assert text.index("CERTIFICATIONS") < text.index("Scrum Alliance") < text.index("EDUCATION")
     assert "Databricks" not in text and "Azure Solutions Architect" not in text
     words = [p.text.strip() for p in Document(io.BytesIO(resume_docx(result.resume, result.style))).paragraphs]
     assert words[words.index("CERTIFICATIONS") + 1] == f"{AWS.name} · Amazon Web Services\t2023"
@@ -388,7 +390,7 @@ def test_a_tick_that_needs_room_removes_the_fewest_bullets(certified):
 
 # ------------------------------------------------------------------ prompts
 def test_the_prompts_list_the_persons_certifications_and_the_rule():
-    assert PROMPT_VERSION == "v48"
+    assert PROMPT_VERSION == "v49"
     system = tailor_system()
     assert "CERTIFICATIONS: `certifications` lists the 4 certifications that best support this application" in system
     assert "never name one in the headline, the summary, the skills or the bullets" in system
@@ -508,10 +510,10 @@ def test_unticking_brings_back_the_bullets_a_tick_removed(client, monkeypatch):
     given, cut = [], []
     real_refit = main.refit
 
-    async def tight_refit(resume, paper, *args):  # as if 4 certifications needed one bullet more removed
+    async def tight_refit(resume, paper, *args):  # as if 3 certifications (the most printed) needed one bullet more
         given.append([len(e.bullets) for e in resume.experience])
         fitted = await real_refit(resume, paper, *args)
-        if len(resume.certifications) < 4:
+        if len(resume.certifications) < 3:
             return fitted
         trimmed = fitted[0].model_copy(deep=True)
         longest = max(trimmed.experience, key=lambda exp: len(exp.bullets))
@@ -610,7 +612,8 @@ def test_pasted_certifications_are_printed_without_asking(client):
     assert len(saved.json()["resume"]["profile"]["certifications"]) == 7
     run = tailor(client, profile_id=resume_id).json()
     printed = [c["name"] for c in run["resume"]["certifications"]]
-    assert len(printed) == 4 and all(r["have"] for r in run["certifications"])  # nothing to tick
+    # the 3 a resume prints (prompt v49), all their own, with nothing to tick; the 4th row is a suggestion
+    assert len(printed) == 3 and [r["have"] for r in run["certifications"]] == [True, True, True, False]
     assert set(printed) <= {c.name for c in read_certification_list(TABLE)}  # only the person's own
     # pasting again replaces the list; an empty box clears it
     assert client.put(f"/api/resumes/{resume_id}/certifications", json={"text": "CKAD"}).json()[

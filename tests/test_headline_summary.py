@@ -119,7 +119,7 @@ LETTER = CoverLetter(greeting="Dear Hiring Manager,", paragraphs=["One.", "Two."
 # ------------------------------------------------------------------ the prompt (v45)
 def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
     text = tailor_system("estimate")
-    assert PROMPT_VERSION == "v48"
+    assert PROMPT_VERSION == "v49"
     assert ('SPECIALTIES: `specialties` holds 2 or 3 short specialties printed after the headline on the line under '
             'the name ("AI Engineer | LLM Agents & RAG | Healthcare"): the areas this JD asks for most that the '
             "bullets show, in the JD's words, each one to four words") in text
