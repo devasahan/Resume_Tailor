@@ -11,6 +11,7 @@ import asyncio
 import io
 import json
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -134,9 +135,9 @@ def test_the_settings_api_takes_only_true_or_false(client, user_client):
 def test_the_settings_page_has_the_switch(client):
     page = client.get("/settings").text
     assert 'id="certifications_section"' in page and 'role="switch"' in page and "Certifications section" in page
-    assert ("on: for each job, the AI picks the best 4 of your certifications from the Profile page and prints them "
-            "after Education; off: no Certifications section is printed, and your saved list stays on the Profile "
-            "page for later") in page
+    assert ("on: for each job, the AI picks the 2 or 3 of your certifications from the Profile page that fit it best "
+            "and prints them before Education, 3 at most; off: no Certifications section is printed, and your saved "
+            "list stays on the Profile page for later") in page
     # the saved state is shown when the page loads (and again after Save), and Save sends the switch
     assert "field('certifications_section').checked = st.certifications_section === true;" in page
     assert "certifications_section: field('certifications_section').checked," in page
@@ -159,8 +160,8 @@ def test_the_profile_page_says_whether_the_list_is_printed_now(client, user_clie
     assert ("status.textContent = CERTIFICATIONS_ON ? `Saved ${saved.length}. Your next resumes use the best of them "
             "for each job.`\n        : `Saved ${saved.length}. The Certifications section is switched off, so they "
             "are kept here for later.`;") in script
-    assert ("+ (CERTIFICATIONS_ON ? 'For each job, the best ones that fit, up to 4, are put on the resume "
-            "automatically, after Education, with their dates. ' : '')") in script
+    assert ("+ (CERTIFICATIONS_ON ? 'For each job, the 2 or 3 that fit it best (3 at most) are put on the resume "
+            "automatically, before Education, with their dates. ' : '')") in script
     note = script.split("function switchNote() {", 1)[1].split("\n}\n", 1)[0]
     for_users, for_admin = note.split("if (!ME.admin) {", 1)[1].split("\n  }\n", 1)
     assert "Settings" not in for_users and "settings" not in for_users  # a user cannot open it
@@ -174,6 +175,21 @@ def test_the_profile_page_says_whether_the_list_is_printed_now(client, user_clie
     assert client.put("/api/settings", json={"certifications_section": True}).status_code == 200
     for viewer in (client, user_client):
         assert "const CERTIFICATIONS_ON = true;" in profile_script(viewer)
+
+
+def test_the_readme_says_what_the_pages_say():
+    """README says what the Settings and Profile pages say about a new resume (prompt v47): the 2 or 3 of the person's
+    own certifications that fit the job, 3 at most, before Education. Step 1 still said 'up to 4' after the two-page
+    layout came, while step 4 said 3 at most. 'Up to 4, after Education' is said only of resumes made before."""
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert ("While **Settings > Certifications section** is on, the 2 or 3 that fit each job best (3 at most) are then "
+            "printed automatically, with nothing to tick.") in readme  # step 1, the Profile page
+    assert ("for each job the AI picks the 2 or 3 of your certifications (the ones saved on the Profile page) that fit "
+            "it best and prints them before Education (3 at most)") in readme  # Settings
+    assert "Only ticked ones are printed on the resume, at most 3" in readme  # step 4, the Tailor page
+    assert "in a CERTIFICATIONS section before EDUCATION" in readme
+    assert readme.count("after Education") == 1  # only for resumes made before:
+    assert "Resumes made before keep their own section: up to 4, after Education." in readme
 
 
 # ------------------------------------------------------------------ prompts

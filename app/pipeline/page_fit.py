@@ -27,7 +27,8 @@ and two pages for a career of 5 or more jobs (the owner's layout since prompt v4
   3. when the planned pages cannot be reached even then, two pages from the untrimmed draft, trimmed only as far as two
      pages need; only when two pages cannot be reached at the design's sizes either, the old size ladder (fit.py), whose
      notes say the font was reduced: on the untrimmed draft when a smaller step fits it on two pages, else with only
-     the bullets removed that its smallest steps need for two pages
+     the bullets removed that its smallest steps need for two pages; when page 2 of a two-page run cannot hold a very
+     long career's older jobs even then, the same without the page break, rather than a third page
 
 A whole job always stays on one page (FitStyle.layout 1 and 2: its title line and all its bullets), so two pages never
 split a job. Since the two-page layout (FitStyle.layout 2) a resume prints its Certifications (at most 3) before
@@ -254,7 +255,8 @@ def two_page_plan(profile: Profile, paper: str = "Letter", today: date | None = 
     with every bullet two lines. Page 1 is measured: the most bullets with which it still holds both jobs, the current
     job's first ([8, 1] before [7, 2]: when page 1 runs over, the second job gives first). Page 2 is fixed: only when it
     would overflow (a long career) do the oldest jobs drop to 1 bullet, the oldest first and the third job last, as
-    few as page 2 needs; when even every one at 1 does not fit, all at 1 (fit_new then reaches two pages)."""
+    few as page 2 needs; when even every one at 1 does not fit, all at 1 (fit_new then reaches two pages: at a smaller
+    step, or without the page break)."""
     today = today or date.today()
     caps = two_page_caps(profile.companies, today)
     style = design_style(paper, PAGE_ONE_JOBS)
@@ -651,10 +653,23 @@ def pages_word(pages: int) -> str:
     return {1: "one page", 2: "two pages"}.get(pages, f"{pages} pages")
 
 
-def removed_note(removed: list[str], pages: int) -> str:
+PLAN_REASON = "the plan for page 2"  # why to_plan's bullets go: the plan, not the pages (page 2 may have room)
+
+
+def removed_note(removed: list[str], pages: int, reason: str = "") -> str:
+    """'Removed 2 bullet(s) to fit two pages: ...', naming the first bullets removed; to fit `reason` instead of the
+    pages when they went for another reason (PLAN_REASON). Either way it is a REMOVED_NOTE."""
     shown = " / ".join(r[:60] + "..." for r in removed[:MAX_REMOVED_IN_NOTE])
     more = f" and {len(removed) - MAX_REMOVED_IN_NOTE} more" if len(removed) > MAX_REMOVED_IN_NOTE else ""
-    return f"Removed {len(removed)} bullet(s) to fit {pages_word(pages)}: {shown}{more}"
+    return f"Removed {len(removed)} bullet(s) to fit {reason or pages_word(pages)}: {shown}{more}"
+
+
+def removal_notes(planned: list[str], removed: list[str], pages: int) -> list[str]:
+    """The notes on a fit's removed bullets: the ones beyond the plan for page 2 (to_plan, `planned`: they go even when
+    page 2 has room) apart from the ones the `pages` needed (`removed`), so no note says a bullet went to fit the pages
+    when it did not. 'Removed 3 bullet(s) to fit the plan for page 2: Contoso: ...'."""
+    return ([removed_note(planned, pages, PLAN_REASON)] if planned else []) + (
+        [removed_note(removed, pages)] if removed else [])
 
 
 def refitted_notes(notes: list[str], fit: list[str], restored: bool = False) -> list[str]:
@@ -728,15 +743,31 @@ def fit_new(resume: Resume, paper: str, target: int, analysis: JDAnalysis | None
     counts the model was asked for, `plan`); when one page cannot be reached even then, two pages from the untrimmed
     draft; only when two pages cannot be reached at the design's sizes either, the old size ladder (on_the_ladder, its
     note says the font was reduced) on the untrimmed draft when one of its steps fits it on two pages, else with the
-    fewest bullets removed for two pages at its smallest steps, else on the shortest version. Never changes `resume`."""
+    fewest bullets removed for two pages at its smallest steps, else on the shortest version. When a page break leaves
+    even that over two pages (page 2 cannot hold the older jobs of a very long career, about 20 jobs or more), the same
+    fit without the break, as before the two-page layout (page 1 takes older jobs too, which keep their planned counts),
+    when it takes fewer pages. Never changes `resume`."""
     style = style or design_style(paper)
     relevance = draft_relevance(resume, analysis)
     planned = to_plan(resume, plan, style, analysis, jd)
+    fitted = _fit_planned(planned, paper, target, analysis, relevance, document, jd, style)
+    if fitted.pages > TWO_PAGES and style.break_before_job:
+        flowing = _fit_planned(planned, paper, target, analysis, relevance, document, jd,
+                               style.model_copy(update={"break_before_job": 0}))
+        if flowing.pages < fitted.pages:
+            return flowing
+    return fitted
+
+
+def _fit_planned(planned: Trim, paper: str, target: int, analysis: JDAnalysis | None, relevance: list[float],
+                 document: str, jd: str, style: FitStyle) -> Fitted:
+    """fit_new for a draft already at its planned counts (`planned`, to_plan, with the bullets that took it there) at
+    the run's `style`."""
     draft = planned.resume
     first = trim_to_page(draft, paper, target, analysis, relevance, jd=jd, style=style)
     if first.pages <= target:
         removed = planned.removed + first.removed
-        notes = [removed_note(removed, target)] if removed else []
+        notes = removal_notes(planned.removed, first.removed, target)
         return Fitted(first.resume, style, first.pages, notes, len(removed))
     if target < TWO_PAGES:
         two = trim_to_page(draft, paper, TWO_PAGES, analysis, relevance, jd=jd, style=style)
@@ -744,8 +775,7 @@ def fit_new(resume: Resume, paper: str, target: int, analysis: JDAnalysis | None
             removed = planned.removed + two.removed
             notes = [("Kept two pages: even one bullet for each older job does not fit on one page at the design's "
                       "own sizes.")]
-            if removed:
-                notes.append(removed_note(removed, TWO_PAGES))
+            notes += removal_notes(planned.removed, two.removed, TWO_PAGES)
             return Fitted(two.resume, style, two.pages, notes, len(removed))
     # the size ladder: the untrimmed draft when its smallest steps fit it on two pages (then try_styles finds the
     # largest step that does), else trimmed only as far as they need, else the shortest version (every removable bullet
@@ -754,8 +784,7 @@ def fit_new(resume: Resume, paper: str, target: int, analysis: JDAnalysis | None
     kept = trim_to_page(draft, paper, TWO_PAGES, analysis, relevance, floor, jd=jd, style=style)
     small, pages, pdf, notes = on_the_ladder(kept.resume, paper, document, style)
     removed = planned.removed + kept.removed
-    if removed:
-        notes.append(removed_note(removed, min(pages, TWO_PAGES)))
+    notes += removal_notes(planned.removed, kept.removed, min(pages, TWO_PAGES))
     if pages > TWO_PAGES:
         notes.append(f"Still more than {pages_word(TWO_PAGES)} after trimming. Shorten the text in the editor.")
     return Fitted(kept.resume, small, pages, notes, len(removed), pdf)

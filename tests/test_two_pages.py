@@ -11,6 +11,7 @@ import hashlib
 import io
 import re
 from datetime import date
+from pathlib import Path
 
 import pytest
 from docx import Document
@@ -179,9 +180,11 @@ def page_two_drops(caps: list[int]) -> list[tuple[int, int]]:
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
 def test_a_long_career_drops_the_oldest_jobs_to_one_bullet_first(paper):
     """Only when page 2 would overflow do the oldest jobs drop to 1 bullet, the oldest first and never below 1 (the
-    third job last); page 1 still holds only the two most recent jobs. As few drop as page 2 needs."""
-    ones = {}
-    for jobs in (9, 14):
+    third job last); page 1 still holds only the two most recent jobs. As few drop as page 2 needs: the plan fits
+    two pages (unless even every older job at 1 does not) and one drop fewer would overflow page 2. 10 jobs drop some
+    on both papers (9 drop none on A4, 14 drop every one)."""
+    ones, checked = {}, 0
+    for jobs in (9, 10, 14):
         profile = career(jobs, 3)
         pages, counts = page_fit.plan_pages(profile, paper, TODAY)
         caps = page_fit.two_page_caps(profile.companies, TODAY)
@@ -196,15 +199,19 @@ def test_a_long_career_drops_the_oldest_jobs_to_one_bullet_first(paper):
         style = page_fit.plan_style(paper, 2, jobs)
         sheet = resume_sheet(page_fit._plan_resume(profile, counts), style)
         assert sheet.job_pages[:3] == [1, 1, 2], sheet.job_pages
-        if given and sheet.pdf.page == 2:  # one drop fewer would not fit
-            fewer = list(caps)
+        assert sheet.pdf.page == 2 or counts[2:] == [1] * (jobs - 2), counts  # 3 pages only with every older job at 1
+        if given and sheet.pdf.page == 2:  # one drop fewer would overflow page 2
+            fewer = [*counts[:2], *caps[2:]]  # page 1 as planned, not at its caps (8 + 6 overflows Letter)
             for index, level in drops[:given - 1]:
                 fewer[index] = level
-            assert resume_sheet(page_fit._plan_resume(profile, fewer), style).pdf.page > 2, counts
+            fuller = resume_sheet(page_fit._plan_resume(profile, fewer), style)
+            assert fuller.job_pages[:3] == [1, 1, 2] and fuller.pdf.page > 2, (counts, fuller.job_pages)
+            checked += 1
         if not given:  # nothing dropped: page 2 holds the fixed counts
             assert sheet.pdf.page == 2 and counts == caps
         ones[jobs] = counts.count(1)
-    assert ones[14] > ones[9]  # a longer career drops more
+    assert ones[14] > ones[10] > ones[9]  # a longer career drops more
+    assert checked  # a career that drops some, not every one, so 'one drop fewer' is checked on this paper
 
 
 # plans of 1-4 job careers on the code before this layout (16ec024), Letter and A4, with 0, 1 and 3 certifications
@@ -241,6 +248,22 @@ def test_the_plan_keeps_room_for_three_certifications_at_most(paper):
         assert page_fit.plan_pages(career(jobs, 5, stays), paper, TODAY) == page_fit.plan_pages(
             career(jobs, 3, stays), paper, TODAY)
     assert len(page_fit._plan_resume(career(5, 5), [8, 5, 3, 2, 2]).certifications) == 3
+
+
+def test_the_readme_says_what_the_older_jobs_get():
+    """The README's Known limits say what the plans give the older jobs. 4 employers: the page decides, 1 or 2 bullets
+    each and never 1 for all three (ONE_PAGE_PLANS), the current job about half. 5 or more: page 2 gives 3, 2, 2 and
+    so on (test_page_two_is_fixed_never_filled), and only a long career's oldest jobs drop to 1
+    (test_a_long_career_drops_the_oldest_jobs_to_one_bullet_first), as the two-page section says. Not 'one each' for
+    4 or more employers, as it said before the two-page layout."""
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert "with 4 or more employers" not in readme
+    assert ("with 4 employers the page, not the per-job limits, decides how many bullets older jobs get, often 1 or 2 "
+            "each, since the most recent job takes about half of them; with 5 or more employers the jobs on page 2 get "
+            "3, 2, 2 and so on, and in a long career the oldest get 1 each;") in readme
+    assert "Page 2 is fixed: exactly 3 bullets for the third job and 2 for every older one" in readme  # two pages
+    assert all(counts[1:] != [1, 1, 1] for (name, _paper, _certifications), counts in ONE_PAGE_PLANS.items()
+               if CAREERS[name][0] == 4)
 
 
 # ------------------------------------------------------------------ the page break, the order and the date
@@ -337,9 +360,12 @@ def test_a_draft_with_more_bullets_on_page_two_is_trimmed_to_the_plan():
     fitted = page_fit.fit_new(draft, "Letter", 2, analysis, style=style, plan=[8, 5, 3, 2, 2])
     assert counts_of(fitted.resume) == [8, 5, 3, 2, 2] and fitted.pages == 2 and fitted.style == style
     assert "Scala" in " ".join(fitted.resume.experience[2].bullets)  # its only mention stays
-    assert fitted.removed == 6 and fitted.notes[0].startswith("Removed 6 bullet(s) to fit two pages")
+    assert fitted.removed == 6 and len(fitted.notes) == 1, fitted.notes
+    # the note says why they went: the plan, not the pages (page 2 had room for them)
+    assert fitted.notes[0].startswith("Removed 6 bullet(s) to fit the plan for page 2: ")
+    assert page_fit.REMOVED_NOTE.match(fitted.notes[0])  # kept on a refit while those bullets are off the resume
     kept = page_fit.fit_new(draft, "Letter", 2, analysis, style=style)  # no plan (a tick): nothing to trim
-    assert counts_of(kept.resume) == [8, 5, 5, 4, 4] and kept.removed == 0
+    assert counts_of(kept.resume) == [8, 5, 5, 4, 4] and kept.removed == 0 and kept.notes == []
 
 
 def test_when_page_one_overflows_the_second_job_gives_first():
@@ -363,6 +389,24 @@ def test_when_page_one_overflows_the_second_job_gives_first():
         left[position] -= 1
     assert order[:4] == [(0, 11), (0, 10), (0, 9), (0, 8)] and order[4] == (1, 6)  # over 8, then the second job
     assert left == [2, 1] and all(position < 2 for position, _index in order)
+
+
+def test_bullets_beyond_the_plan_and_bullets_the_pages_need_get_their_own_notes():
+    """A draft with more bullets on page 2 and a page 1 that runs over: the extra ones on page 2 go to fit the plan for
+    page 2 (it has room for them), the second job's to fit two pages, each named in its own note."""
+    profile = career(5)
+    style = page_fit.plan_style("Letter", 2, 5)
+    draft = written(profile, [8, 5, 4, 3, 3])
+    draft.experience[0].bullets = [THREE_LINES] * 8  # page 1 runs over
+    fitted = page_fit.fit_new(draft, "Letter", 2, style=style, plan=[8, 5, 3, 2, 2])
+    counts = counts_of(fitted.resume)
+    assert fitted.pages == 2 and counts[0] == 8 and counts[2:] == [3, 2, 2] and counts[1] < 5, counts
+    planned, paged = fitted.notes
+    assert planned.startswith("Removed 3 bullet(s) to fit the plan for page 2: Tailspin Toys: ")
+    assert paged.startswith(f"Removed {5 - counts[1]} bullet(s) to fit two pages: Bluefin Commerce: ")
+    assert fitted.removed == 3 + 5 - counts[1]
+    tick = "Removed 1 bullet(s) to fit two pages: Contoso: Moved nightly billing reports to dbt models with te..."
+    assert page_fit.refitted_notes([*fitted.notes, tick], [], restored=True) == fitted.notes  # only the tick's goes
 
 
 def test_when_page_two_overflows_the_oldest_jobs_give_first():
@@ -414,6 +458,29 @@ def test_the_prompt_says_how_the_two_pages_are_split():
     rule = prompts.tailor_system(certifications_section=True)
     assert "the 2 or 3 most relevant" in rule and "never more than 3" in rule
     assert prompts.PROMPT_VERSION == "v47"
+
+
+def test_the_two_page_line_names_the_job_that_gets_the_most():
+    """The plan gives the job listed first the most bullets. When a job after it is marked current (a contract that
+    ended, or a side job, listed before the current job), the line names the job listed first instead of 'the current
+    job', so it never contradicts the counts. A usual career, or one with no current job, keeps the design's line."""
+    for first_end in ("Jun 2026", "Present"):  # a contract that ended; a side job held now too
+        profile = career(5, stays=[("Jan 2026", first_end), ("Mar 2020", "Present"), *STAYS[2:5]])
+        pages, plan = page_fit.plan_pages(profile, "Letter", TODAY)
+        assert pages == 2 and plan[0] == max(plan) > plan[1], plan
+        user = prompts.tailor_user(SAMPLE_JD, profile.companies, "", bullets=plan, today=TODAY, pages=pages)
+        employers = user.split("<employers", 1)[1].split("</employers>", 1)[0]
+        assert prompts.TWO_PAGE_FIRST_LINE in employers and prompts.TWO_PAGE_LAYOUT_LINE not in employers
+    assert prompts.TWO_PAGE_FIRST_LINE.endswith("The job listed first carries the most detail.")
+    third = career(5, stays=[("Jan 2026", "Jun 2026"), ("Jul 2025", "Dec 2025"), ("Mar 2020", "Present"),
+                             *STAYS[3:5]])  # the current job on page 2
+    assert prompts.describe_companies(third.companies, [8, 3, 3, 2, 2], TODAY, 2).endswith(
+        prompts.TWO_PAGE_FIRST_LINE)
+    for usual in (career(5), career(5, stays=[("Jan 2024", "Oct 2026"), *STAYS[1:5]])):  # current first; none current
+        assert prompts.describe_companies(usual.companies, [8, 5, 3, 2, 2], TODAY, 2).endswith(
+            "\n" + prompts.TWO_PAGE_LAYOUT_LINE)
+    four = career(4, stays=[("Jan 2026", "Jun 2026"), ("Mar 2020", "Present"), *STAYS[2:4]])
+    assert prompts.describe_companies(four.companies, [2, 1, 1, 1], TODAY, 2).endswith(prompts.TWO_PAGES_LINE)
 
 
 # ------------------------------------------------------------------ saved runs look, refit and check as before
@@ -604,3 +671,47 @@ def test_a_tick_on_a_new_run_prints_at_most_three(client):
     assert len(ticked["resume"]["certifications"]) == 3
     assert [c["name"] for c in ticked["resume"]["certifications"]] == [row["name"] for row in rows[:3]]
     assert re.search(r"at most 3 certifications", ticked["message"]), ticked.get("message")
+
+
+# ------------------------------------------------------------------ a career too long for page 2
+def very_long(jobs: int, certifications: int = 3) -> Profile:
+    """Taylor Quinn with `jobs` one-year jobs, the current one since Jan 2025, a degree and `certifications`."""
+    profile = career(1, certifications)
+    profile.companies = [Company(name=f"Contoso Unit {i + 1}", start=f"Jan {2025 - i}",
+                                 end="Present" if i == 0 else f"Dec {2025 - i}", mode="Remote", location="Austin, TX")
+                         for i in range(jobs)]
+    return profile
+
+
+def test_a_career_too_long_for_page_two_stays_on_two_pages_without_the_break():
+    """30 jobs: page 2 cannot hold 28 of them even at 1 bullet each and the smallest font, so the fit drops the page
+    break (page 1 takes older jobs too, as before the two-page layout) rather than print a third page. The older jobs
+    keep their planned counts: a draft with more there loses those bullets, not page 1's, and gets no smaller font."""
+    profile = very_long(30)
+    pages, plan = page_fit.plan_pages(profile, "Letter", TODAY)
+    style = page_fit.plan_style("Letter", pages, 30)
+    assert pages == 2 and style.break_before_job == 2 and plan[2:] == [1] * 28
+    fitted = page_fit.fit_new(written(profile, plan), "Letter", 2, style=style, plan=plan)
+    assert (fitted.pages, fitted.style.break_before_job, fitted.removed) == (2, 0, 0), fitted.notes
+    assert not any(note.startswith("Still") for note in fitted.notes), fitted.notes
+    assert resume_sheet(fitted.resume, fitted.style).finish()[1] == 2 and counts_of(fitted.resume) == plan
+    longer = page_fit.fit_new(written(profile, [*plan[:2], *[2] * 28]), "Letter", 2, style=style, plan=plan)
+    assert counts_of(longer.resume) == plan and longer.removed == 28, (counts_of(longer.resume), longer.notes)
+    assert (longer.pages, longer.style) == (2, fitted.style)
+    # a certification tick fits in the run's own layout, with its break: the same way out
+    _resume, ticked, ticked_pages, fits, _notes, _removed = asyncio.run(refit(fitted.resume, "Letter", 2, None, "",
+                                                                              style))
+    assert (ticked_pages, fits, ticked.break_before_job) == (2, True, 0)
+
+
+def test_the_break_goes_only_when_two_pages_cannot_be_reached_with_it():
+    """A usual career keeps its break at the design's own sizes, and a long one that fits two pages with the break at a
+    smaller step of the size ladder keeps it there: the owner's page 1 comes first."""
+    style = page_fit.plan_style("Letter", 2, 5)
+    five = page_fit.fit_new(written(career(5, 3), [8, 5, 3, 2, 2]), "Letter", 2, style=style, plan=[8, 5, 3, 2, 2])
+    assert (five.style, five.pages) == (style, 2)
+    profile = very_long(18)
+    pages, plan = page_fit.plan_pages(profile, "Letter", TODAY)
+    kept = page_fit.fit_new(written(profile, plan), "Letter", 2, style=page_fit.plan_style("Letter", pages, 18),
+                            plan=plan)
+    assert kept.pages == 2 and kept.style.break_before_job == 2 and kept.style.font_pt < LADDER[0][0], kept.notes

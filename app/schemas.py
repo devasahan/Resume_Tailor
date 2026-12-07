@@ -337,8 +337,9 @@ class FitStyle(BaseModel):
     `layout` 2 (runs made since the two-page layout, prompt v47) is layout 1 with Certifications (at most 3) before
     Education, the education row's graduation date alone on the right ('May 2020'), and, for a run planned on two pages
     for a career of 5 or more jobs, a new page at the job `break_before_job` (its place in the experience: 2, so page 1
-    holds only the two most recent jobs). 0 there means no such break: one page, a career of 1-4 jobs, or an older run.
-    Runs saved without these fields load with 0."""
+    holds only the two most recent jobs). 0 there means no such break: one page, a career of 1-4 jobs, a career too
+    long for page 2 to hold its older jobs (page_fit.fit_new), or an older run. Runs saved without these fields load
+    with 0."""
     font_pt: float = 9.1
     margin_in: float = 0.67
     paper: Literal["Letter", "A4"] = "Letter"

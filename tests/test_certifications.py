@@ -1,7 +1,8 @@
 """Certifications: the AI picks the 4 best for each job, and only the ones the person has are ever printed.
 
 A pick that is one of the person's own (read from their resume, or ticked "I have it" on the Tailor page) is
-printed under CERTIFICATIONS, after EDUCATION. Every other pick is only a suggestion on the Tailor page.
+printed under CERTIFICATIONS, before EDUCATION, 3 at most (after it, up to 4, in a run made before the two-page
+layout). Every other pick is only a suggestion on the Tailor page.
 Certification names never appear in the headline, summary, skills or bullets, so unticking really takes one off.
 All of this needs Settings > Certifications section on (it is off by default), so these tests switch it on;
 test_certification_switch.py covers the switch itself.

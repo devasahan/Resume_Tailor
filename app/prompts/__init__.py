@@ -64,6 +64,10 @@ TWO_PAGES_LINE = ("The resume is planned for two pages (about 900 words): even o
                   "on one page.")
 TWO_PAGE_LAYOUT_LINE = ("The resume is planned for two pages: page 1 holds the two most recent jobs, page 2 the older "
                         "ones. The current job carries the most detail.")
+# ... and when a job after the first is marked current too (a contract that ended, or a side job, listed before the
+# current job): the plan gives the job listed first the most bullets (page_fit.two_page_caps), so the line says so
+TWO_PAGE_FIRST_LINE = ("The resume is planned for two pages: page 1 holds the two most recent jobs, page 2 the older "
+                       "ones. The job listed first carries the most detail.")
 
 
 def describe_companies(
@@ -72,7 +76,8 @@ def describe_companies(
     """One line per employer: dates, work mode, how long the stay was and how much experience came before it
     (computed, so the model never does date arithmetic when choosing titles), and how many bullets to write
     (computed so the resume fits its pages, app/pipeline/page_fit.py: one, or two with a last line that says so:
-    TWO_PAGE_LAYOUT_LINE for a career of 5 or more jobs, TWO_PAGES_LINE for a shorter one). The current job
+    TWO_PAGE_LAYOUT_LINE for a career of 5 or more jobs (TWO_PAGE_FIRST_LINE when a later job is the current one),
+    TWO_PAGES_LINE for a shorter one). The current job
     (facts.is_current) is marked "Present (current role)": its bullets are in the present tense."""
     bullets = bullets or bullet_caps(companies, today)
     lines = []
@@ -89,7 +94,11 @@ def describe_companies(
         parts.append(f"write exactly {bullets[index]} bullets")
         lines.append(f"{index}: " + " | ".join(parts))
     if lines and pages > 1:
-        lines.append(TWO_PAGE_LAYOUT_LINE if len(companies) >= TWO_PAGE_JOBS else TWO_PAGES_LINE)
+        if len(companies) < TWO_PAGE_JOBS:
+            lines.append(TWO_PAGES_LINE)
+        else:  # the job listed first gets the most bullets: named plainly when a later job is the current one
+            later = any(is_current(c, i) for i, c in enumerate(companies) if i)
+            lines.append(TWO_PAGE_FIRST_LINE if later else TWO_PAGE_LAYOUT_LINE)
     return "\n".join(lines) or "(none)"
 
 
