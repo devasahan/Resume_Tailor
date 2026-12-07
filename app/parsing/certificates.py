@@ -12,10 +12,14 @@ read: the person types that one.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 import unicodedata
+import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 
 from docx.oxml.ns import qn
@@ -37,14 +41,21 @@ from ..storage.db import Database
 from .heuristic import (
     _ACRONYM,
     _CREDENTIAL_LINE,
+    _EXPIRES_RE,
     _HEADER_CELLS,
+    _ISSUED_LINE,
     _LEAD_NUMBER,
     _LIST_MARK,
     _MONTH_NAME,
+    _ROW_NUMBER,
+    _TRAILING_DATES,
+    CERT_DATE_RE,
+    CERT_WORD,
     PHONE_RE,
     _capitalized,
     _parse_certifications,
     _split_sections,
+    _table_header,
     read_certification_list,
 )
 from .resume_parser import (
@@ -65,6 +76,11 @@ MAX_ISSUER_CHARS = 100
 MAX_BOX_CHARS = 20_000  # as the box (app/main.py CertificationList): what the box holds is read up to this
 MAX_BOX_LINES = 200  # ... and its lines up to this (Save takes 100 certifications)
 MAX_LIST_LINES = 250  # of one list or section, read: 100 certifications with LinkedIn's lines under some of them
+MAX_TABLE_CROSSINGS = 1_000  # of a PDF page's ruled lines, looked through for a table (a page-long list's: under 400)
+MAX_WORD_UNZIPPED = 10 * 1024 * 1024  # a Word certificate, list or resume unzips to far less (a crafted one to 50 MB)
+MAX_WORD_ELEMENTS = 200_000  # XML elements in a Word file's body: 10 pages hold 43,000 (247,000 with a run per letter)
+MAX_WORD_LINES = 5_000  # of a Word file, read (paragraphs, text box lines, table rows): far more than MAX_CHARS fills
+MAX_WORD_COLUMNS = 63  # cells of a Word table row, read: as many as Word allows
 
 # Each file's note, after its name ('badge.png: upload a PDF, Word (.docx) or TXT file.')
 TYPE_NOTE = "upload a PDF, Word (.docx) or TXT file."
@@ -89,58 +105,236 @@ class NoText(ValueError):
 
 def certificate_text(data: bytes, filename: str) -> str:
     """The text of an uploaded certificate file, read as the resume upload reads one (app/parsing/resume_parser.py: a
-    PDF's first 10 pages, 5 MB, the unzip guard), but any text at all will do: a certificate is short. A PDF keeps its
-    own spaces (a letter-spaced heading's words stay apart) and its pages apart (_PAGE); a Word file gives its lines in
-    order, the lines of its text boxes once, and each table row as one line, its cells parted by tabs (as rows copied
-    from a table are pasted). ValueError with the file's note when it cannot be read; NoText when it has no letters."""
+    PDF's first 10 pages, 5 MB, the unzip guard), but any text at all will do: a certificate is short. A Word file that
+    holds far more than a certificate, a list or a resume needs (more than MAX_WORD_UNZIPPED unzipped, or more than
+    MAX_WORD_ELEMENTS parts) is refused before it is read. A PDF keeps its own spaces (a letter-spaced heading's words
+    stay apart) and its pages apart (_PAGE); a Word file gives its lines in order and the lines of its text boxes once.
+    A table, in a Word file or ruled in a PDF, gives each of its rows as one line (_table_lines). A file is read as
+    what it holds when its name says otherwise: a PDF whatever its name ('certificate', 'Download'), a Word file named
+    as text or with no extension ('list.txt'). A file named as text that holds no text (a picture renamed
+    'badge.txt') gets the type note, never its bytes as lines. ValueError with the file's note when it cannot be read;
+    NoText when it has no letters."""
     if len(data) > MAX_BYTES:
         raise ValueError(SIZE_NOTE)
     kind = file_kind(filename)
+    if data.startswith(b"%PDF-"):  # a PDF, whatever its name says ('certificate', 'Download')
+        kind = "pdf"
+    elif kind == "txt" and data.startswith(b"PK\x03\x04"):  # a zip, as a Word file is ('list.txt', 'list')
+        kind = "docx"
     if not kind:
         raise ValueError(TYPE_NOTE)
     try:
         if kind == "pdf":
-            text = pdf_text(data, keep_blank_chars=True, separator=_PAGE)
+            text = pdf_text(data, page_text=_page_text, separator=_PAGE)
         elif kind == "docx":
-            text = _docx_text(open_docx(data))
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:  # checked before python-docx reads it all
+                if sum(info.file_size for info in archive.infolist()) > MAX_WORD_UNZIPPED:
+                    raise ValueError("The DOCX expands to more than a certificate needs.")
+            doc = open_docx(data)
+            if doc.element.body.xpath("count(.//*)") > MAX_WORD_ELEMENTS:  # lxml counts them quickly
+                raise ValueError("The DOCX holds more than a certificate needs.")
+            text = _docx_text(doc)
         elif data[:2] in (b"\xff\xfe", b"\xfe\xff"):  # a TXT file in UTF-16 (Windows Notepad's "Unicode")
             text = data.decode("utf-16", errors="replace")
         else:  # UTF-8, maybe with the byte order mark Windows editors put first
             text = data.decode("utf-8-sig", errors="replace")
     except Exception as exc:  # a file the libraries cannot open, whatever they raise
         raise ValueError(BROKEN_NOTE) from exc
+    if kind == "txt":  # text never holds a NUL (zeros after it may pad the file); a picture or a program does
+        text = text.rstrip("\x00")
+        if "\x00" in text:
+            raise ValueError(TYPE_NOTE)
     if not re.search(r"[^\W\d_]", text):
         raise NoText(PICTURE_NOTE)
     return text.strip()[:MAX_CHARS]
 
 
 def _docx_text(doc) -> str:
+    """A Word file's lines, read only until there is more than the MAX_CHARS characters kept: a crafted file can hold
+    600,000 lines, and reading them all took 16 seconds."""
     lines: list[str] = []
-    for block in doc.iter_inner_content():
-        if isinstance(block, Table):
-            for row in block.rows:
-                cells, seen = [], []
-                for cell in row.cells:
-                    if any(cell._tc is tc for tc in seen):  # a merged cell comes once for each column it spans
-                        continue
-                    seen.append(cell._tc)
-                    cells.append(" ".join(cell.text.split()))
-                lines.append("\t".join(cells))
-        else:
-            lines.append(block.text)
-            lines += _text_box_lines(block._p)
+    size = 0
+    for line in _docx_lines(doc):
+        lines.append(line)
+        size += len(line) + 1
+        if size > 2 * MAX_CHARS or len(lines) >= MAX_WORD_LINES:
+            break
     return "\n".join(lines)
 
 
-def _text_box_lines(paragraph) -> list[str]:
+def _docx_lines(doc) -> Iterator[str]:
+    left = 2 * MAX_CHARS  # characters of table cells read, in all the tables: more than is kept
+    for block in doc.iter_inner_content():
+        if isinstance(block, Table):
+            rows = []
+            for cells in islice(_table_rows(block), MAX_LIST_LINES):
+                rows.append([])
+                for cell in cells:  # a crafted cell can hold megabytes, and _table_lines reads each cell whole
+                    rows[-1].append(cell[:max(left, 0)])
+                    left -= len(rows[-1][-1])
+                if left <= 0:
+                    break
+            yield from _table_lines(rows)
+        else:
+            yield block.text
+            yield from _text_box_lines(block._p)
+
+
+def _table_rows(table: Table) -> Iterator[list[str]]:
+    """Each row of a Word table as the text of its cells, as python-docx's row.cells and cell.text give them: a cell
+    merged across columns comes once, and a cell merged down from the row above gives that cell's text ('Amazon Web
+    Services' on each row it spans). Read here in one pass, because row.cells looks for the cell above again for each
+    merged cell (a crafted 38 KB file took 90 seconds) and gives a cell once for each column it spans (a crafted span
+    of 20 million columns took 300 MB)."""
+    above: dict = {}  # the row above: the column where each of its cells starts -> the cell whose text it shows
+    texts: dict = {}  # each cell's text, read once however many rows it spans
+    for tr in table._tbl.tr_lst:
+        here: dict = {}
+        cells, seen, column = [], set(), tr.grid_before
+        for tc in tr.tc_lst[:MAX_WORD_COLUMNS]:
+            if tc.vMerge == "continue":  # merged down: the cell above it holds the text
+                if column not in above:
+                    raise ValueError("A merged table cell has no cell above it.")
+                shown = above[column]
+            else:
+                shown = tc
+            here.setdefault(column, shown)
+            if shown not in seen:
+                seen.add(shown)
+                if shown not in texts:
+                    texts[shown] = "\n".join(p.text for p in shown.p_lst[:MAX_WORD_LINES])
+                cells.append(texts[shown])
+            column += tc.grid_span
+        above = here
+        yield cells
+
+
+def _text_box_lines(paragraph) -> Iterator[str]:
     """The lines in a Word paragraph's text boxes (a certificate made in Word often puts its text in them). Word writes
     each box twice, the second copy for old readers (inside mc:Fallback): that copy is left out."""
-    lines = []
     for box in paragraph.iter(qn("w:txbxContent")):
         if any(parent.tag == _MC_FALLBACK for parent in box.iterancestors()):
             continue
         for line in box.iter(qn("w:p")):
-            lines.append("".join(node.text or "" for node in line.iter(qn("w:t"))))
+            yield "".join(node.text or "" for node in line.iter(qn("w:t")))
+
+
+def _page_text(page) -> str:
+    """A PDF page's text, with the PDF's own spaces, so the words of a letter-spaced heading stay apart ('C E R T I F I
+    C A T E   O F': three spaces between the words, one between the letters). A ruled table (lines around its cells,
+    as a Word table saved as PDF has) gives one line for each of its rows (_table_lines), where the page's text would
+    part two cells by a single space and put the second line of a cell on a line of its own; the text around it keeps
+    its place."""
+    try:
+        tables = _ruled_tables(page)
+        if tables:
+            return _with_tables(page, tables)
+    except Exception:  # the tables are extra: a page whose drawing pdfplumber cannot measure is read as text
+        log.warning("The tables of a certificate PDF's page could not be read", exc_info=True)
+    return page.extract_text(keep_blank_chars=True) or ""
+
+
+def _ruled_tables(page) -> list:
+    """The page's ruled tables of 2 rows or more and 2 columns or more. A page whose lines cross more often than
+    MAX_TABLE_CROSSINGS is not looked through: pdfplumber's search slows down with the square of the crossings (a
+    crafted page of 200 x 150 lines took it 19 s)."""
+    across = {round(edge["top"] / 3) for edge in page.edges if edge["orientation"] == "h" and edge["width"] >= 3}
+    down = {round(edge["x0"] / 3) for edge in page.edges if edge["orientation"] == "v" and edge["height"] >= 3}
+    if min(len(across), len(down)) < 3 or len(across) * len(down) > MAX_TABLE_CROSSINGS:
+        return []
+    return [table for table in page.find_tables()
+            if len(table.rows) >= 2 and max(len(row.cells) for row in table.rows) >= 2]
+
+
+def _with_tables(page, tables: list) -> str:
+    """The page's lines from top to bottom: each table's rows (_table_lines) where they are, and the text that is in
+    no table above, below and beside them."""
+    boxes = [table.bbox for table in tables]
+
+    def outside(obj: dict) -> bool:  # a character by its middle, as pdfplumber puts one in a table's cell
+        x, y = (obj["x0"] + obj["x1"]) / 2, (obj["top"] + obj["bottom"]) / 2
+        return obj["object_type"] != "char" or not any(
+            left <= x <= right and top <= y <= bottom for left, top, right, bottom in boxes)
+
+    placed = [(line["top"], line["text"])
+              for line in page.filter(outside).extract_text_lines(keep_blank_chars=True, return_chars=False)]
+    for table in tables:
+        placed += zip((row.bbox[1] for row in table.rows), _table_lines(table.extract()))
+    return "\n".join(text for _top, text in sorted(placed, key=lambda item: item[0]) if text)
+
+
+# The words of a table's header cells ('Certification Name', 'Issuing Organization', 'Date Issued', 'Expires on',
+# 'Credential ID', 'S.No.'), by what the column holds: the first kind whose words a cell has is its column's ("" for a
+# column the box does not keep: a number, a code, a link)
+_COLUMN_KINDS = (
+    ("", frozenset({"id", "no", "number", "num", "code", "link", "url", "verification", "validation", "serial"})),
+    ("expires", frozenset({"expire", "expires", "expired", "expiry", "expiration", "expiring", "exp", "until",
+                           "through", "thru", "till", "validity", "renewal"})),
+    ("issuer", frozenset({"issuer", "issuing", "by", "organization", "organisation", "body", "authority", "provider",
+                          "vendor", "institution", "institute", "awarding"})),
+    ("year", frozenset({"date", "dates", "year", "issued", "issue", "earned", "obtained", "achieved", "acquired",
+                        "attained", "completed", "completion", "awarded", "granted", "passed", "received", "on",
+                        "from"})),
+    ("name", frozenset({"certification", "certifications", "certificate", "certificates", "credential",
+                        "credentials", "license", "licenses", "licence", "licences", "course", "courses",
+                        "qualification", "qualifications", "program", "programme", "training", "name", "title"})))
+_COLUMN_WORDS = frozenset({"of", "the", "and", "s", "sr", "sl", "exam", "valid", "certifying", "accrediting", "status",
+                           "type", "level", "score", "grade", "hours", "credits", "duration", "due", "notes", "remarks",
+                           "mm", "dd", "yy", "yyyy"}).union(
+    *(words for _kind, words in _COLUMN_KINDS))
+# A cell that is no value of a row: empty, a dash, 'N/A', 'None', 'No expiration', 'Present'
+_NO_VALUE = re.compile(r"[\W_]*|n/?a|none|never|present|current|active|lifetime|permanent|no\s+expir\w*(?:\s+date)?|"
+                       r"does\s+not\s+expire", re.IGNORECASE)
+# A cell of one word in capitals and digits: an exam's code ('SAA-C03', 'AZ-104'), never an issuer unless a known one
+_CODE_CELL = re.compile(r"[A-Z0-9][A-Z0-9-]*")
+_RANGE_WORD = re.compile(r"\b(?:to|through|thru|until|till)\b", re.IGNORECASE)
+
+
+def _columns(cells: list[str]) -> dict[str, int] | None:
+    """The column of a table that holds each of the name, the issuer, the date earned and the date it expires, when
+    the table's first row is a header row: each cell names a column, none holds a date, and one names the
+    certification ('Certification Name | Issuing Organization | Date Issued | Credential ID' -> name 0, issuer 1,
+    year 2). None for any other row."""
+    columns: dict[str, int] = {}
+    for index, cell in enumerate(cells):
+        words = set(re.findall(r"[a-z]+", cell.lower()))
+        if len(words) > 5 or not words <= _COLUMN_WORDS or _DATE.search(cell):
+            return None
+        kind = next((kind for kind, known in _COLUMN_KINDS if words & known), "")
+        if kind:
+            columns.setdefault(kind, index)
+    return columns if "name" in columns else None
+
+
+def _cell_of_dates(cell: str) -> bool:
+    """True for a table's cell of dates alone: 'Mar 15, 2024', '2024-03-15', 'Mar 2024 – Mar 2027' (never a code with a
+    year in it: 'TSU-2024-0315-7781')."""
+    plain = _dated(cell)
+    return bool(_DATE.search(plain)) and not _RANGE_WORD.sub("", _DATE.sub("", plain)).strip(" ,;.|·-–—/")
+
+
+def _table_lines(rows: list[list[str | None]]) -> list[str]:
+    """A table's rows as lines in the box's own format ('AWS Certified Developer – Associate | Amazon Web Services |
+    Mar 2024 - Mar 2027'), one for each row ("" for its header row and an empty one). A header row says which column
+    is which (_columns). Without one, a row's first words are its name, its next ones its issuer (never an exam's
+    code: 'SAA-C03'), its first date the date earned and a second one the date it expires. A number ('1.'), 'N/A' and
+    'No expiration' are no value. Rows past MAX_LIST_LINES are not read (a list is read up to there)."""
+    cells = [["" if _NO_VALUE.fullmatch(text) else text for text in (" ".join((cell or "").split()) for cell in row)]
+             for row in rows[:MAX_LIST_LINES]]
+    columns = _columns(cells[0]) if cells else None
+    lines = [""] if columns else []
+    for row in cells[1:] if columns else cells:
+        if columns:
+            pick = {kind: row[index] for kind, index in columns.items() if index < len(row)}
+            name, issuer, year, expires = (pick.get(kind, "") for kind in ("name", "issuer", "year", "expires"))
+        else:
+            kept = [cell for cell in row if cell and not _ROW_NUMBER.fullmatch(cell)]
+            dates = [cell for cell in kept if _cell_of_dates(cell)]
+            words = [cell for cell in kept if cell not in dates]
+            name = words[0] if words else ""
+            issuer = next((cell for cell in words[1:] if _known(cell) or not _CODE_CELL.fullmatch(cell)), "")
+            year, expires = (dates + ["", ""])[:2]
+        lines.append(box_line(Certification(name=name, issuer=issuer, year=year, expires=expires)) if name else "")
     return lines
 
 
@@ -162,6 +356,10 @@ _DAY_DATE = re.compile(
 _BOX_DATE = rf"(?:{_MONTH_NAME}\s+|(?:0?[1-9]|1[0-2])/)?{_YEAR}"
 _DATE = re.compile(rf"(?<![\w/]){_BOX_DATE}(?![\w/])", re.IGNORECASE)
 _BARE_YEAR = re.compile(_YEAR)
+# A text that starts with a month and its year ('on Mar 2024 at 10:15AM UTC • 2 hours 30 min', ': Mar 2024 at 10:15'):
+# on a certificate, a date's line, never its name
+_DATE_FIRST = re.compile(rf"[\s:,.;–—-]*(?:on\s+)?(?:{_MONTH_NAME}\s+|(?:0?[1-9]|1[0-2])/){_YEAR}(?![\w/])",
+                         re.IGNORECASE)
 _SHORT_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -201,10 +399,12 @@ def box_date(value: str) -> str:
 
 
 # Labels for a certificate's dates ('Issue Date:', 'Expiration Date', 'Valid until', 'Date of achievement'). The longer
-# ones come first: 'Expiration Date' is no 'Date'.
-_EXPIRY = (r"expires?(?:\s+on)?|expiry(?:\s+date)?|expiration(?:\s+date)?|exp\.|date\s+of\s+expir(?:y|ation)|"
-           r"valid\s+(?:until|through|thru|till|to)|good\s+(?:until|through|thru)|renewal\s+(?:date|due)|"
-           r"recertification\s+(?:date|due)")
+# ones come first: 'Expiration Date' is no 'Date', nor is the 'Date' that ends another expiry label ('Exp. Date',
+# 'Expire Date', 'Renewal Due Date'): the date it expires is never read as the date it was earned.
+_EXPIRY = (r"exp\.?\s*date|(?:expire[sd]?|expiring)\s+date|expires?(?:\s+on)?|expiry(?:\s+date)?|"
+           r"expiration(?:\s+date)?|exp\.|date\s+of\s+expir(?:y|ation)|"
+           r"valid\s+(?:until|through|thru|till|to)(?:\s+date)?|good\s+(?:until|through|thru)(?:\s+date)?|"
+           r"renewal\s+(?:date|due(?:\s+date)?)|recertification\s+(?:date|due(?:\s+date)?)")
 _ISSUED = (r"issued(?:\s+on)?|issue\s+date|date\s+(?:of\s+)?issue|date\s+issued|issuance\s+date|awarded(?:\s+on)?|"
            r"date\s+awarded|earned(?:\s+on)?|date\s+earned|completed(?:\s+on)?|completion\s+date|"
            r"date\s+(?:of\s+)?completion|date\s+completed|achieved(?:\s+on)?|date\s+of\s+achievement|"
@@ -257,8 +457,10 @@ def _line_dates(line: str) -> list[list[str]]:
 
 def _label_kinds(line: str) -> list[str]:
     """The kinds of the labels on a line that holds only labels ('Date of certification   Valid through', over the
-    dates themselves), in order; [] for any other line."""
-    if _LABEL.sub("", line).strip(" :|·-–—\t"):
+    dates themselves), in order; an ID's label may stand between them ('Issue Date   Credential ID   Expiration
+    Date'). [] for any other line."""
+    rest = _LABEL.sub("", line).strip(" :|·-–—\t")
+    if rest and (len(rest.split()) > 2 or not _ID.search(rest)):
         return []
     return ["expires" if found.group("expires") else "issued" for found in _LABEL.finditer(line)]
 
@@ -267,17 +469,40 @@ def _only_dates(line: str) -> bool:
     return not _DATE.sub("", line).strip(" ,;|·-–—\t")
 
 
+def _dates_alone(line: str) -> list[list[str]]:
+    """The dates of a line of dates alone, none with a label, maybe with an ID between them ('Mar 2024   CT-99812
+    Mar 2027'); [] for any other line. A year inside the ID is no date ('TSU-2024-0315-7781')."""
+    bare = _CODE.sub(" ", line)
+    dates = _line_dates(bare) if _only_dates(bare) else []
+    return [] if any(kind for _date, kind in dates) else dates
+
+
+def _labels_for(lines: list[str], index: int) -> list[str]:
+    """The kinds of the labels of the dates alone on line `index`: those on the line over them, as most certificates
+    print them, or those on the line under them (dates printed over their labels, as over a signature line) when no
+    date comes under those labels. Labels between two lines of dates are the ones under them when the dates start
+    their block ('Mar 2024' / 'Issue Date' / 'Mar 2027' / 'Expiration Date')."""
+    over = _label_kinds(lines[index - 1]) if index else []
+    under = _label_kinds(lines[index + 1]) if index + 1 < len(lines) else []
+    if not under or index + 2 < len(lines) and _DATE.search(_CODE.sub(" ", lines[index + 2])):
+        return over
+    first = index > 1 and bool(_dates_alone(lines[index - 2])) and not (index > 2 and _label_kinds(lines[index - 3]))
+    return under if first or not over else over
+
+
 def _certificate_dates(lines: list[str]) -> tuple[str, str]:
     """(the date it was earned, the date it expires) of one certificate, by their labels: on the date's own line, or on
-    the line over a line of dates alone. With no label for the date it was earned, the one month-and-year date in the
-    text is that date (a course certificate dates itself at the top); a year alone without a label is none (© 2024)."""
+    the line over or under a line of dates alone (_labels_for). With no label for the date it was earned, the one
+    month-and-year date in the text is that date (a course certificate dates itself at the top); a year alone without
+    a label is none (© 2024)."""
     issued = expires = ""
     unlabeled: list[str] = []
     for index, line in enumerate(lines):
         dates = _line_dates(line)
-        if dates and index and not any(kind for _date, kind in dates) and _only_dates(line):
-            kinds = _label_kinds(lines[index - 1])
-            for date, kind in zip(dates, kinds):
+        alone = _dates_alone(line) if dates and not any(kind for _date, kind in dates) else []
+        if alone:
+            dates = alone
+            for date, kind in zip(dates, _labels_for(lines, index)):
                 date[1] = kind
         for date, kind in dates:
             if kind == "issued" and not issued:
@@ -292,14 +517,20 @@ def _certificate_dates(lines: list[str]) -> tuple[str, str]:
 
 
 # ------------------------------------------------------------------ what a certification's name never is
-# A web address: with http(s):// or www., or a host ending in a small-letter domain ('coursera.org/verify/...'); never
-# '.NET'
-_LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|org|net|io|edu|gov|dev|ai|co|us|uk|info|biz)\b")
+# A web address for sure: with http(s):// or www., or a host and a path ('coursera.org/verify/ABCDE12345',
+# 'ude.my/UC-...', 'aka.ms/...'; never 'Node.js/Express'). A host is tried only from its first letter, so a long run of
+# letters and dashes ('A-A-A-...') is read once, not again from each letter
+_URL = re.compile(r"https?://|www\.|(?<![\w-])[\w-]+\.(?!js\b)[a-z]{2,6}/[\w-]")
+# ... or a host alone that ends in a small-letter domain ('coursera.org'); never '.NET'. A name never holds one, but an
+# issuer named so stays ('Scrum.org', 'freeCodeCamp.org', as Save certifications keeps it): _tidy checks it with _URL
+_LINK = re.compile(rf"{_URL.pattern}|(?<![\w-])[\w-]+\.(?:com|org|net|io|edu|gov|dev|ai|co|us|uk|info|biz)\b")
 # A credential's number or code, or a line about checking one: 'Validation Number: ...', 'Credential ID ...', 'Cisco ID
-# No. ...', 'Verify at:'
+# No. ...', 'Certificate url: ...', 'Reference Number: ...', 'Verify at:'. 'url' and 'link' only as a label, before a
+# colon or at the end ('High-Speed Serial Link Design' is a name)
 _ID = re.compile(
     r"\b(?:validation|verification|credential|certificate|certification|certificant|license|licence|member(?:ship)?|"
-    r"candidate|registration|record|serial|badge|confirmation)\s*(?:number|no\b\.?|#|id\b|code)|\b(?:id|no)\s*[.:#]|"
+    r"candidate|registration|record|serial|badge|confirmation|reference)\s*"
+    r"(?:number|no\b\.?|#|id\b|code|(?:url|link)s?\b(?=\s*(?::|$)))|\b(?:id|no)\s*[.:#]|"
     r"\b(?:verify|validate)\b|^\s*(?:id|code|number)\s*[:#]", re.IGNORECASE)
 # ... or the number itself: capitals and digits ('9QX7B2KLD1E4', 'TSU-2024-0315-7781'), or a long number ('001234567');
 # an exam code is shorter ('SAA-C03')
@@ -314,13 +545,19 @@ _SENTENCE = re.compile(
 # A signer's line ('Jordan Rivera, Vice President, Training and Certification'), unless it names a credential
 _SIGNER = re.compile(r"\b(?:president|vp|director|chief|officer|ceo|cto|coo|cfo|chair(?:man|woman|person)?|dean|"
                      r"registrar|provost|secretary|founder|instructor|signature|signed|head\s+of)\b", re.IGNORECASE)
-# A heading's words: a line of only these is a heading ('CERTIFICATE OF COMPLETION', 'My certifications')
+# A heading's words: a line of only these is a heading ('CERTIFICATE OF COMPLETION', 'My certifications', a
+# transcript's 'Active certifications')
 _HEADING_WORDS = frozenset({
     "certificate", "certificates", "certification", "certifications", "certified", "certify", "of", "the", "in",
     "and", "for", "a", "an", "this", "is", "to", "completion", "achievement", "accomplishment", "excellence",
     "participation", "attainment", "recognition", "appreciation", "merit", "award", "awards", "my", "list", "license",
     "licenses", "licence", "licences", "credential", "credentials", "professional", "honors", "honours", "course",
-    "program", "programme", "training", "digital", "badge", "badges", "official"})
+    "program", "programme", "training", "digital", "badge", "badges", "official", "active", "current", "expired",
+    "earned", "transcript"})
+# The words before an issuer's name on its own line under a credential's name ('Issued by Microsoft', as a Credly badge
+# page writes it; 'Offered by Contoso Academy'): such a line is never a name
+_ISSUED_BY = re.compile(r"(?:issued|offered|awarded|provided|granted|presented|certified|authori[sz]ed)\s+by\b:?\s*",
+                        re.IGNORECASE)
 
 
 def _letters(text: str) -> str:
@@ -336,17 +573,20 @@ def _is_person(text: str, names: list[str]) -> bool:
 
 def _name_ok(text: str, names: list[str]) -> bool:
     """True when a text can be a certification's name: never the person's name, a credential's number, a web address,
-    a date or its label, a sentence of the certificate, a signer's line, a heading, or an issuer's name alone."""
+    a date or its label, a sentence of the certificate, a signer's line, a heading (a transcript's title: 'Microsoft
+    Learn transcript'), or an issuer's name, alone or after 'Issued by'."""
     if not 2 <= len(text) <= MAX_NAME_CHARS or len(re.findall(r"[^\W\d_]", _DATE.sub("", text))) < 2:
         return False
-    if _LINK.search(text) or _ID.search(text) or _CODE.search(text) or _SENTENCE.search(text):
+    if _LINK.search(text) or _ID.search(text) or _CODE.search(text) or _SENTENCE.search(text) \
+            or _ISSUED_BY.match(text):
         return False
     if _SIGNER.search(text) and not re.search(r"\bcertified\b", text, re.IGNORECASE):
         return False
     if _LABEL_VALUE.search(text) or not _LABEL.sub("", _DATE.sub("", text)).strip(" :|·,;-–—\t"):
         return False
     words = re.findall(r"[^\W\d_]+", text.lower())
-    if all(word in _HEADING_WORDS for word in words) or _known_alone(text):
+    if all(word in _HEADING_WORDS for word in words) or words[-1] in ("transcript", "transcripts") \
+            or _known_alone(text):
         return False
     return not _is_person(text, names)
 
@@ -369,6 +609,11 @@ _ISSUERS = [(issuer, re.compile(rf"(?<![\w.-])(?:{pattern})(?![\w-])", re.IGNORE
     ("Coursera", r"coursera"), ("edX", r"edx"), ("Udemy", r"udemy"), ("LinkedIn Learning", r"linkedin\s+learning"),
     ("Udacity", r"udacity"), ("DataCamp", r"datacamp"))]
 _PLATFORMS = frozenset({"Coursera", "edX", "Udemy", "LinkedIn Learning", "Udacity", "DataCamp"})
+# A course's certificate ('CERTIFICATE OF COMPLETION', 'has completed the course'): it names the vendors it teaches
+_COURSE = re.compile(r"certificate\s+of\s+completion|\bcourses?\b", re.IGNORECASE)
+# The maker of a course site's program ('eight courses, developed by Google', on a Coursera certificate): a vendor in
+# its first words counts ('IBM Skills Network'), a person never does ('developed by Jordan Rivera')
+_MADE_BY = re.compile(r"\b(?i:developed\s+by)\s+(?P<org>(?:the[ \t]+)?[A-Z][\w-]*(?:[ \t]+[A-Z][\w-]*){0,3})")
 # 'authorized by Tailspin University', 'issued by Contoso Academy': the issuer's name, in capitals, after the verb
 _BY_ISSUER = re.compile(
     r"\b(?i:authori[sz]ed|issued|offered|awarded|granted|provided|presented|certified|accredited|conferred|endorsed|"
@@ -392,6 +637,13 @@ def _known(text: str) -> str:
     return min(found)[3] if found else ""
 
 
+def _site(text: str) -> str:
+    """The course site a text names first ('LinkedIn Learning'); "" when it names none."""
+    found = [(match.start(), issuer) for issuer, pattern in _ISSUERS
+             if issuer in _PLATFORMS and (match := pattern.search(text))]
+    return min(found)[1] if found else ""
+
+
 def _named_in(issuer: str, text: str) -> bool:
     """True when the text names this issuer: as written, or (for an issuer's own name) by a name of it ('Amazon Web
     Services' in a text that says 'AWS')."""
@@ -411,23 +663,41 @@ def _known_alone(text: str) -> bool:
 
 def _org_line(line: str, name: str, names: list[str]) -> bool:
     """True for a line that names an organization ('Tailspin University'), never the line the credential's name came
-    from; the name may hold it ('Contoso Academy' for 'Contoso Academy Certified Analyst')."""
-    return (1 <= len(line.split()) <= 6 and "," not in line and not re.search(r"\d", line)
-            and bool(_ORG_WORDS.search(line)) and _capitalized(line) and not _SENTENCE.search(line)
-            and not _LINK.search(line) and not _is_person(line, names) and _letters(name) not in _letters(line))
+    from; the name may hold it ('Contoso Academy' for 'Contoso Academy Certified Analyst'). Such a line is short: one
+    longer than an issuer's name (MAX_ISSUER_CHARS) is none, and is not searched (a pattern is slow on a long line)."""
+    return (len(line) <= MAX_ISSUER_CHARS and 1 <= len(line.split()) <= 6 and "," not in line
+            and not re.search(r"\d", line) and bool(_ORG_WORDS.search(line)) and _capitalized(line)
+            and not _SENTENCE.search(line) and not _LINK.search(line) and not _is_person(line, names)
+            and _letters(name) not in _letters(line))
 
 
 def _issuer(lines: list[str], name: str, names: list[str]) -> str:
     """The issuer a certificate names: after 'authorized by' / 'issued by' ('Tailspin University'), else one the
     credential's name names ('AWS Certified ...': Amazon Web Services), else the first one its text names ('Scrum
     Alliance', 'Project Management Institute'), else a line that names an organization ('Tailspin University'), else
-    the course site it was offered through ('Coursera'). "" when it names none."""
+    the course site it was offered through ('Coursera'). "" when it names none.
+
+    A course is never the certification of a vendor it teaches ('Ultimate AWS Certified Solutions Architect' on Udemy,
+    'Top skills covered: Google Cloud Platform' on LinkedIn Learning). So after 'by X', a course's certificate gets a
+    line that names an organization, else the vendor that developed it ('developed by Google'), else its course site,
+    else a vendor named outside the course's name ('AWS Training and Certification' under 'AWS Cloud Practitioner
+    Essentials'), else nothing."""
     text = "\n".join(lines)
     by = _BY_ISSUER.search(text)
     if by:
         org = re.sub(r"(?:\s+(?:of|and|the|for|&))+$", "", by.group("org")).strip(" .,")
         if 2 <= len(org) <= MAX_ISSUER_CHARS and not _is_person(org, names):
             return _known(org) if _known_alone(org) else org
+    site = _site(text)
+    if site or _COURSE.search(text):
+        org = next((line for line in lines if _org_line(line, name, names)), "")
+        made = _MADE_BY.search(text)
+        maker = _known(made.group("org")) if made else ""
+        if org or maker or site:
+            return org or maker or site
+        # the course's name is left out, as words of their own, also when it goes on on the next line
+        flat, words = " ".join(text.split()).lower(), " ".join(name.split()).lower()
+        return _known(re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", " ", flat))
     for issuer, pattern in _ISSUERS:
         if issuer not in _PLATFORMS and pattern.search(name):
             return issuer
@@ -444,14 +714,17 @@ def _issuer(lines: list[str], name: str, names: list[str]) -> str:
 _SENTENCE_MARK = re.compile(
     r"\b(?:certif(?:y|ies)\s+that|this\s+is\s+to\s+certify|(?:has|have)\s+(?:successfully\s+)?(?:completed|earned|"
     r"achieved|passed|attained|fulfilled|met)|has\s+been\s+(?:awarded|granted|designated|recognized|certified)|"
-    r"is\s+hereby|(?:is|be)\s+recognized\s+as|presented\s+to|awarded\s+to|granted\s+to|bestows\s+upon|"
+    r"is\s+hereby|(?:is|be)\s+recognized\s+as|has\s+demonstrated|presented\s+to|awarded\s+to|"
+    r"granted\s+to|bestows\s+upon|"
     r"in\s+recognition\s+of|for\s+(?:successfully\s+)?completing|the\s+(?:title|designation)\s+of|certificate\s+of\s+"
     r"(?:completion|achievement|accomplishment|excellence|participation|attainment|recognition|competence|"
     r"proficiency))\b", re.IGNORECASE)
 # The words just before a certificate's credential or course name; the last of them on a line counts ('has successfully
-# completed the requirements to be recognized as a' Microsoft Certified: ...)
+# completed the requirements to be recognized as a' Microsoft Certified: ...). 'Passing grade in' and 'passing score on'
+# are one lead-in each, so the name never starts with 'grade in' (edX: 'received a passing grade in' TU101x: ...)
 _LEAD_IN = re.compile(
-    r"\b(?:completed|completing|completion\s+of|achieved|achieving|earned|earning|passed|passing|attained|"
+    r"\b(?:completed|completing|completion\s+of|achieved|achieving|earned|earning|passed|"
+    r"passing\s+(?:grade|score|mark)s?\s+(?:in|on|for)|passing|attained|"
     r"(?:recognized|recognised|certified|qualified)\s+as|designated(?:\s+as)?|awarded|granted|"
     r"(?:title|designation|credential)\s+of)\b", re.IGNORECASE)
 # The words between those and the name ('the course', 'their:', Coursera's 'the online, non-credit Specialization');
@@ -462,7 +735,7 @@ _FILLER = frozenset({
     "hereby", "has", "have", "been", "is", "on", "by", "with", "all", "title", "designation", "credential", "named",
     "called", "entitled", "non-credit", "noncredit", "specialization", "specialisation"})
 _TRAIL = frozenset({"certification", "certificate", "credential", "course", "program", "programme", "exam",
-                    "examination", "badge", "training", "requirements"})
+                    "examination", "assessment", "badge", "training", "requirements"})
 _END_DATE = re.compile(rf"(?:^|\s)(?:on\s)?{_BOX_DATE}$", re.IGNORECASE)
 # A line that goes on on the next one: it ends with a dash, a colon, a joining word or 'Certified' ('Google Cloud
 # Certified' over 'Professional Cloud Architect')
@@ -473,6 +746,10 @@ _TO_PERSON = re.compile(
 _SENTENCE_START = re.compile(r"(?:has|have|is|was)\b", re.IGNORECASE)
 # Where the person's name ends in 'presented to Taylor J. Quinn for completing ...'
 _AFTER_NAME = re.compile(r"[,;:]|\s(?:for|in|on|who|upon|as|has|have|is|was)\s", re.IGNORECASE)
+# LinkedIn Learning's line under a course's name ('Course completed on Mar 2024 at 10:15AM UTC • 2 hours 30 min'), and
+# its line over that name ('Congratulations, Taylor Quinn')
+_COURSE_DONE = re.compile(r"(?:course|learning\s+path)\s+completed\b", re.IGNORECASE)
+_CONGRATULATIONS = re.compile(r"congratulations\s*,\s*\S", re.IGNORECASE)
 
 
 def _name_part(text: str) -> str:
@@ -487,25 +764,85 @@ def _name_part(text: str) -> str:
     return " ".join(words).strip(" :;,.\"'“”‘’-–—")
 
 
-def _joined(lines: list[str], index: int, names: list[str]) -> str:
-    """The name on line `index`, with the next line when the name goes on there ('AWS Certified Solutions Architect –'
-    over 'Associate')."""
-    line = lines[index]
-    if index + 1 < len(lines) and _OPEN_END.search(line) and _name_ok(_name_part(lines[index + 1]), names):
-        return _name_part(f"{line} {lines[index + 1]}")
-    return _name_part(line)
+def _line_name_ok(text: str, names: list[str]) -> bool:
+    """_name_ok for a certificate's line, which is also never one that starts with a date ('Mar 2024 at 10:15AM UTC').
+    A list's line may ('Mar 2024 AWS Certified ...' is read as written, for the person to fix)."""
+    return _name_ok(text, names) and not _DATE_FIRST.match(text)
+
+
+def _course_above(lines: list[str], index: int, names: list[str]) -> str:
+    """The course's name over LinkedIn Learning's 'Course completed on ...' line (`index`): the line over it, or the
+    two lines under 'Congratulations, Taylor Quinn' when a long name goes on to a second line. "" when it is no name."""
+    if index >= 3 and _CONGRATULATIONS.match(lines[index - 3]) and _line_name_ok(_name_part(lines[index - 2]), names):
+        whole = _name_part(f"{lines[index - 2]} {lines[index - 1]}")
+        if _line_name_ok(whole, names):
+            return whole
+    above = _name_part(lines[index - 1]) if index and not _CONGRATULATIONS.match(lines[index - 1]) else ""
+    return above if _line_name_ok(above, names) else ""
+
+
+# The words a credential's name ends with, its level or its role ('... Solutions Architect – Associate', '... Developer
+# I'): a line of them alone is the end of a long name that went on to the next line, never a credential of its own
+_LEVEL_WORDS = frozenset({"associate", "professional", "expert", "specialty", "specialist", "foundational",
+                          "fundamentals", "practitioner", "administrator", "architect", "developer", "engineer",
+                          "analyst", "i", "ii", "iii", "iv"})
+
+
+def _words(text: str) -> list[str]:
+    """A line's words in small letters, without dashes and an exam code in brackets at its end ('– Associate
+    (SAA-C03)' -> ['associate'])."""
+    return re.findall(r"\w+", re.sub(r"\([^()]*\)\s*$", "", text).lower())
+
+
+def _level_line(line: str) -> bool:
+    """True for a line of a credential's level words alone: 'Associate', '– Associate', 'Architect Expert'."""
+    words = _words(line)
+    return 1 <= len(words) <= 3 and all(word in _LEVEL_WORDS for word in words)
+
+
+def _name_end(line: str, name: str, names: list[str]) -> bool:
+    """True when a line is the end of the name above it, which went on to the next line in a big font: its level
+    words alone ('Associate' under 'AWS Certified Solutions Architect'), or, under a name that does not end with one
+    or ends with the level its track follows ('Oracle Certified Professional' over 'Java SE 17 Developer'), a few
+    words in capitals that end with one ('Solutions Architect Expert' under 'Microsoft Certified: Azure'; 'Learning
+    Engineer' under 'Google Cloud Certified Professional Machine'). Never words the name already has (a badge's
+    'Associate' under '... Associate'), a name of its own ('Certified ...', an issuer's, 'Professional Data Engineer',
+    a list's next one under 'Certified Kubernetes Administrator'), or a label's or a signer's line ('Level:
+    Foundational', 'Jordan Rivera, Lead Architect')."""
+    words, above = _words(line), _words(name)
+    if not 1 <= len(words) <= 5 or words[-1] not in _LEVEL_WORDS or set(words) <= set(above):
+        return False
+    if _level_line(line):
+        return True
+    plain = " ".join(word for word in line.split() if re.search(r"\w", word))
+    track = above[-2:] in (["certified", "professional"], ["certified", "associate"])  # Google Cloud's, Oracle's
+    return (bool(above) and (above[-1] not in _LEVEL_WORDS or track) and words[0] not in _LEVEL_WORDS
+            and _capitalized(plain) and not re.search(r"[,:]", line) and not CERT_WORD.search(line)
+            and not _known(line) and _name_ok(_name_part(line), names))
+
+
+def _joined(lines: list[str], index: int, names: list[str], start: str | None = None) -> tuple[str, int]:
+    """The name on line `index` (`start`: its part after a lead-in) and the index of its last line: the next line joins
+    it when the name goes on there ('AWS Certified Solutions Architect –' over 'Associate'; 'Google Cloud Certified'
+    over 'Professional Cloud Architect'), and so do the lines that end a long name (_name_end: 'Microsoft Certified:
+    Azure' over 'Solutions Architect Expert')."""
+    text, end = lines[index] if start is None else start, index
+    if end + 1 < len(lines) and _OPEN_END.search(text) and _name_ok(_name_part(lines[end + 1]), names):
+        text, end = f"{text} {lines[end + 1]}", end + 1
+    while end + 1 < len(lines) and len(text) < MAX_NAME_CHARS and _name_end(lines[end + 1], text, names):
+        text, end = f"{text} {lines[end + 1]}", end + 1
+    return _name_part(text), end
 
 
 def _credential_lines(lines: list[str], names: list[str], most: int = 2) -> list[str]:
     """Up to `most` lines that read as a credential's name ('Salesforce Certified Platform Developer I'), each with the
-    line it goes on to (_joined), in order."""
+    lines it goes on to (_joined), in order. A line of level words alone ('Associate') is none."""
     found: list[str] = []
     index = 0
     while index < len(lines) and len(found) < most:
         name = _name_part(lines[index])
-        if _name_ok(name, names) and _CREDENTIAL_LINE.search(name):
-            whole = _joined(lines, index, names)
-            index += whole != name
+        if _name_ok(name, names) and _CREDENTIAL_LINE.search(name) and not _level_line(lines[index]):
+            whole, index = _joined(lines, index, names)
             if not any(same_certification(whole, other) for other in found):
                 found.append(whole)
         index += 1
@@ -514,28 +851,35 @@ def _credential_lines(lines: list[str], names: list[str], most: int = 2) -> list
 
 def _certificate_name(lines: list[str], names: list[str]) -> str:
     """A certificate's credential or course name: the words after its sentence's last lead-in ('... is hereby
-    designated a' Certified ScrumMaster), on that line or one of the next two; else its first line that reads as a
-    credential's name. "" when no line is sure."""
+    designated a' Certified ScrumMaster), on that line or one of the next two; LinkedIn Learning's course name over its
+    'Course completed on ...' line; else its first line that reads as a credential's name. A lead-in with a date after
+    it is a date's label ('Awarded on Mar 2024 in Denver'): no name is on that line or after it. "" when no line is
+    sure."""
     for index, line in enumerate(lines):
         leads = list(_LEAD_IN.finditer(line))
         if not leads:
             continue
         raw = line[leads[-1].end():]
         rest = _name_part(raw)
+        dated = _DATE_FIRST.match(raw)
+        if index and _COURSE_DONE.match(line) and (dated or not rest):  # LinkedIn Learning: the name is over it
+            above = _course_above(lines, index, names)
+            if above:
+                return above
+        if dated:  # a date's label, not a sentence's ('Awarded on Mar 2024 in Denver'): no name on or after it
+            continue
         if _name_ok(rest, names):  # on the lead-in's own line, maybe going on on the next ('has earned the AWS ... –')
-            following = lines[index + 1] if index + 1 < len(lines) else ""
-            if following and _OPEN_END.search(raw) and _name_ok(_name_part(following), names):
-                return _name_part(f"{raw} {following}")
-            return rest
+            return _joined(lines, index, names, raw)[0]
         # on one of the next two lines; a line that names a credential before one that may be a person's name (the
         # person's line under 'has awarded', when the resume spells the name another way)
-        nearby = [at for at in range(index + 1, min(index + 3, len(lines))) if _name_ok(_name_part(lines[at]), names)]
+        nearby = [at for at in range(index + 1, min(index + 3, len(lines)))
+                  if _line_name_ok(_name_part(lines[at]), names)]
         if nearby:
             chosen = nearby[0]
             if len(nearby) > 1 and _person_like(_name_part(lines[chosen])) \
                     and _CREDENTIAL_LINE.search(_name_part(lines[nearby[1]])):
                 chosen = nearby[1]
-            return _joined(lines, chosen, names)
+            return _joined(lines, chosen, names)[0]
     credentials = _credential_lines(lines, names, most=1)
     return credentials[0] if credentials else ""
 
@@ -583,8 +927,11 @@ def _labelled(line: str) -> bool:
     Date'), one that names a date or validity ('Issue Date', 'Valid until') or has a colon and a date ('Certified:
     Mar 2024'). A list's 'Issued Mar 2024 · Expires Mar 2027' (LinkedIn's) is none, and so are a table's row and a
     name with a colon ('Microsoft Certified: Azure Fundamentals')."""
+    if "\t" in line:
+        return False
+    line = " ".join(line.split())  # a wide gap is one space here ('Certified:   Mar 2024')
     found = _LABEL.search(line)
-    if "\t" in line or not found or len(line[:found.start()].split()) > 2:
+    if not found or len(line[:found.start()].split()) > 2:
         return False
     return bool(re.search(r"date|valid", found.group(0), re.IGNORECASE) or _COLON_DATE.match(line, found.end()))
 
@@ -594,6 +941,14 @@ def _certificate_like(lines: list[str]) -> bool:
 
 
 # ------------------------------------------------------------------ lists and sections
+# A line that starts with a word of LinkedIn's dates line ('Issued Mar 2024 · Expires Mar 2027') and goes on with a name
+# ('Earned Value Professional (EVP) | Fabrikam | Mar 2024'): the list reader would take it for that dates line and give
+# its dates to the row above, and Save cannot keep that name, so it is left out. 'Issued by Contoso' and 'Issued on Mar
+# 2024' are none.
+_NAME_AFTER_ISSUED = re.compile(rf"(?:issued|earned|obtained)\s+(?!(?:on|by|{_MONTH_NAME})(?![a-z]))[^\W\d_]",
+                                re.IGNORECASE)
+
+
 def _as_dates_line(line: str) -> str:
     """A certificate's label line in a list ('Issue Date: Mar 2024   Expiration Date: Mar 2027') as LinkedIn writes the
     dates under a certification ('Issued Mar 2024 · Expires Mar 2027'), which the list reader gives to the one above."""
@@ -603,22 +958,107 @@ def _as_dates_line(line: str) -> str:
     return " · ".join(f"{'Issued' if kind == 'issued' else 'Expires'} {date}" for date, kind in dates)
 
 
+def _dates_cell(cell: str) -> bool:
+    """True for a cell that holds only a row's dates, as the list reader reads them at the end of a row: 'Mar 2024 –
+    Mar 2027', '2023', 'Mar 2024 - Present', 'Expires Mar 2027', 'Issued Mar 2024'."""
+    return bool(_TRAILING_DATES.fullmatch(f" {cell}") or _EXPIRES_RE.fullmatch(cell)
+                or CERT_DATE_RE.fullmatch(f" {cell}"))
+
+
+def _tab_stop_row(line: str) -> str:
+    """A row whose dates sit on a tab stop after the rest ('Name · Issuer<TAB>Mar 2024 – Mar 2027', as the app's own
+    Word resume and many others write it; '•<TAB>Name, Issuer<TAB>2022' pasted from Word), with a gap of three spaces
+    before its dates instead, as the list reader reads one. A row of more cells keeps them, its range of dates in two
+    cells ('Name<TAB>Issuer<TAB>Mar 2024<TAB>Mar 2027'), as a table's row is read. Any other line as it is: a table's
+    row ('Name<TAB>Issuer', 'Name<TAB>SAA-C03') is read by its cells, so its second cell is never added to the name."""
+    if "\t" not in line:
+        return line
+    cells = [cell.strip() for cell in line.split("\t")]
+    filled = [cell for cell in cells if _LIST_MARK.sub("", cell).strip() and not _ROW_NUMBER.fullmatch(cell)]
+    if len(filled) == 2 and _dates_cell(filled[1]) and not _dates_cell(filled[0]):
+        return f"{filled[0]}   {filled[1]}"
+    dates = _TRAILING_DATES.fullmatch(f" {filled[-1]}") if len(filled) > 2 else None
+    if dates and dates.group(2):
+        return "\t".join([*filled[:-1], dates.group(1), dates.group(2)])
+    return line
+
+
+def _with_issuer(joined: list[str], issuer: str) -> bool:
+    """Gives the issuer named after 'Issued by' ('Microsoft', 'Microsoft on Mar 2024': a Credly badge page's line under
+    the badge's name) to the row above it in `joined`, maybe over that row's dates ('Issued Mar 2024'), and writes that
+    row as the box writes one ('Microsoft Certified: Azure Fundamentals | Microsoft'). False when no row above can
+    take it: none, or one that has its own issuer."""
+    at = len(joined) - 1
+    if at > 0 and _DATE.search(joined[at]) and not _parse_certifications([joined[at]]):
+        at -= 1  # over the row's dates
+    above = _parse_certifications([joined[at]]) if at >= 0 and issuer else []
+    if not above or above[0].issuer:
+        return False
+    # 'Microsoft on Mar 2024' -> 'Microsoft, Mar 2024', whose date the list reader takes
+    issuer = re.sub(rf"\s+on\s+(?={_BOX_DATE}(?![\w/]))", ", ", issuer, flags=re.IGNORECASE)
+    joined[at] = box_line(Certification(name=above[0].name, issuer=issuer, year=above[0].year,
+                                        expires=above[0].expires))
+    return True
+
+
+def _number_line(text: str) -> bool:
+    """True for a line that only gives a credential's number or link ('Certification number: 7E4F2A-1B9C3D',
+    'Certificate ID: LF-abc123', 'https://www.credly.com/badges/...', 'ude.my/UC-1a2b3c4d', '9QX7B2KLD1E4'); never a
+    name with its number after it ('Nursing License #RN-123456'), a course's name ('Validate Your Business Idea'), an
+    issuer named like a web site ('Scrum.org') or a name that starts with 'Node.js/'."""
+    text = text.strip()
+    return bool(_ID.match(text) and re.search(r"[\d:#/]", text)
+                or re.match(r"(?i:https?://|www\.)|[\w-]+\.(?!js\b)[a-z]{2,6}/", text) or _CODE.fullmatch(text))
+
+
+def _dates_line(line: str) -> bool:
+    """True for LinkedIn's dates line under a name ('Issued Mar 2024 · Expires Mar 2027', 'Expires Mar 2027'), as
+    _as_dates_line writes a certificate's label line in a list."""
+    return bool(re.match(r"(?:issued|earned|obtained|expires?)\b", line, re.IGNORECASE) and _DATE.search(line))
+
+
 def _listed(lines: list[str]) -> list[Certification]:
     """A list's certifications, as the box reads pasted ones: one per line with LinkedIn's lines under them
     (_parse_certifications, as a resume's section is read), or a table's rows (read_certification_list). An issuer's
     name alone under a name is that one's issuer ('The Linux Foundation' under 'Certified Kubernetes Administrator'),
-    which the list reader would take for a certification of its own."""
+    which the list reader would take for a certification of its own, and so is one after 'Issued by' (_with_issuer),
+    which it would drop as LinkedIn's dates line. A name that starts as LinkedIn's dates line does is left out
+    (_NAME_AFTER_ISSUED). A credential's number or link is left out, as the list reader leaves out LinkedIn's
+    'Credential ID' line: between a name and its dates ('Certification number: 7E4F2A-1B9C3D' over 'Earned on: Mar
+    2024', as Microsoft Learn's transcript lists them) it would take the dates. A tab before a row's dates only puts
+    them on the right (_tab_stop_row), unless a header row names the table's columns."""
     lines = [_as_dates_line(line) for line in lines[:MAX_LIST_LINES]]
+    if not any(_table_header(line.split("\t")) for line in lines if "\t" in line):
+        lines = [_tab_stop_row(line) for line in lines]
     if any("\t" in line for line in lines):
         return read_certification_list("\n".join(lines))
     joined: list[str] = []
+    read: list[Certification] = []
     for line in (_LEAD_NUMBER.sub("", line) for line in lines if line.lower().rstrip(":") not in _HEADER_CELLS):
+        parts = re.split(r"\s[|·]\s", line)
+        if any(_number_line(part) for part in parts):  # its dates stay ('Certificate ID: 1234567 · Issued Mar 2024')
+            line = " · ".join(part for part in parts if not _number_line(part))
+            if not line:
+                continue
+        bare = _LIST_MARK.sub("", line)
+        by = _ISSUED_BY.match(bare)
+        if by and _with_issuer(joined, bare[by.end():]):
+            continue
+        if _NAME_AFTER_ISSUED.match(bare):
+            continue
         if (joined and _known_alone(line) and not _known_alone(joined[-1]) and not _DATE.search(joined[-1])
                 and not re.search(r"\s[|·]\s|,", joined[-1])):  # not under a row that has its issuer or dates
             joined[-1] = f"{joined[-1]} | {line}"
         else:
+            if (len(joined) >= 2 and _ISSUED_LINE.match(line) and _DATE.search(line) and _dates_line(joined[-2])
+                    and not re.search(r"\s[|·]\s|,", joined[-1]) and not _DATE.search(joined[-1])
+                    and not _CREDENTIAL_LINE.search(joined[-1]) and not _known_alone(joined[-1])):
+                # a name under the dates of the one above ('PMP' under 'Issued Mar 2024'), never that one's issuer as
+                # the list reader guesses for LinkedIn's 'name / issuer / Issued ...': the lines above it are read apart
+                read += _parse_certifications(joined[:-1])
+                del joined[:-1]
             joined.append(line)
-    return _parse_certifications(joined)
+    return read + _parse_certifications(joined)
 
 
 def _credential_like(cert: Certification) -> bool:
@@ -633,6 +1073,11 @@ def _list_of(lines: list[str]) -> list[Certification]:
 
 
 # ------------------------------------------------------------------ one file's text, by the rules
+# An email address, as EMAIL_RE finds one, but tried only where a run of its first characters starts: EMAIL_RE alone
+# starts again at each letter of a long run with no '@' ('a-a-a-...'), seconds on one 24,000-character line
+_EMAIL = re.compile(r"(?<![\w.+-])" + EMAIL_RE.pattern)
+
+
 def _plain(text: str) -> str:
     """The text with no ® or ™, and its characters in their plain form: one PDF gives 'ﬁ' as one character
     ('Certiﬁed'), another 'Ｃｅｒｔ' in wide letters."""
@@ -641,15 +1086,17 @@ def _plain(text: str) -> str:
 
 def _clean(line: str) -> str:
     """A line in plain characters (_plain), its letter-spaced words in plain words ('C E R T I F I E D   S C R U M' ->
-    'CERTIFIED SCRUM': three spaces or more between its words, one between their letters), and single spaces (tabs
-    stay: they part a table's cells)."""
+    'CERTIFIED SCRUM': three spaces or more between its words, one between their letters), and single spaces, but a
+    wide gap stays one: three spaces ('Certified Kubernetes Administrator (CKA)   2023', the app's own PDF resume puts
+    real spaces before a row's dates), as the list reader reads a row's dates after a gap. Tabs stay: they part a
+    table's cells."""
     line = _plain(line)
     chunks = re.split(r" {2,}", line)
     spaced = [len(tokens) >= 2 and all(len(token) == 1 for token in tokens)
               for tokens in (chunk.split(" ") for chunk in chunks)]
     if any(spaced):
         line = " ".join(chunk.replace(" ", "") if letters else chunk for chunk, letters in zip(chunks, spaced))
-    return re.sub(r"[^\S\t\n]+", " ", line).strip()
+    return re.sub(r"[^\S\t\n]+", lambda gap: "   " if len(gap.group()) > 2 else " ", line).strip()
 
 
 def _field(text: str) -> str:
@@ -663,16 +1110,24 @@ def _tidy(cert: Certification, names: list[str]) -> Certification | None:
     """A row as the box will hold it, or None when its name cannot be a certification's (_name_ok). Its dates are
     written as the box writes them, an issuer that is no organization's name is left out, and the row is the one Save
     certifications reads back from its line (box_line): a name with a comma and nothing after it is read as a name and
-    an issuer ('Oracle Certified Professional, Java SE 11 Developer'), as a pasted one is."""
+    an issuer ('Oracle Certified Professional, Java SE 11 Developer'), as a pasted one is. None, too, when Save would
+    leave its line out: a name that starts as LinkedIn's dates line does ('Earned Value Professional (EVP)') or has no
+    Latin letters. An issuer named like a web address stays ('Scrum.org'), as Save keeps it; a link or an email in
+    its place is left out."""
     name = _field(_LEAD_NUMBER.sub("", _LIST_MARK.sub("", cert.name.strip())))
     if not _name_ok(name, names):
         return None
     issuer = _field(cert.issuer)
-    if len(issuer) > MAX_ISSUER_CHARS or _LINK.search(issuer) or _ID.search(issuer) or _CODE.search(issuer) \
-            or _SENTENCE.search(issuer) or _is_person(issuer, names) or not re.search(r"[^\W\d_]", issuer):
+    if by := _ISSUED_BY.match(issuer):  # 'Name, issued by Microsoft, 2024' in a list
+        issuer = issuer[by.end():]
+    if len(issuer) > MAX_ISSUER_CHARS or _URL.search(issuer) or EMAIL_RE.search(issuer) or _ID.search(issuer) \
+            or _CODE.search(issuer) or _SENTENCE.search(issuer) or _is_person(issuer, names) \
+            or not re.search(r"[^\W\d_]", issuer):
         issuer = ""
     row = Certification(name=name, issuer=issuer, year=box_date(cert.year), expires=box_date(cert.expires))
     back = read_certification_list(box_line(row))
+    if not back:  # Save would leave the line out ('Earned Value Professional (EVP)', a name without Latin letters)
+        return None
     if len(back) == 1 and back[0] != row and read_certification_list(box_line(back[0])) == back:
         row = back[0]
     return row if _name_ok(row.name, names) else None
@@ -741,7 +1196,7 @@ def read_certificate_text(text: str, person: str = "") -> list[Certification]:
         return []
     names = _people(lines, person)
     _head, sections = _split_sections(lines)
-    resume = bool(sections["experience"]) or bool(sections["education"] and (EMAIL_RE.search(text)
+    resume = bool(sections["experience"]) or bool(sections["education"] and (_EMAIL.search(text)
                                                                               or PHONE_RE.search(text)))
     certificate = _certificate_like(lines)
     if resume or (sections["certifications"] and not certificate):
@@ -818,13 +1273,14 @@ def file_label(filename: str | None, index: int) -> str:
 
 
 async def _read_file(router: Router, db: Database, name: str, data: bytes | None, model_id: str | None, *,
-                     user_id: int | None, person: str) -> FileRead:
+                     user_id: int | None, person: str, reading: asyncio.Lock) -> FileRead:
     read = FileRead(name)
     if data is None:
         read.problem = MANY_NOTE
         return read
     try:
-        text = await asyncio.to_thread(certificate_text, data, name)
+        async with reading:  # one file's text at a time, as a resume upload reads one: a crafted file can take 200 MB
+            text = await asyncio.to_thread(certificate_text, data, name)
     except ValueError as exc:
         read.problem = str(exc)
         return read
@@ -854,10 +1310,10 @@ async def _read_file(router: Router, db: Database, name: str, data: bytes | None
 
 
 async def _read_safely(router: Router, db: Database, name: str, data: bytes | None, model_id: str | None, *,
-                       user_id: int | None, person: str) -> FileRead:
+                       user_id: int | None, person: str, reading: asyncio.Lock) -> FileRead:
     """One file's reading: a file that breaks it gets a note, and the others are still read."""
     try:
-        return await _read_file(router, db, name, data, model_id, user_id=user_id, person=person)
+        return await _read_file(router, db, name, data, model_id, user_id=user_id, person=person, reading=reading)
     except Exception:  # one bad file never stops the others
         log.exception("A certificate file could not be read")
         return FileRead(name, problem=BROKEN_NOTE)
@@ -892,14 +1348,15 @@ def _summary(found: int, added: int, files: int) -> str:
 async def read_certificate_files(router: Router, db: Database, files: list[tuple[str, bytes | None]], box_text: str,
                                  model_id: str | None, *, user_id: int | None = None, person: str = "",
                                  admin: bool = False) -> dict:
-    """Read uploaded certificate files together (one model call for each), for the Certifications box: `files` are
-    (name, content), None for one not read (past MAX_CERTIFICATE_FILES); `model_id` is the Base-resume reader's model
-    (None: the rules). Returns the lines to add to the box (one already in `box_text`, or in an earlier file, is not
-    added again), their rows, a note for each file that gave none (plain words; the admin also reads why the rules
-    read one instead of the model), the status line, and the reader ('' for a user: no model is named to them).
-    Nothing is saved."""
-    reads = await asyncio.gather(*(_read_safely(router, db, name, data, model_id, user_id=user_id, person=person)
-                                   for name, data in files))
+    """Read uploaded certificate files together (one model call for each, all at once; the files' texts are taken out
+    one at a time, as a resume upload reads one), for the Certifications box: `files` are (name, content), None for one
+    not read (past MAX_CERTIFICATE_FILES); `model_id` is the Base-resume reader's model (None: the rules). Returns the
+    lines to add to the box (one already in `box_text`, or in an earlier file, is not added again), their rows, a note
+    for each file that gave none (plain words; the admin also reads why the rules read one instead of the model), the
+    status line, and the reader ('' for a user: no model is named to them). Nothing is saved."""
+    reading = asyncio.Lock()
+    reads = await asyncio.gather(*(_read_safely(router, db, name, data, model_id, user_id=user_id, person=person,
+                                                reading=reading) for name, data in files))
     box_lines = box_text[:MAX_BOX_CHARS].replace("\r", "").splitlines()[:MAX_BOX_LINES]
     existing = _Seen(await asyncio.to_thread(read_certification_list, "\n".join(box_lines)))
     seen = _Seen()

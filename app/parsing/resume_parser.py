@@ -11,6 +11,8 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from collections.abc import Callable
+from typing import Any
 
 import pdfplumber
 from docx import Document
@@ -103,13 +105,12 @@ def file_kind(filename: str) -> str:
     return {"pdf": "pdf", "docx": "docx", "txt": "txt", "md": "txt", "": "txt"}.get(ext, "")
 
 
-def pdf_text(data: bytes, *, keep_blank_chars: bool = False, separator: str = "\n") -> str:
+def pdf_text(data: bytes, *, page_text: Callable[[Any], str] | None = None, separator: str = "\n") -> str:
     """The text of a PDF's first MAX_PDF_PAGES pages, each page's after `separator`; ValueError when it cannot be read.
-    `keep_blank_chars` keeps the PDF's own spaces, so the words of a letter-spaced heading stay apart ('C E R T I F I
-    C A T E   O F': three spaces between the words, one between the letters)."""
+    `page_text` reads one page (pdfplumber's text when it is None)."""
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            return separator.join((page.extract_text(keep_blank_chars=keep_blank_chars) or "")
+            return separator.join(page_text(page) if page_text else (page.extract_text() or "")
                                   for page in pdf.pages[:MAX_PDF_PAGES])
     except Exception as exc:
         raise ValueError(f"Could not read the PDF: {exc}") from exc
