@@ -32,6 +32,11 @@ from . import auth, config, timing
 from .llm.base import CostCapError, LLMError
 from .llm.registry import ModelSpec, Registry
 from .llm.router import Router
+from .parsing.certificates import (
+    MAX_CERTIFICATE_FILES,
+    file_label,
+    read_certificate_files,
+)
 from .parsing.heuristic import MAX_OWN_CERTIFICATIONS, read_certification_list
 from .parsing.resume_parser import (
     MAX_BYTES,
@@ -1370,6 +1375,28 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         entry = db.profile_entry(profile_id, user_id=user.id)
         assert entry is not None
         return {"resume": resume_entry(entry, registry, user.is_admin)}
+
+    @app.post("/api/resumes/{profile_id}/certifications/read")
+    async def api_read_certificates(profile_id: int, user: Annotated[auth.User, Depends(current_user)],
+                                    files: Annotated[list[UploadFile] | None, File()] = None,
+                                    text: Annotated[str, Form()] = ""):
+        """The Profile page's Upload certificates button: certificate files (PDF, Word or TXT with text; at most 10),
+        each read by the Base-resume reader in Settings, with the box's text (`text`), so one already in it is not
+        added again. Returns the lines to add to the box and a note for each file that gave none
+        (app/parsing/certificates.py). Saves nothing: the person checks the box, then clicks Save certifications. Only
+        the resume's owner can, and the files are never kept."""
+        profile = db.get_profile(profile_id, user_id=user.id)
+        if profile is None:  # before anything is read: no one spends on another's resume
+            raise HTTPException(404, "Resume not found.")
+        if not files:
+            raise PlainError(422, "Choose at least one file.")
+        uploads: list[tuple[str, bytes | None]] = []
+        for index, upload in enumerate(files):
+            # never more than the limit of one file in memory, and nothing of a file past the 10th
+            data = await upload.read(MAX_BYTES + 1) if index < MAX_CERTIFICATE_FILES else None
+            uploads.append((file_label(upload.filename, index), data))
+        return await read_certificate_files(router, db, uploads, text, router.default_model("parser"),
+                                            user_id=user.id, person=profile.name, admin=user.is_admin)
 
     @app.put("/api/resumes/{profile_id}/projects")
     def api_resume_projects(profile_id: int, body: ProjectNotes, user: auth.User = Depends(current_user)):

@@ -155,7 +155,7 @@ function certificationsBox(r) {
     placeholder: 'One per line: name | issuer | date earned - date it expires. For example:\nAWS Certified Developer – Associate | Amazon Web Services | Mar 2024 - Mar 2027\nCertified ScrumMaster (CSM) | Scrum Alliance | Feb 2020' });
   const asText = list => list.map(c => [c.name, c.issuer, certDates(c)].filter(Boolean).join(' | ')).join('\n');
   box.value = box.dataset.saved = asText(certs);
-  const status = el('span', { class: 'small muted' });
+  const status = el('span', { class: 'small muted cert-status' });
   const expiredNote = el('p', { class: 'small muted' });
   const showExpired = (list, names) => {  // the server says which have expired (their dates are as written)
     const gone = list.filter(c => names.includes(c.name));
@@ -179,13 +179,69 @@ function certificationsBox(r) {
     } catch (err) { status.textContent = err.message; }
     finally { save.disabled = false; }
   });
+  // Upload certificates instead of typing them: what is read is added to the box (readCertificates)
+  const pick = el('input', { type: 'file', accept: '.pdf,.docx,.txt', multiple: true, class: 'hidden',
+    'aria-label': `Certificate files of ${r.profile.name}` });
+  const upload = el('button', { type: 'button', class: 'small cert-upload',
+    text: 'Upload certificates (PDF or Word)' });
+  upload.addEventListener('click', () => pick.click());
+  pick.addEventListener('change', () => {
+    const files = Array.from(pick.files);
+    pick.value = '';  // the same files can be chosen again
+    readCertificates(r.id, files);
+  });
   const summary = el('summary', { text: `Certifications you have passed (${certs.length})` });
   return el('details', { class: 'cert-list', 'data-resume': r.id }, summary,
     el('p', { class: 'small muted', text: 'Paste the certifications this person has passed, one per line: name | issuer | date earned - date it expires (rows copied from a table work too). '
       + (CERTIFICATIONS_ON ? 'For each job, the best ones that fit, up to 4, are put on the resume automatically, after Education, with their dates. ' : '')
       + 'An expired one is never printed. List only exams that were really passed: employers check them.' }),
     switchNote(),
-    box, expiredNote, el('div', { class: 'row' }, save, status));
+    el('p', { class: 'small muted', text: 'Or upload your certificates (PDF or Word files with text): what is read is '
+      + 'added here for you to check and save.' }),
+    box, expiredNote, el('div', { class: 'row' }, save, upload, pick, status),
+    el('ul', { class: 'small cert-notes', hidden: true }));
+}
+
+// The Upload certificates button: the server reads the files with the Base-resume reader in Settings (at most 10, each
+// on its own) and answers with the lines to ADD to the box, as the box writes them, and a note for each file that gave
+// none. Nothing is saved: the filled box is unsaved text, as typed text is (load() keeps it), until Save
+// certifications. The card may be drawn again while the files are read (another upload finished), so the answer goes
+// to the box on the page now.
+async function readCertificates(id, files) {
+  if (!files.length) return;
+  const parts = () => {
+    const details = $$('.cert-list').find(box => box.dataset.resume === String(id));
+    return details && { details, area: $('textarea', details), status: $('.cert-status', details),
+      notes: $('.cert-notes', details), upload: $('.cert-upload', details) };
+  };
+  let card = parts();
+  if (!card) return;
+  card.upload.disabled = true;
+  card.status.textContent = 'Reading…';
+  card.notes.replaceChildren();
+  card.notes.hidden = true;
+  const form = new FormData();
+  files.forEach(file => form.append('files', file));
+  form.append('text', card.area.value);  // what the box holds now: one already in it is not added again
+  try {
+    const data = await api(`/api/resumes/${id}/certifications/read`, { method: 'POST', form });
+    card = parts() || card;
+    if (data.lines.length) {
+      const kept = card.area.value.trimEnd();
+      card.area.value = (kept ? kept + '\n' : '') + data.lines.join('\n');
+      const count = card.area.value.split('\n').filter(line => line.trim()).length;
+      card.area.rows = Math.min(12, Math.max(4, count + 1));
+    }
+    card.details.open = true;
+    card.status.textContent = data.summary;
+    card.notes.replaceChildren(data.notes.map(note => el('li', { text: note })));
+    card.notes.hidden = !data.notes.length;
+  } catch (err) {
+    card = parts() || card;
+    card.status.textContent = err.message;
+  } finally {
+    card.upload.disabled = false;
+  }
 }
 
 // The person's own notes on the products and projects they worked on at each employer. Tailoring writes that
