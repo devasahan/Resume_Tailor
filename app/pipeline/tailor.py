@@ -1,4 +1,4 @@
-"""The whole run for one model: prompt -> validate -> merge locked fields -> fit one page -> checks -> save."""
+"""The whole run for one model: prompt -> validate -> merge locked fields -> fit its pages -> checks -> save."""
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +21,7 @@ from ..prompts import (
 from ..render.pdf import remember_resume_pdf, resume_sheet
 from ..schemas import (
     MAX_CERTIFICATIONS,
+    PRINTED_CERTIFICATIONS,
     CoverLetter,
     CoverLetterOut,
     FitStyle,
@@ -59,8 +60,10 @@ from .page_fit import (
     job_relevance,
     measure,
     on_the_ladder,
+    own_design,
     pages_word,
     plan_pages,
+    plan_style,
     planned_removals,
     shortest_over_two,
 )
@@ -457,25 +460,27 @@ def keeps_as_much(trimmed: Fitted, shorter: Fitted, analyses: list[JDAnalysis], 
 async def fit_report(resume: Resume, paper: str, page_target: int = 0,
                      style: FitStyle | None = None) -> tuple[FitStyle, int, bool, list[str]]:
     """Fit check for a hand-edited resume: never changes the text, only picks the style. A run made since the one-page
-    rule (`page_target` 1 or 2) stays at the design's own sizes on its own paper (`style`), and a note says when the
+    rule (`page_target` 1 or 2) stays at the design's own sizes on its own paper, in its own layout and page break
+    (`style`, page_fit.own_design: a run saved before the two-page layout keeps its look), and a note says when the
     text runs past its page: removing bullets would reach it, so the font is not reduced. Text over two pages there
     gets a smaller font only where fit_new would give it one (even with every removable bullet gone, it is over two
     pages there) or where the run has one already (`style`, so an edit keeps its pages), from the size ladder as
     fit_new's last resort uses it (on_the_ladder). An older run (0) keeps the old fitting: the largest size that keeps
     two pages."""
     if page_target:
-        paper = style.paper if style is not None else paper
-        pages = await asyncio.to_thread(measure, resume, paper)
-        reduced = style is not None and style != design_style(paper)
-        if pages > TWO_PAGES and (reduced or await asyncio.to_thread(shortest_over_two, resume, paper)):
-            small, pages, _pdf, notes = await asyncio.to_thread(on_the_ladder, resume, paper)
+        design = own_design(style, paper)
+        paper = design.paper
+        pages = await asyncio.to_thread(measure, resume, paper, design)
+        reduced = style is not None and style != design
+        if pages > TWO_PAGES and (reduced or await asyncio.to_thread(shortest_over_two, resume, paper, design)):
+            small, pages, _pdf, notes = await asyncio.to_thread(on_the_ladder, resume, paper, "Resume", design)
             if pages > TWO_PAGES:
                 notes.append(f"Still {pages} pages at the smallest font (the limit is two). Shorten the text.")
             return small, pages, pages <= TWO_PAGES, notes
         notes = [] if pages <= page_target else [
             (f"Still {pages} pages at the design's own sizes: the resume is meant to fit {pages_word(page_target)}. "
              "Shorten the text.")]
-        return design_style(paper), pages, pages <= TWO_PAGES, notes
+        return design, pages, pages <= TWO_PAGES, notes
     found = await asyncio.to_thread(try_styles, resume, paper)
     if found:
         style, pages, _pdf, notes = found
@@ -485,15 +490,17 @@ async def fit_report(resume: Resume, paper: str, page_target: int = 0,
 
 
 async def refit(resume: Resume, paper: str, page_target: int = 0, analysis: JDAnalysis | None = None,
-                jd: str = "") -> tuple[Resume, FitStyle, int, bool, list[str], dict[str, int]]:
+                jd: str = "", style: FitStyle | None = None) -> tuple[Resume, FitStyle, int, bool, list[str],
+                                                                     dict[str, int]]:
     """Fit after the printed certifications changed (ticked on the Tailor page). A run made since the one-page rule
-    (`page_target` 1 or 2): its pages at the design's own sizes, with the fewest bullets removed (page_fit.fit_new;
-    `analysis` and the post's text `jd` keep the posting's must-haves and its language at the current job). An older
-    run (0): the largest style that keeps two pages, or else the fewest bullets removed (the last bullets of the jobs
-    with the most). Returns (resume, style, pages, fits, notes, {employer: bullets removed}); the resume given is never
-    changed."""
+    (`page_target` 1 or 2): its pages at the design's own sizes in its own layout and page break (`style`, the run's
+    saved style: page_fit.own_design), with the fewest bullets removed (page_fit.fit_new; `analysis` and the post's
+    text `jd` keep the posting's must-haves and its language at the current job). An older run (0): the largest style
+    that keeps two pages, or else the fewest bullets removed (the last bullets of the jobs with the most). Returns
+    (resume, style, pages, fits, notes, {employer: bullets removed}); the resume given is never changed."""
     if page_target:
-        fitted = await asyncio.to_thread(fit_new, resume, paper, page_target, analysis, jd=jd)
+        fitted = await asyncio.to_thread(fit_new, resume, paper, page_target, analysis, jd=jd,
+                                         style=own_design(style, paper))
         trimmed, style, pages, notes = fitted.resume, fitted.style, fitted.pages, fitted.notes
         fits = pages <= TWO_PAGES
     else:
@@ -581,7 +588,10 @@ async def run_tailor(
             steps.mark("thread wait")  # from the request for a worker thread until this line runs in it
             return plan_pages(planned, paper, today, job_relevance(profile, jd))
 
-        target, budget = await asyncio.to_thread(plan_bullets)  # pages (1 unless it cannot be), bullets per employer
+        target, budget = await asyncio.to_thread(plan_bullets)  # pages (1 or 2), bullets per employer
+        # the style the run is laid out at: the design's own sizes, and for a two-page plan of 5 or more jobs page 2
+        # starting at the third job (page 1 holds only the two most recent)
+        run_style = plan_style(paper, target, len(profile.companies))
         steps.mark("bullet plan")
         context = {"profile": profile.model_dump(), "jd": jd, "hints": hints, "bullets": budget, "metrics": metrics_mode,
                    "spelling": spelling, "certifications_section": certifications_on, "paper": paper}
@@ -604,8 +614,9 @@ async def run_tailor(
             (rules.shape_skills)."""
             validate.clean_analysis(out.jd_analysis, certification_names(out))
             resume = validate.build_resume(profile, out)
-            if certifications_on:  # off: nothing is printed, whatever the model picked
-                resume.certifications, _rows = validate.resolve_certifications(profile, out.certifications, today)
+            if certifications_on:  # off: nothing is printed, whatever the model picked; on: the first 3 they have
+                resume.certifications, _rows = validate.resolve_certifications(profile, out.certifications, today,
+                                                                               PRINTED_CERTIFICATIONS)
             validate.assert_certifications_held(resume)
             # a certification is printed only in its own section, and only when the person has it
             validate.remove_certification_skills(resume, certification_names(out))
@@ -971,16 +982,18 @@ async def run_tailor(
                 finally:
                     sending.cancel()
 
-        # --- one page (page_fit.py): measure at the design's own sizes and trim bullets (a few milliseconds) -> a
-        # shorter draft only with no time limit -> the letter, from the final text -> the PDF, made while it is written
-        fitted = await asyncio.to_thread(fit_new, resume, paper, target, output.jd_analysis, document, jd=jd)
+        # --- its pages (page_fit.py): measure at the design's own sizes and trim bullets (a few milliseconds; on two
+        # pages the older jobs first keep exactly their planned counts) -> a shorter draft only with no time limit ->
+        # the letter, from the final text -> the PDF, made while it is written
+        fitted = await asyncio.to_thread(fit_new, resume, paper, target, output.jd_analysis, document, jd=jd,
+                                         style=run_style, plan=budget)
         steps.mark("layout")
         beyond_plan = fitted.removed  # the bullets removed, less any the plan builds in
         if deadline is None and beyond_plan >= MIN_REMOVED_FOR_SHORTER and fitted.pages <= target:
             # a one-page plan that fills its page runs over by less than one bullet, so a draft as long as its plan
             # loses that one by design (page_fit.planned_removals): never a reason for a whole new (paid) draft. On
             # two pages instead (one page out of reach), the shorter draft is its only way back, so it all counts
-            beyond_plan -= await asyncio.to_thread(planned_removals, planned, budget, target, paper)
+            beyond_plan -= await asyncio.to_thread(planned_removals, planned, budget, target, paper, run_style)
         if beyond_plan >= MIN_REMOVED_FOR_SHORTER and deadline is None:
             # no time limit (a compare run, or Settings > Time limit 0): the model may say more in fewer bullets than
             # trimming leaves, so it is asked once for a draft with as many bullets as the trimmed one keeps
@@ -1004,7 +1017,7 @@ async def run_tailor(
                 short_output, short_resume, short_title_notes = second.value  # type: ignore[misc]
                 short_doubled = validate.fix_repeated_words(short_resume)
                 short = await asyncio.to_thread(fit_new, short_resume, paper, target, short_output.jd_analysis,
-                                                document, jd=jd)
+                                                document, jd=jd, style=run_style, plan=smaller)
                 # kept when it reaches the page laid out better (fewer pages, or a larger size), or as well with fewer
                 # bullets removed and as many left, and still shows every must-have the trimmed draft shows and the
                 # post's language at the current job where it names it (it had no fix round): its bullets are the
@@ -1024,7 +1037,7 @@ async def run_tailor(
             steps.mark("shorter draft")
         resume, style, pages = fitted.resume, fitted.style, fitted.pages
         notes += fitted.notes
-        if fitted.removed or style != design_style(paper):
+        if fitted.removed or style != run_style:
             # a quality only a removed bullet showed leaves the skills too, and a tool only it showed moves after the
             # ones still shown (a phrase that left them because a bullet showed it stays out; the Languages row stays
             # first). Each row is measured again at the style it is printed at: on a smaller step of the size ladder,

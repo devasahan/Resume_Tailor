@@ -21,6 +21,7 @@ from app.pipeline.page_fit import design_style
 from app.prompts import (
     RETRY_MARKER,
     SHORTEN_NOTE,
+    TWO_PAGE_LAYOUT_LINE,
     TWO_PAGES_LINE,
     revise_user,
     tailor_system,
@@ -633,13 +634,13 @@ def test_the_warning_and_the_letter_keep_what_fix_numbers_keeps(profile):
 # ------------------------------------------------------------------ a two-page plan is said
 def test_the_prompt_says_one_page_or_two_when_planned(profile):
     system = tailor_system()
-    assert ("a one-page resume (about 450 words), or two pages (about 900 words) when <employers> says so"
-            in system)
+    assert "a one-page resume (about 450 words), or two pages when <employers> says so" in system
     assert "fits on one page (or on two when <employers> says so)" in system
     two = tailor_user(SAMPLE_JD, profile.companies, "", bullets=[6, 5, 4], pages=2)
     one = tailor_user(SAMPLE_JD, profile.companies, "", bullets=[5, 3, 3])
     employers = two.split("<employers", 1)[1].split("</employers>", 1)[0]
     assert "planned for two pages (about 900 words)" in employers
+    assert TWO_PAGES_LINE in employers and TWO_PAGE_LAYOUT_LINE not in employers  # 1-4 jobs: the line they always had
     assert "two pages" not in one
     fix = revise_user(SAMPLE_JD, profile.companies, "", bullets=[6, 5, 4], pages=2, analysis=analysis(), plan=[],
                       draft="Headline: x", problems="(none)")
@@ -647,7 +648,8 @@ def test_the_prompt_says_one_page_or_two_when_planned(profile):
 
 
 def test_every_prompt_of_a_two_page_plan_says_so(router, db, registry):
-    """The draft, the fix round and the shorter draft (no time limit, a draft longer than its plan)."""
+    """The draft, the fix round and the shorter draft (no time limit, a draft longer than its plan). A career of 5 or
+    more jobs is said in the two-page layout's words (prompt v47): page 1 the two most recent jobs, page 2 the rest."""
     person = career([(f"Jan {2023 - 3 * i}", "Present" if i == 0 else f"Dec {2025 - 3 * i}") for i in range(9)])
     client = Rewrites(FakeClient(registry.get("demo-detailed")))
     router.overrides["demo-detailed"] = client
@@ -656,7 +658,7 @@ def test_every_prompt_of_a_two_page_plan_says_so(router, db, registry):
     assert result.page_target == 2 and "The model shortened the resume to fit two pages." in result.notes
     prompts = [user for schema, user in client.prompts if schema in ("tailor_output", "tailor_revision")]
     assert any(SHORTEN_NOTE in user for user in prompts) and any(RETRY_MARKER in user for user in prompts)
-    assert all(TWO_PAGES_LINE in user.split("</employers>", 1)[0] for user in prompts)
+    assert all(TWO_PAGE_LAYOUT_LINE in user.split("</employers>", 1)[0] for user in prompts)
 
 
 # ------------------------------------------------------------------ the rewrite pass keeps only notes still true

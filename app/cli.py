@@ -93,7 +93,8 @@ async def _bakeoff(args, registry: Registry, db: Database, router: Router, profi
             verify = len([f for f in r.flags if f.level == "verify"])
             rows.append({
                 "jd": jd_path.name, "model": r.requested_model, "served_model": r.served_model, "status": r.status,
-                "fits": int(r.fits), "pages": r.pages, "keyword_match": r.coverage.score, "to_verify": verify,
+                "fits": int(r.fits), "pages": r.pages, "planned_pages": r.page_target,
+                "keyword_match": r.coverage.score, "to_verify": verify,
                 "format_warnings": len(r.ats_warnings), "attempts": r.attempts, "retries": r.retries,
                 "uncovered_must_haves": len(r.coverage.skills_only) + len(
                     [t for t in (r.analysis.must_have_skills if r.analysis else []) if t in r.coverage.missing]),
@@ -110,13 +111,16 @@ async def _bakeoff(args, registry: Registry, db: Database, router: Router, profi
         writer.writeheader()
         writer.writerows(rows)
     lines = ["# Bake-off summary", "", f"{len(jds)} job description(s), {len(ids)} model(s).", "",
-             "| Model | OK runs | On one page | Keyword match | To verify (avg) | Rewrite rate | Cost per resume | Seconds (avg) | Failures |",
+             ("| Model | OK runs | On its pages | Keyword match | To verify (avg) | Rewrite rate | Cost per resume "
+              "| Seconds (avg) | Failures |"),
              "|---|---|---|---|---|---|---|---|---|"]
     for model_id in ids:
         mine = [r for r in rows if r["model"] == model_id]
         ok = [r for r in mine if r["status"] == "ok"]
+        # on the pages it was planned for: one, or two for a career of 5 or more jobs (prompt v47)
+        on_pages = sum(r["pages"] <= (r["planned_pages"] or 1) for r in ok)
         lines.append(
-            f"| {model_id} | {len(ok)}/{len(mine)} | {sum(r['pages'] == 1 for r in ok)}/{len(ok)} | {_mean(ok, 'keyword_match'):.0%} | "
+            f"| {model_id} | {len(ok)}/{len(mine)} | {on_pages}/{len(ok)} | {_mean(ok, 'keyword_match'):.0%} | "
             f"{_mean(ok, 'to_verify'):.1f} | {sum(r['retries'] > 0 for r in ok)}/{len(ok)} | "
             f"${_mean(mine, 'cost_usd'):.4f} | {_mean(ok, 'seconds'):.1f} | {len(mine) - len(ok)} |"
         )

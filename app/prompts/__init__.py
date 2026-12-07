@@ -11,6 +11,7 @@ from functools import cache
 from pathlib import Path
 
 from ..pipeline.facts import (
+    TWO_PAGE_JOBS,
     bullet_caps,
     experience_before,
     is_current,
@@ -21,7 +22,7 @@ from ..pipeline.facts import (
 from ..pipeline.notes import clean_notes
 from ..schemas import CareerStep, Certification, Company, JDAnalysis, Resume
 
-PROMPT_VERSION = "v45"
+PROMPT_VERSION = "v47"
 RETRY_MARKER = "Your previous answer was rejected"
 
 _DIR = Path(__file__).parent
@@ -57,9 +58,12 @@ def _fill(template: str, **values: str) -> str:
 
 
 
-# the last line of <employers> when the page plan is two pages (system.md: "or two pages ... when <employers> says so")
+# the last line of <employers> when the page plan is two pages (system.md: "or two pages when <employers> says so"): for
+# a career of 1-4 jobs whose minimum does not fit one page, and for a career of 5 or more jobs (the two-page layout)
 TWO_PAGES_LINE = ("The resume is planned for two pages (about 900 words): even one bullet per older job does not fit "
                   "on one page.")
+TWO_PAGE_LAYOUT_LINE = ("The resume is planned for two pages: page 1 holds the two most recent jobs, page 2 the older "
+                        "ones. The current job carries the most detail.")
 
 
 def describe_companies(
@@ -67,8 +71,9 @@ def describe_companies(
 ) -> str:
     """One line per employer: dates, work mode, how long the stay was and how much experience came before it
     (computed, so the model never does date arithmetic when choosing titles), and how many bullets to write
-    (computed so the resume fits its pages, app/pipeline/page_fit.py: one, or two with TWO_PAGES_LINE last). The
-    current job (facts.is_current) is marked "Present (current role)": its bullets are in the present tense."""
+    (computed so the resume fits its pages, app/pipeline/page_fit.py: one, or two with a last line that says so:
+    TWO_PAGE_LAYOUT_LINE for a career of 5 or more jobs, TWO_PAGES_LINE for a shorter one). The current job
+    (facts.is_current) is marked "Present (current role)": its bullets are in the present tense."""
     bullets = bullets or bullet_caps(companies, today)
     lines = []
     for index, c in enumerate(companies):
@@ -84,7 +89,7 @@ def describe_companies(
         parts.append(f"write exactly {bullets[index]} bullets")
         lines.append(f"{index}: " + " | ".join(parts))
     if lines and pages > 1:
-        lines.append(TWO_PAGES_LINE)
+        lines.append(TWO_PAGE_LAYOUT_LINE if len(companies) >= TWO_PAGE_JOBS else TWO_PAGES_LINE)
     return "\n".join(lines) or "(none)"
 
 

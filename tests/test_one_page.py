@@ -76,8 +76,8 @@ def resume_with(profile: Profile, counts: list[int], bullet: str = BULLET) -> Re
 def test_a_plan_fills_one_page_and_the_newest_job_holds_about_half():
     """The owner's choice: about half of the bullets for the most recent job, the page filled. The placeholder plan
     may run over the page by up to one of its two-line bullets (real bullets are mostly shorter); one bullet fewer
-    fits at the design's own sizes."""
-    for jobs in (2, 3, 4, 5, 6, 7):
+    fits at the design's own sizes. Careers of 1-4 jobs: 5 or more get two pages (tests/test_two_pages.py)."""
+    for jobs in (2, 3, 4):
         profile = career(jobs)
         pages, counts = plan_pages(profile, today=TODAY)
         caps, total = page_fit.plan_caps(profile.companies, TODAY), sum(counts)
@@ -92,9 +92,13 @@ def test_a_plan_fills_one_page_and_the_newest_job_holds_about_half():
 
 
 def test_two_pages_only_when_one_bullet_per_older_job_does_not_fit():
-    pages, counts = plan_pages(career(12), today=TODAY)
+    """A career of 1-4 jobs (5 or more always get two pages, tests/test_two_pages.py): here four jobs and five schools
+    with long details."""
+    profile = person("four", schools=5)
+    pages, counts = plan_pages(profile, today=NOW)
     assert pages == 2 and counts[0] > max(counts[1:]) and min(counts) >= 1
-    assert page_fit.measure(page_fit._plan_resume(career(12), [2] + [1] * 11)) == 2  # the one-page minimum overflows
+    assert page_fit.measure(page_fit._plan_resume(profile, [2, 1, 1, 1])) == 2  # the one-page minimum overflows
+    assert plan_pages(person("four", schools=4), today=NOW)[0] == 1  # with one school fewer it fits
 
 
 def test_the_job_whose_notes_match_the_posting_gets_the_extra_bullet():
@@ -423,32 +427,36 @@ def test_a_tick_and_an_untick_leave_no_stale_or_repeated_fit_notes(client):
 
 
 # ------------------------------------------------------------------ second review fixes (fit)
-def edited_past_two_pages(jobs: int) -> tuple[int, Resume]:
-    """(page target, text): a run written to its plan, then bullets added by hand until it is over two pages at the
-    design's own sizes, where removing bullets would still reach its page."""
+def edited_past_two_pages(jobs: int) -> tuple[int, Resume, FitStyle]:
+    """(page target, text, style): a run written to its plan, then bullets added by hand until it is over two pages at
+    the design's own sizes in its own layout (page_fit.plan_style: page 2 starts at the third job for 5 or more jobs),
+    where removing bullets would still reach its page."""
     profile = career(jobs)
     target, counts = plan_pages(profile, today=TODAY)
+    style = page_fit.plan_style("Letter", target, jobs)
     edited, added = resume_with(profile, counts), 0
-    while measure(edited) <= 2:
+    while measure(edited, "Letter", style) <= 2:
         edited.experience[added % jobs].bullets.append(BULLET)
         added += 1
     order = removal_order(edited)
-    assert measure(edited) == 3 and measure(page_fit._without(edited, order, len(order))) <= target
-    return target, edited
+    assert measure(edited, "Letter", style) == 3
+    assert measure(page_fit._without(edited, order, len(order)), "Letter", style) <= target
+    return target, edited, style
 
 
-@pytest.mark.parametrize("jobs", [6, 18])
+@pytest.mark.parametrize("jobs", [4, 9])
 def test_a_hand_edit_that_removing_bullets_would_fit_keeps_the_design_size(jobs):
-    """A run at the design's own sizes, edited past two pages, where removing bullets would reach its page (6 jobs: one
-    page, 18 jobs: two): the font is not reduced, as fit_new and a certification tick on the same text keep the
-    design's sizes. A hand edit never removes what was typed, so a note says to shorten the text."""
-    target, edited = edited_past_two_pages(jobs)
-    assert target == (1 if jobs == 6 else 2)
-    style, pages, fits, notes = asyncio.run(fit_report(edited, "Letter", target, design_style("Letter")))
-    assert (style, pages, fits) == (design_style("Letter"), 3, False)
+    """A run at the design's own sizes, edited past two pages, where removing bullets would reach its page (4 jobs: one
+    page, 9 jobs: two, page 2 from the third job): the font is not reduced, as fit_new and a certification tick on the
+    same text keep the design's sizes. A hand edit never removes what was typed, so a note says to shorten the text."""
+    target, edited, run_style = edited_past_two_pages(jobs)
+    assert target == (1 if jobs == 4 else 2)
+    style, pages, fits, notes = asyncio.run(fit_report(edited, "Letter", target, run_style))
+    assert (style, pages, fits) == (run_style, 3, False)
     assert notes == [(f"Still 3 pages at the design's own sizes: the resume is meant to fit {pages_word(target)}. "
                       "Shorten the text.")]
-    _trimmed, tick_style, tick_pages, tick_fits, _notes, removed = asyncio.run(refit(edited, "Letter", target))
+    _trimmed, tick_style, tick_pages, tick_fits, _notes, removed = asyncio.run(
+        refit(edited, "Letter", target, None, "", run_style))
     assert (tick_style, tick_pages, tick_fits) == (style, target, True) and removed  # a tick removes bullets instead
 
 
@@ -456,9 +464,11 @@ def test_a_hand_edit_of_a_run_on_a_smaller_step_keeps_its_pages_when_removing_bu
     """A run saved on a smaller step of the size ladder keeps one for text over two pages at the design's own sizes,
     even where removing bullets would reach two pages there (as after run_tailor shaped its skills): an edit never
     turns its two pages into three."""
-    target, edited = edited_past_two_pages(18)
-    style, pages, fits, notes = asyncio.run(fit_report(edited, "Letter", target, FLOOR[0]))
+    target, edited, run_style = edited_past_two_pages(9)
+    floor = styles("Letter", LAYOUT, run_style.break_before_job)[len(LADDER)]  # the run's own page break
+    style, pages, fits, notes = asyncio.run(fit_report(edited, "Letter", target, floor))
     assert style.font_pt < LADDER[0][0] and style.layout == LAYOUT and (pages, fits) == (2, True)
+    assert style.break_before_job == run_style.break_before_job == 2
     [note] = notes
     assert note.startswith(f"Font reduced to {style.font_pt:g} pt") and note.endswith(" to fit two pages.")
 
@@ -497,8 +507,9 @@ def bullets_in(resume: Resume) -> int:
 
 @pytest.mark.parametrize(("target", "jobs", "counts", "first", "second", "kept"), [
     (1, 6, [5, 4, 4, 3, 3, 3], 45, 0, "shorter"),  # the shorter draft fits one page, the first draft only two
-    (2, 16, [6, 4] + [3] * 14, 45, 6, "shorter"),  # the shorter draft fits at the design's sizes, the first at 8 pt
-    (2, 18, [4, 3] + [2] * 16, 0, 20, "first"),  # the first draft fits at the design's sizes, the shorter at 8.45 pt
+    # two pages for 5 or more jobs (prompt v47): page 1 holds the two most recent jobs, page 2 the rest
+    (2, 11, [8, 5] + [3] * 9, 45, 14, "shorter"),  # the shorter draft fits at the design's sizes, the first at 8 pt
+    (2, 12, [8, 5] + [2] * 10, 0, 20, "first"),  # the first draft fits at the design's sizes, the shorter at 8.45 pt
 ])
 def test_a_shorter_draft_is_judged_by_its_pages_and_font_before_its_bullets(router, db, registry, monkeypatch, target,
                                                                             jobs, counts, first, second, kept):
@@ -518,7 +529,7 @@ def test_a_shorter_draft_is_judged_by_its_pages_and_font_before_its_bullets(rout
                                     model_id="demo-concise", save=False, time_limit=0))
     trimmed, short = fits
     better, worse = (short, trimmed) if kept == "shorter" else (trimmed, short)
-    assert better.style == design_style("Letter") and better.pages == target
+    assert better.style == page_fit.plan_style("Letter", target, jobs) and better.pages == target
     assert worse.pages > target or worse.style.font_pt < better.style.font_pt
     # what bullets alone would choose: the worse layout
     assert bullets_in(better.resume) < bullets_in(worse.resume) or worse.removed < better.removed
@@ -614,32 +625,42 @@ STAYS = {  # (start, end) of each job, most recent first
     "one, 11 months": [("Jan 2026", "Present")],
     "two short": [("Jan 2026", "Present"), ("Jan 2025", "Nov 2025")],  # 11 months each
     "four months now": [("Aug 2026", "Present"), ("Jan 2025", "Nov 2025")],
+    # careers of 1-4 jobs keep one page (5 or more get two since prompt v47: tests/test_two_pages.py)
+    "mixed four": [("Jan 2026", "Present"), ("Jul 2024", "Dec 2025"), ("Jul 2021", "Jun 2024"),
+                   ("Jul 2020", "Jun 2021")],  # 11, 18, 36 and 12 months
+    "four": [(f"Jan {2024 - 2 * i}", "Present" if i == 0 else f"Dec {2025 - 2 * i}") for i in range(4)],
 }
 EMPLOYERS = ["Northwind Labs", "Bluefin Commerce", "Contoso", "Fabrikam", "Employer E", "Employer F", "Employer G"]
+DETAILS = ("Thesis on scheduling partner order syncs across regions with retries and rate limits, graded with honors; "
+           "teaching assistant for the databases course for four terms, leading weekly labs on SQL and indexing.")
 
 
-def person(stays: str, certifications: int = 0) -> Profile:
-    """Taylor Quinn with a contact line, the jobs of STAYS[stays] and `certifications` of their own."""
+def person(stays: str, certifications: int = 0, schools: int = 1) -> Profile:
+    """Taylor Quinn with a contact line, the jobs of STAYS[stays], `certifications` of their own and `schools` (the
+    ones after the first with three lines of details each)."""
     return Profile(
         name="Taylor Quinn",
         contact=Contact(email="taylor@example.com", phone="(555) 010-4477", location="St. Louis, MO"),
         companies=[Company(name=EMPLOYERS[i], start=start, end=end, mode="Remote")
                    for i, (start, end) in enumerate(STAYS[stays])],
         education=[Education(school="Tailspin University", degree="B.S.", field="Computer Science",
-                             location="St. Louis, MO", end="2014")],
+                             location="St. Louis, MO", end="2014")]
+        + [Education(school=f"Tailspin University {n}", degree="M.S.", field="Computer Science", end="2016",
+                     location="St. Louis, MO", details=DETAILS) for n in range(1, schools)],
         certifications=[Certification(name=f"Contoso Certified Cloud Engineer, level {i + 1}", issuer="Contoso",
                                       year="2024") for i in range(certifications)])
 
 
 @pytest.mark.parametrize(("stays", "certifications", "planned"), [
-    ("mixed stays", 0, [5, 2, 1, 1, 1]),  # 10 bullets: half for the current job, 1-2 for each older one
+    ("mixed four", 0, [6, 2, 2, 1]),  # 11 bullets: half for the current job, 1-2 for each older one
     ("three", 0, [6, 3, 3]),
-    ("six", 0, [4, 1, 1, 1, 1, 1]),  # every older job its one bullet first, then the current job
-    ("mixed stays", 4, [3, 1, 1, 1, 1]),  # room kept for 4 certifications
+    ("mixed four", 3, [4, 2, 1, 1]),  # room kept for 3 certifications (the most a resume prints)
     ("one", 0, [8]),  # a career of one job: its own cap, as before
     ("one, 11 months", 0, [3]),
 ])
 def test_the_current_job_gets_about_half_of_a_filled_page(stays, certifications, planned):
+    """Careers of 1-4 jobs (5 or more get two pages since prompt v47: tests/test_two_pages.py). The plans are the
+    same as on the code before the two-page layout."""
     profile = person(stays, certifications)
     assert plan_pages(profile, today=NOW) == (1, planned)
     plan = page_fit._plan_resume(profile, planned)
@@ -661,29 +682,29 @@ def test_an_eleven_month_current_job_can_take_six_bullets():
 
 
 def test_the_one_or_two_page_choice_allows_no_overflow():
-    """Only the extras may run over the page: seven jobs with a contact line, whose minimum (2 bullets for the most
-    recent, 1 for every other) is over one page by less than a bullet since the summary may take 4 lines (prompt v45),
-    are planned for two pages. The rule is the same as before; with the 3-line summary of prompt v44 it began at eight
-    jobs, and seven got one page."""
-    profile = person("seven")
-    assert measure(page_fit._plan_resume(profile, [2] + [1] * 6)) == 2
-    assert measure(page_fit._plan_resume(profile, [1] * 7)) == 1
+    """Only the extras may run over the page: four jobs with a contact line and five schools, whose minimum (2 bullets
+    for the most recent, 1 for every other) is over one page by less than a bullet, are planned for two pages. The rule
+    is the same as before for a career of 1-4 jobs (seven jobs met it with a 4-line summary; 5 or more always get two
+    pages since prompt v47)."""
+    profile = person("four", schools=5)
+    assert measure(page_fit._plan_resume(profile, [2, 1, 1, 1])) == 2
+    assert measure(page_fit._plan_resume(profile, [1, 1, 1, 1])) == 1
     pages, counts = plan_pages(profile, today=TODAY)
     assert pages == 2 and counts[0] > max(counts[1:]), counts
 
 
-@pytest.mark.parametrize(("stays", "certifications", "pages"), [
-    ("six", 0, 1),
-    ("six", 2, 2),  # with two certifications the minimum no longer fits once the summary takes 4 lines
-    ("seven", 0, 2),
-    ("mixed stays", 4, 1),
+@pytest.mark.parametrize(("stays", "certifications", "schools", "pages"), [
+    ("four", 0, 1, 1),
+    ("four", 0, 5, 2),  # with four more schools the minimum no longer fits
+    ("mixed four", 3, 1, 1),
 ])
-def test_a_one_page_plan_keeps_its_minimum_and_the_lead_with_a_four_line_summary(stays, certifications, pages):
-    """A career is planned for one page only when its minimum (2 bullets for the most recent job, 1 for every other)
-    fits with the longest summary (4 lines since prompt v45). So the bullet a filled plan builds in comes from its
-    extras: a draft as long as its plan keeps the current job ahead, and a draft a little longer still has bullets to
-    give before one page is out of reach. Else the plan is made for two pages."""
-    profile = person(stays, certifications)
+def test_a_one_page_plan_keeps_its_minimum_and_the_lead_with_a_four_line_summary(stays, certifications, schools,
+                                                                                    pages):
+    """A career of 1-4 jobs is planned for one page only when its minimum (2 bullets for the most recent job, 1 for
+    every other) fits with the longest summary (4 lines since prompt v45). So the bullet a filled plan builds in comes
+    from its extras: a draft as long as its plan keeps the current job ahead, and a draft a little longer still has
+    bullets to give before one page is out of reach. Else the plan is made for two pages."""
+    profile = person(stays, certifications, schools)
     planned_pages, plan = plan_pages(profile, today=NOW)
     least = [min(2, plan[0])] + [1] * (len(plan) - 1)
     assert measure(page_fit._plan_resume(profile, least)) == planned_pages == pages, plan
@@ -694,11 +715,18 @@ def test_a_one_page_plan_keeps_its_minimum_and_the_lead_with_a_four_line_summary
 
 
 def test_on_two_pages_the_current_job_takes_its_extras_first():
-    """Two pages: the current job's extras come first, up to its cap (8), then the older jobs' by recency and stay."""
+    """Two pages: the current job's extras come first, up to its cap (8). For 5 or more jobs page 1 gives it 8 before
+    the second job gets more (tests/test_two_pages.py has the rest of that layout); a career of 1-4 jobs whose minimum
+    overflows one page gets its extras first too, then the older jobs' by recency and stay (here all fit)."""
     profile = career(10)
     pages, counts = plan_pages(profile, today=TODAY)
-    assert pages == 2 and counts[0] == page_fit.plan_caps(profile.companies, TODAY)[0] == 8, counts
-    assert min(counts[1:]) >= 2 and measure(page_fit._plan_resume(profile, counts)) == 2, counts
+    assert pages == 2 and counts[0] == page_fit.two_page_caps(profile.companies, TODAY)[0] == 8, counts
+    style = page_fit.plan_style("Letter", pages, 10)
+    assert counts[0] > counts[1] and measure(page_fit._plan_resume(profile, counts), "Letter", style) == 2, counts
+    schooled = person("four", schools=5)
+    pages, counts = plan_pages(schooled, today=TODAY)
+    assert pages == 2 and counts[0] == page_fit.plan_caps(schooled.companies, TODAY)[0] == 8, counts
+    assert min(counts[1:]) >= 2 and measure(page_fit._plan_resume(schooled, counts)) == 2, counts
 
 
 def removals_follow_the_half_rule(counts: list[int], order: list[tuple[int, int]]) -> None:
@@ -763,18 +791,18 @@ def test_a_draft_as_long_as_its_plan_loses_one_bullet_and_the_current_job_keeps_
     """A draft as long as the placeholder plan (every bullet two full lines, the longest summary and skills) is over by
     less than one bullet: one bullet is removed, from an older job, so the current job keeps its half. The plan builds
     that one in (page_fit.planned_removals), so it never counts toward asking the model for a shorter draft."""
-    profile = person("mixed stays")
+    profile = person("mixed four", 3)
     _pages, planned = plan_pages(profile, today=NOW)
     trimmed = trim_to_page(page_fit._plan_resume(profile, planned), "Letter", 1)
     assert trimmed.pages == 1 and len(trimmed.removed) == 1 < tailor.MIN_REMOVED_FOR_SHORTER
-    assert [len(e.bullets) for e in trimmed.resume.experience] == [5, 1, 1, 1, 1]
+    assert [len(e.bullets) for e in trimmed.resume.experience] == [4, 1, 1, 1]  # from [4, 2, 1, 1]
 
 
 def test_a_demo_run_gives_the_current_job_about_half_of_a_full_page(router, db):
     """The demo model writes to the plan: at most one bullet is removed, the current job keeps about half, and the
     page has room for less than two more bullets (the plan used to leave one bullet's room, and real bullets of
-    fewer than two lines leave more)."""
-    profile = person("mixed stays")
+    fewer than two lines leave more). A career of 1-4 jobs: 5 or more get two pages (tests/test_two_pages.py)."""
+    profile = person("mixed four")
     planned = plan_pages(profile, today=date.today(), relevance=job_relevance(profile, SAMPLE_JD))[1]
     result = asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=SAMPLE_JD,
                                     model_id="demo-concise", save=False))
@@ -814,7 +842,7 @@ def test_only_a_filled_one_page_plan_builds_in_a_removed_bullet():
     """A filled one-page plan runs over its page by less than one bullet, so a draft as long as its plan loses one by
     design (page_fit.planned_removals); a career of one job keeps room to spare, and a two-page plan has no such
     allowance."""
-    for stays, certifications in (("mixed stays", 0), ("three", 0), ("six", 0), ("mixed stays", 1)):
+    for stays, certifications in (("mixed four", 0), ("three", 0), ("four", 0), ("mixed four", 1)):
         profile = person(stays, certifications)
         pages, plan = plan_pages(profile, today=NOW)
         assert pages == 1 and page_fit.planned_removals(profile, plan, pages) == 1, (stays, plan)

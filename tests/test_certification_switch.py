@@ -182,7 +182,7 @@ def test_off_the_prompts_carry_no_certifications():
     system_off = tailor_system("estimate", "us", certifications_section=False)
     assert ON_RULE in system_on and OFF_RULE not in system_on
     assert OFF_RULE in system_off and ON_RULE not in system_off and "<candidate_certifications>" not in system_off
-    assert len(system_off) < len(system_on) - 800  # a shorter prompt: a little faster
+    assert len(system_off) < len(system_on) - 700  # a shorter prompt: a little faster
     rule_on = next(line for line in system_on.split("\n") if line.startswith(ON_RULE))
     assert system_off == system_on.replace(rule_on, OFF_RULE)  # only the rule differs
     companies = [Company(name="Northwind Labs", start="Mar 2022", end="Present")]
@@ -280,7 +280,8 @@ def test_on_everything_works_as_before(router, registry, certified):
     assert [(row.name, row.have) for row in result.certifications][:2] == [(CKA.name, True), (GCP.name, True)]
     assert len(result.certifications) == 4 and result.resume.certifications == [CKA, GCP]
     text = pdf_text(render_resume_pdf(result.resume, result.style)[0])
-    assert text.index("EDUCATION") < text.index("CERTIFICATIONS") < text.index("The Linux Foundation")
+    # before Education since the two-page layout (prompt v47)
+    assert text.index("CERTIFICATIONS") < text.index("The Linux Foundation") < text.index("EDUCATION")
 
 
 def test_off_the_page_plan_keeps_no_room_for_certifications(router, registry, profile):

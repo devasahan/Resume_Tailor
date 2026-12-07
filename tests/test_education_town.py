@@ -372,7 +372,7 @@ def test_a_row_without_its_school_prints_no_empty_place(client):
     assert printed.startswith("B.S. in Computer Science · Austin, TX ") and "· ·" not in printed
     word = Document(io.BytesIO(client.get(f"/api/runs/{run_id}/resume.docx").content))
     assert [p.text for p in word.paragraphs if "Computer Science" in p.text and "2016" in p.text] == [
-        "B.S. in Computer Science · Austin, TX\t2012 – 2016"]
+        "B.S. in Computer Science · Austin, TX\t2016"]  # only the graduation date since the two-page layout (v47)
 
 
 def test_a_school_without_its_town_gets_a_warning():

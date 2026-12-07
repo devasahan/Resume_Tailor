@@ -5,6 +5,7 @@ Engineer); the current job names the job post's most wanted programming language
 one its kind of work is usually built in), flagged for the person to confirm when their notes do not name it. Every
 person, employer and product here is invented."""
 import asyncio
+import re
 import time
 
 import pytest
@@ -490,7 +491,7 @@ def test_the_prompt_asks_for_the_posts_language_at_the_current_job():
     text = tailor_system("estimate")
     assert "names one programming language in at least one bullet, where the work used it" in text
     assert "Python for AI, LLM and data platform work" in text
-    assert "the current job holds about half of all bullets" in text
+    assert "the current job holds the most: about half of them on one page" in text  # prompt v47: 8 of 20 on two
     assert "cover the job post's must-haves and core responsibilities, one per bullet, strongest first" in text
     # the review's fixes (LANG-1, LANG-4): a requirement that offers two, and work not built in code
     assert "a requirement that offers two (\"C/C++\", \"Python or Go\") is met by either" in text
@@ -792,8 +793,10 @@ def test_the_demo_names_python_for_ai_work_when_the_post_names_no_language(route
     _client, result = tailored(router, db, jd=AI_POST.replace("Required: Python, ", "Required: "))
     assert any("Python" in bullet for bullet in result.resume.experience[0].bullets)
     assert result.retries == 0
-    assert any(f.section == "experience:0" and f.reason.startswith("Added to match the posting (Python)")
-               for f in result.flags)  # the person never named it: they confirm it (review LANG-8)
+    # the person never named it: they confirm it (review LANG-8). The flag names every posting term the bullet adds:
+    # on the two-page layout (prompt v47) this five-job career's bullets show AWS often enough to be a must-have too
+    assert any(f.section == "experience:0" and re.match(r"Added to match the posting \((?:[^)]*, )?Python\)", f.reason)
+               for f in result.flags), [f.reason for f in result.flags]
 
 
 def test_a_post_for_work_not_built_in_code_asks_for_no_language(router, db):
@@ -803,5 +806,5 @@ def test_a_post_for_work_not_built_in_code_asks_for_no_language(router, db):
     assert not any("programming language" in w for w in result.ats_warnings)
 
 
-def test_the_prompt_version_is_v45():
-    assert PROMPT_VERSION == "v45"
+def test_the_prompt_version_is_v47():
+    assert PROMPT_VERSION == "v47"

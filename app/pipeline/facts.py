@@ -71,6 +71,9 @@ def stay_months(company: Company, today: date | None = None) -> int | None:
 
 
 RECENCY_CAPS = (8, 6, 5, 4)  # the most recent employer first; 3 for every older one
+# A career of this many jobs or more gets two pages (the owner's layout since prompt v47): page 1 holds only the two
+# most recent jobs, page 2 the older ones (app/pipeline/page_fit.py). 1-4 jobs keep their one page.
+TWO_PAGE_JOBS = 5
 
 
 def stay_caps(companies: list[Company], today: date | None = None) -> list[int]:

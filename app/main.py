@@ -84,6 +84,7 @@ from .schemas import (
     TailoredSections,
     TailorOutput,
     TailorResult,
+    most_certifications,
 )
 from .storage.db import Database
 
@@ -1599,10 +1600,11 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
     @app.put("/api/runs/{run_id}/certifications")
     async def api_certifications(run_id: int, body: CertificationTicks, user: auth.User = Depends(current_user)):
         """The "I have it" ticks on the Tailor page, one per certification the AI picked for this job. A ticked one
-        is printed on the resume (after Education) and remembered on the base resume for the next jobs; an
-        unticked one comes off both. Only ticks that changed are applied, so an older run's rows never undo a tick
-        made on another run. The page is fitted again: a bullet is removed only if the run's page (one page, or
-        two for an older run) needs it, and the reply says so."""
+        is printed on the resume (before Education, the first 3 ticked, since the two-page layout; after Education, up
+        to 4, in a run made before) and remembered on the base resume for the next jobs; an unticked one comes off
+        both. Only ticks that changed are applied, so an older run's rows never undo a tick made on another run. The
+        page is fitted again in the run's own layout: a bullet is removed only if the run's pages (one page, two, or
+        two for an older run) need it, and the reply says so, and says when a ticked one is not printed."""
         result = load_run(run_id, user, write=True)
         if result.status != "ok" or result.resume is None or result.analysis is None or not result.certifications:
             raise HTTPException(409, "This resume has no certifications to choose from.")
@@ -1623,11 +1625,12 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         if result.untrimmed:  # start again from the bullets an earlier tick removed
             resume.experience = [exp.model_copy(deep=True) for exp in result.untrimmed]
         validate.change_certifications(resume.profile, added, dropped)
-        resume.certifications = validate.printed_certifications(rows)
+        most = most_certifications(result.style.layout)  # 3 since the two-page layout, 4 in a run made before
+        resume.certifications = validate.printed_certifications(rows, most)
         validate.assert_certifications_held(resume)
         whole = [exp.model_copy(deep=True) for exp in resume.experience]
         resume, style, pages, fits, notes, removed = await refit(resume, result.style.paper, result.page_target,
-                                                                 result.analysis, result.jd)
+                                                                 result.analysis, result.jd, result.style)
         fresh = db.get_run(run_id) or result  # a cover letter may have been written while this was in flight
         fresh.resume, fresh.certifications = resume, rows
         fresh.untrimmed = whole if removed else []
@@ -1637,14 +1640,21 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         run_checks(fresh, fresh.jd or analysis_terms(fresh.analysis))
         db.update_run(fresh)
         view = viewed(fresh, user)
+        messages, kind = [], "ok"
         if removed:
             total = sum(removed.values())
             parts = [f"{count} bullet{'' if count == 1 else 's'} from {name}" for name, count in removed.items()]
-            view["message"] = (f"To keep {pages_word(result.page_target or 2)}, {' and '.join(parts)} "
-                               f"{'was' if total == 1 else 'were'} removed. Untick a certification to bring them back.")
-            view["message_kind"] = "warn"
+            messages.append(f"To keep {pages_word(result.page_target or 2)}, {' and '.join(parts)} "
+                            f"{'was' if total == 1 else 'were'} removed. Untick a certification to bring them back.")
+            kind = "warn"
         elif result.untrimmed:
-            view["message"], view["message_kind"] = "The bullets removed earlier are back.", "ok"
+            messages.append("The bullets removed earlier are back.")
+        if sum(row.have for row in rows) > most:  # remembered as theirs, but not printed
+            messages.append(f"Your resume shows at most {most} certifications: the first {most} you have, in the "
+                            "order above.")
+            kind = "warn"
+        if messages:
+            view["message"], view["message_kind"] = " ".join(messages), kind
         return view
 
     @app.post("/api/runs/{run_id}/cover-letter")

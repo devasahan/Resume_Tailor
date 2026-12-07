@@ -77,7 +77,14 @@ class Education(BaseModel):
     _text = field_validator("school", "degree", "field", "start", "end", "details", "location", mode="before")(_as_text)
 
 
-MAX_CERTIFICATIONS = 4  # the model picks this many per job; a resume prints at most this many
+MAX_CERTIFICATIONS = 4  # the model picks this many per job (the Tailor page's rows); a run saved before prints as many
+PRINTED_CERTIFICATIONS = 3  # a resume made since the two-page layout (FitStyle.layout 2) prints at most this many
+
+
+def most_certifications(layout: int) -> int:
+    """The most certifications a resume of this layout (FitStyle.layout) prints: 3 since the two-page layout (the
+    owner's 2 or 3 most relevant), 4 in a run saved before it."""
+    return PRINTED_CERTIFICATIONS if layout >= 2 else MAX_CERTIFICATIONS
 
 
 class Certification(BaseModel):
@@ -276,14 +283,15 @@ class Resume(BaseModel):
     summary: str
     skills: list[SkillGroup]
     experience: list[ResumeExperience]
-    # Printed under CERTIFICATIONS, at most 4, best for the job first: always ones the person has (each is also in
-    # profile.certifications). [] in older runs.
+    # Printed under CERTIFICATIONS, best for the job first: at most 3 since the two-page layout (most_certifications),
+    # 4 in a run made before it. Always ones the person has (each is also in profile.certifications). [] in older runs.
     certifications: list[Certification] = Field(default_factory=list)
 
 
 class CertificationChoice(BaseModel):
     """One of the model's picks for a run, as the Tailor page lists it: `have` means the person has it, so it is
-    printed on the resume. The person ticks or unticks it there."""
+    printed on the resume (the first 3 of them since the two-page layout, most_certifications). The person ticks or
+    unticks it there."""
     name: str
     issuer: str = ""
     year: str = ""  # earned
@@ -325,13 +333,19 @@ class FitStyle(BaseModel):
     ladder's very last step does. Runs saved without these fields load with the design's (1 and False).
     `layout` 1 (runs made since the one-page rule, app/pipeline/page_fit.py): a job's title line and all its bullets
     stay on one page, and an education row reads 'B.S. in Computer Science · School · Town'. 0 (the default, and every
-    run saved before): a job keeps only its first bullet with its title line, and 'B.S., Computer Science · School'."""
+    run saved before): a job keeps only its first bullet with its title line, and 'B.S., Computer Science · School'.
+    `layout` 2 (runs made since the two-page layout, prompt v47) is layout 1 with Certifications (at most 3) before
+    Education, the education row's graduation date alone on the right ('May 2020'), and, for a run planned on two pages
+    for a career of 5 or more jobs, a new page at the job `break_before_job` (its place in the experience: 2, so page 1
+    holds only the two most recent jobs). 0 there means no such break: one page, a career of 1-4 jobs, or an older run.
+    Runs saved without these fields load with 0."""
     font_pt: float = 9.1
     margin_in: float = 0.67
     paper: Literal["Letter", "A4"] = "Letter"
     spacing: float = Field(1.0, gt=0, le=1)
     inline_skills: bool = False
-    layout: int = Field(0, ge=0, le=1)
+    layout: int = Field(0, ge=0, le=2)
+    break_before_job: int = Field(0, ge=0)
 
 
 class CallTime(BaseModel):
@@ -368,9 +382,10 @@ class TailorResult(BaseModel):
     ats_warnings: list[str] = Field(default_factory=list)
     pages: int = 0
     fits: bool = False
-    # The pages the run was planned for (app/pipeline/page_fit.py plan_pages): 1, or 2 when even one bullet per older
-    # job does not fit on one. A hand edit or a certification tick fits to it again. 0 in runs saved before: they keep
-    # the old fitting (up to two pages, app/pipeline/fit.py).
+    # The pages the run was planned for (app/pipeline/page_fit.py plan_pages): 1, or 2 for a career of 5 or more jobs
+    # (since prompt v47) or when even one bullet per older job does not fit on one. A hand edit or a certification tick
+    # fits to it again, in the run's own layout (`style`). 0 in runs saved before: they keep the old fitting (up to two
+    # pages, app/pipeline/fit.py).
     page_target: int = 0
     style: FitStyle = Field(default_factory=FitStyle)
     notes: list[str] = Field(default_factory=list)  # what the fit step did (shrunk font, trimmed bullets, ...)
