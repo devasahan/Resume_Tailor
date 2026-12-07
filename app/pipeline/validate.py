@@ -1639,7 +1639,10 @@ def tense_slips(resume: Resume, prompt_version: str | None = None) -> list[tuple
     present tense at any job ('Lead a team of 4 engineers to design and implement ...'). A run made before prompt v46
     (`prompt_version`; None: the current prompt, see past_at_every_job) wrote its current job in the present tense,
     so there a bullet left in the past is named instead ('Rebuilt the sync service in Go and added retries ...'): a
-    saved run's checks stay as they were. A bullet in the posting's own voice is left out, as the rewrite pass
+    saved run's checks stay as they were. Since prompt v46 a bullet still in the present tense is named too when the
+    app kept it for a posting term, it was typed so, the app could not tell its verb from a noun, or a verb that fits
+    both tenses goes on in the present (tense.still_present: 'Build data pipelines in Airflow ...', 'Set up Grafana
+    dashboards and add PagerDuty alerts ...'). A bullet in the posting's own voice is left out, as the rewrite pass
     replaces it whole. The rewrite pass is asked to put them in the past tense, and the admin sees them."""
     present = not past_at_every_job(prompt_version)  # the current job is written in the present tense
     slips = []
@@ -1647,7 +1650,8 @@ def tense_slips(resume: Resume, prompt_version: str | None = None) -> list[tuple
         company = resume.profile.companies[exp.company_index]
         current = is_current(company, exp.company_index)
         slips += [(company.name, bullet, current) for bullet in exp.bullets
-                  if not _POSTING_VOICE.search(bullet) and tense.other_tense(bullet, current and present)]
+                  if not _POSTING_VOICE.search(bullet)
+                  and (tense.other_tense(bullet, current and present) or (not present and tense.still_present(bullet)))]
     return slips
 
 
