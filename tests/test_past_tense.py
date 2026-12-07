@@ -93,7 +93,7 @@ def tense_warning(warnings: list[str]) -> str:
 @pytest.mark.parametrize("mode", ["estimate", "hints_only"])
 def test_the_prompt_asks_for_the_past_tense_at_every_job(mode):
     text = tailor_system(mode)
-    assert PROMPT_VERSION == "v46"
+    assert PROMPT_VERSION == "v48"
     assert ('- Start with a strong, specific verb that says what the candidate did (for example Built, Designed, Led, '
             'Moved, Automated, Launched, Rebuilt, Added, Fixed, Cut, Set up, Wrote): in the past tense for every job, '
             'the current one too ("Built", "Led", "Designed", never "Build" or "Builds"): each bullet states work '
@@ -192,7 +192,7 @@ def test_a_new_run_names_a_current_job_bullet_left_in_the_present(router, db, re
     router.overrides["demo-concise"] = client
     result = asyncio.run(tailor.run_tailor(router, db, profile=taylor_quinn(), profile_id=None, jd=AI_POST,
                                            model_id="demo-concise", save=False))
-    assert result.status == "ok" and result.prompt_version == "v46"
+    assert result.status == "ok" and result.prompt_version == "v48"
     assert result.resume.experience[0].bullets[2] == LEFT_IN_THE_PRESENT  # never half in one tense, half in another
     assert tense_warning(result.ats_warnings) == (
         f"Bullets not in the past tense: '{LEFT_IN_THE_PRESENT[:60]}...' (Northwind Labs). Write every bullet in the "
@@ -257,7 +257,7 @@ def test_a_run_is_checked_by_its_own_rule_after_an_edit_and_a_tick(client, versi
 def test_a_whole_demo_run_is_in_the_past_tense_at_every_job(router, db, model, spelling, jobs):
     result = asyncio.run(tailor.run_tailor(router, db, profile=taylor_quinn(jobs), profile_id=None, jd=AI_POST,
                                            model_id=model, spelling=spelling, save=False))
-    assert result.status == "ok" and result.prompt_version == "v46"
+    assert result.status == "ok" and result.prompt_version == "v48"
     bullets = [b for exp in result.resume.experience for b in exp.bullets]
     assert bullets and [b for b in bullets if tense.past_opening(b) != b or tense.other_tense(b, current=False)] == []
     assert not any("bullet(s) in the" in note for note in result.notes)  # nothing for the app to put right

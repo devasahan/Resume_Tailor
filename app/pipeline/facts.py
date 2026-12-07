@@ -162,9 +162,14 @@ def years_phrase(months: int | None) -> str:
     return f"{months // 12}+ years"
 
 
+# What <candidate_facts> says when the dates give no number of years; the prompts say the same for a run saved without
+# its facts (app/prompts/__init__.py)
+UNKNOWN_YEARS = "Total professional experience: unknown (do not state a number of years)."
+
+
 def candidate_facts(profile: Profile, today: date | None = None) -> str:
     """Text for the <candidate_facts> block of the prompt (also used to accept these figures in checks)."""
     years = years_phrase(experience_months(profile.companies, today))
     if years:
         return f"Total professional experience: {years} (computed from the employment dates; use exactly this figure)."
-    return "Total professional experience: unknown (do not state a number of years)."
+    return UNKNOWN_YEARS

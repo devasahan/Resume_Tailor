@@ -119,8 +119,9 @@ def test_the_letters_request_goes_out_before_the_layout_starts(router, db, regis
 
 
 def test_the_letter_starts_after_the_trimming_on_the_final_text(router, db, registry, monkeypatch):
-    """No time limit: a draft that needs bullets removed is asked again, shorter, and fitted again. The letter quotes
-    each job's first bullets, so it starts only on the final text: after the last fitting (which only measures)."""
+    """No time limit: a draft that needs bullets removed is asked again, shorter, and fitted again. The letter reads
+    every bullet the resume prints, so it starts only on the final text: after the last fitting (which only
+    measures)."""
     client = Paced(FakeClient(registry.get("demo-detailed")), {"cover_letter": 0.3})
     router.overrides["demo-detailed"] = client
     fits, real = [], tailor.fit_new
