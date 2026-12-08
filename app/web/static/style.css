@@ -347,6 +347,11 @@ table.jobs tr:hover td { background: none; }
 .link-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; margin: 8px 0; }
 .link-fields label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .link-fields input { font-size: 13px; min-width: 0; }
+.contact-list summary { cursor: pointer; font-size: 13px; font-weight: 600; }  /* the Profile page's Contact box */
+.contact-list p { margin: 6px 0; }
+.contact-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; margin: 8px 0; }
+.contact-fields label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.contact-fields input { font-size: 13px; min-width: 0; }
 .links { border: 0; padding: 0; margin: 12px 0 0; min-width: 0; }  /* the Tailor page's link tick boxes (the admin's) */
 .links legend { padding: 0; margin-bottom: 4px; font-size: 13.5px; }
 .link-rows { display: grid; gap: 4px; }

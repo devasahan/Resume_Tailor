@@ -68,6 +68,7 @@ from .render.pdf import (
     degree_holds,
     document_language,
     document_name,
+    email_link,
     forget_resume_pdfs,
     person_name,
     recent_resume_pdf,
@@ -76,6 +77,7 @@ from .render.pdf import (
     web_link,
 )
 from .schemas import (
+    EMAIL_RE,
     MAX_CERTIFICATIONS,
     MAX_PROJECT_CHARS,
     Certification,
@@ -127,6 +129,11 @@ FILL_SLOW = "The AI took too long to look for the rest."
 LINK_KINDS = ("linkedin", "github", "website")
 LINK_NAMES = {"linkedin": "LinkedIn", "github": "GitHub", "website": "Website"}
 MAX_LINK_CHARS = 300  # one link typed in the Links box (the page checks the same)
+# The Profile page's Contact box (every account's): the phone, the email and the town that every new resume and cover
+# letter prints at the top, each at most this long (the page checks the same)
+CONTACT_FIELDS = {"phone": "Phone", "email": "Email", "location": "Town"}
+MAX_PHONE_CHARS, MAX_EMAIL_CHARS, MAX_TOWN_CHARS = 40, 254, 80
+PHONE_TYPED = re.compile(r"(?P<number>\+?[0-9().\- ]+)(?: ?(?:ext\.?|x) ?[0-9]{1,6})?", re.IGNORECASE)  # + an extension
 
 
 class TailorRequest(BaseModel):
@@ -208,6 +215,21 @@ class LinkList(BaseModel):
     github: str = Field("", max_length=2 * MAX_LINK_CHARS)
     website: str = Field("", max_length=2 * MAX_LINK_CHARS)
     loaded: SavedLinks
+
+
+class SavedContact(BaseModel):
+    phone: str = ""
+    email: str = ""
+    location: str = ""
+
+
+class ContactBox(BaseModel):
+    # each field as typed in the Profile page's Contact box ("" clears it; checked_contact), and all three as the page
+    # loaded them: if any changed since (another tab saved them), nothing is saved
+    phone: str = Field("", max_length=1000)
+    email: str = Field("", max_length=1000)
+    location: str = Field("", max_length=1000)
+    loaded: SavedContact
 
 
 class StaleList(Exception):
@@ -405,6 +427,30 @@ def checked_link(kind: str, text: str) -> str:
     return value
 
 
+def checked_contact(phone: str, email: str, town: str) -> dict[str, str]:
+    """The Contact box's three fields as they are kept: trimmed, with single spaces; "" when empty. Refused in plain
+    words (PlainError 422): a field longer than its limit, a hidden character (one that is not printed), a phone
+    without 7 digits or with other signs than + ( ) - . and 'ext' or 'x', and an email the files could not link
+    (pdf.email_link, as the upload reader reads one)."""
+    values = {"phone": " ".join(phone.split()), "email": email.strip(), "location": " ".join(town.split())}
+    limits = {"phone": (MAX_PHONE_CHARS, "a phone number"), "email": (MAX_EMAIL_CHARS, "an email"),
+              "location": (MAX_TOWN_CHARS, "a town")}
+    for key, value in values.items():
+        most, what = limits[key]
+        if len(value) > most:
+            box = CONTACT_FIELDS[key].lower()
+            raise PlainError(422, f"The {box} box has {len(value):,} characters: {what} can have up to {most}.")
+    if not values["location"].isprintable():
+        raise PlainError(422, "The town box has a hidden character. Type it again without it.")
+    phone = PHONE_TYPED.fullmatch(values["phone"])  # 7 digits at least, the extension not counted
+    if values["phone"] and not (phone and sum(ch.isdigit() for ch in phone["number"]) >= 7):
+        raise PlainError(422, "The phone box needs a phone number, like (555) 123-4567.")
+    email = values["email"]
+    if email and not (email.isprintable() and EMAIL_RE.fullmatch(email) and email_link(email)):
+        raise PlainError(422, "The email box needs an email address, like name@example.com.")
+    return values
+
+
 def profile_problem(profile: Profile) -> str | None:
     """Why a profile cannot be used for tailoring, or None."""
     if not profile.name.strip():
@@ -571,6 +617,26 @@ def carry_links(profile: Profile, earlier: list[Profile]) -> list[str]:
     return kept
 
 
+KEPT_CONTACT = "Contact details kept from your earlier upload: "  # an upload note, for every account
+
+
+def carry_contact(profile: Profile, earlier: list[Profile]) -> list[str]:
+    """A resume uploaded again keeps the phone, email and town typed in the Profile page's Contact box, as carry_links
+    does the links: a field the new file leaves out comes from the newest earlier upload of the same person, so a
+    field cleared there stays cleared, and another person's resume never gets one. What the new file says wins.
+    Returns the fields given ('Phone', 'Town')."""
+    person = _same_name(profile.name)
+    source = next((old for old in earlier if _same_name(old.name) == person), None)  # newest first
+    if source is None:
+        return []
+    kept: list[str] = []
+    for key, name in CONTACT_FIELDS.items():
+        if not getattr(profile.contact, key).strip() and getattr(source.contact, key).strip():
+            setattr(profile.contact, key, getattr(source.contact, key))
+            kept.append(name)
+    return kept
+
+
 def chosen_links(profile: Profile, links: list[str]) -> Profile:
     """A copy of the profile whose contact keeps only these links ('github'), the Tailor page's ticks: the others are
     blank, so the page plan, the resume, its letter and their files (PDF and Word) leave them off. The saved resume is
@@ -589,7 +655,7 @@ def resume_entry(entry: dict, registry: Registry, admin: bool) -> dict:
     profile: Profile = entry["profile"]
     expired = [cert.name for cert in profile.certifications if is_expired(cert.expires)]
     if not admin:  # of the upload notes, only which project notes were kept: the others name the models
-        kept = [note for note in entry["notes"] if note.startswith(KEPT_NOTES)]
+        kept = [note for note in entry["notes"] if note.startswith((KEPT_NOTES, KEPT_CONTACT))]
         return {
             "id": entry["id"], "created_at": entry["created_at"], "filename": entry["filename"], "method": "",
             "read_with": "", "profile": profile.model_dump(), "warnings": kept + profile_warnings(profile),
@@ -1340,8 +1406,11 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         profile.education = profile.education[:MAX_EDUCATION]  # as many as the Education box saves
         carry_education(profile, earlier)
         links = carry_links(profile, earlier) if user.is_admin else []  # the Links box is the admin's only, for now
+        contact = carry_contact(profile, earlier)  # the Contact box is every account's
         if kept:
             notes.append(KEPT_NOTES + ", ".join(kept) + ".")
+        if contact:
+            notes.append(KEPT_CONTACT + ", ".join(contact) + ".")
         if links:
             notes.append(KEPT_LINKS + ", ".join(links) + ".")
         profile_id = db.save_profile(profile, user_id=user.id, filename=filename, method=method, notes=notes)
@@ -1477,6 +1546,30 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         except StaleList:
             raise PlainError(409, "The links of this resume were changed in another tab. Reload this page and save "
                                   "again.") from None
+        if changed is None:
+            raise HTTPException(404, "Resume not found.")
+        entry = db.profile_entry(profile_id, user_id=user.id)
+        assert entry is not None
+        return {"resume": resume_entry(entry, registry, user.is_admin)}
+
+    @app.put("/api/resumes/{profile_id}/contact")
+    def api_resume_contact(profile_id: int, body: ContactBox, user: Annotated[auth.User, Depends(current_user)]):
+        """The Profile page's Contact box, for every account's own resumes: the phone, the email and the town, typed,
+        changed or cleared (checked_contact). Every new resume and cover letter prints them at the top; resumes made
+        before keep theirs. The name, employers and education stay as they are."""
+        values = checked_contact(body.phone, body.email, body.location)
+
+        def replace(profile: Profile) -> None:
+            if {key: getattr(profile.contact, key) for key in CONTACT_FIELDS} != body.loaded.model_dump():
+                raise StaleList
+            for key, value in values.items():
+                setattr(profile.contact, key, value)
+
+        try:
+            changed = db.change_profile(profile_id, user_id=user.id, change=replace)
+        except StaleList:
+            raise PlainError(409, "The contact details of this resume were changed in another tab. Reload this page "
+                                  "and save again.") from None
         if changed is None:
             raise HTTPException(404, "Resume not found.")
         entry = db.profile_entry(profile_id, user_id=user.id)

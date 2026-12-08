@@ -56,7 +56,14 @@ function helpText(first, rest) {
 function resumeCard(r) {
   const p = r.profile, c = p.contact || {};
   const contact = contactText(c);
-  const line = el('div', { class: 'small', text: contact, hidden: !contact });  // the Links box changes it on Save
+  const line = el('div', { class: 'small', text: contact, hidden: !contact });  // the Contact and Links boxes change it
+  // the card's 'Check:' notes, drawn again when the Contact box saves (a phone saved: no more 'Phone not found.')
+  const checks = el('div', { class: 'resume-checks' });
+  const showChecks = warnings => {
+    checks.replaceChildren(warnings.length ? notice('warn', 'Check:', warnings) : null);
+    checks.hidden = !warnings.length;
+  };
+  showChecks(r.warnings);
   const remove = async () => {
     if (!confirm(`Delete ${p.name} (${r.filename || 'saved profile'})? Resumes already tailored from it can still be downloaded.`)) return;
     try { await api(`/api/resumes/${r.id}`, { method: 'DELETE' }); await load(); }
@@ -78,8 +85,68 @@ function resumeCard(r) {
     p.education.length ? el('div', { class: 'small' }, el('strong', { text: 'Education: ' }),
       p.education.map(e => [degreeText(e), e.school, e.location, [e.start, e.end].filter(Boolean).join(' - ')]
         .filter(Boolean).join(' | ')).join('; ')) : null,
-    r.warnings.length ? notice('warn', 'Check:', r.warnings) : null,
-    el('div', { class: 'resume-boxes' }, linksBox(r, line), projectsBox(r), educationBox(r), certificationsBox(r)));
+    checks,
+    el('div', { class: 'resume-boxes' }, contactBox(r, line, showChecks), linksBox(r, line), projectsBox(r),
+      educationBox(r), certificationsBox(r)));
+}
+
+// The person's phone, email and town, as new resumes and cover letters print them at the top (every account). What
+// the upload read is filled in; each can be typed, changed or cleared. Resumes made before keep theirs.
+const CONTACT_FIELDS = [['phone', 'Phone', '(555) 123-4567', 'tel'], ['email', 'Email', 'name@example.com', 'email'],
+  ['location', 'Town', 'St. Louis, MO', 'text']];
+// As app/main.py; checked on Save (no maxlength), so a long paste is never cut off unseen
+const CONTACT_LIMITS = { phone: 40, email: 254, location: 80 };
+const CONTACT_WHAT = { phone: 'a phone number', email: 'an email', location: 'a town' };
+const contactOf = c => Object.fromEntries(CONTACT_FIELDS.map(([key]) => [key, (c && c[key]) || '']));
+function contactBox(r, line, showChecks) {
+  let loaded = contactOf(r.profile.contact);  // as shown: the save is refused if any changed since (another tab saved)
+  const inputs = Object.fromEntries(CONTACT_FIELDS.map(([key, name, example, mode]) => {
+    const input = el('input', { type: 'text', inputmode: mode, autocomplete: 'off', spellcheck: 'false',
+      autocapitalize: key === 'location' ? false : 'off', placeholder: example,
+      'aria-label': `${name}: ${r.profile.name}` });
+    input.value = input.dataset.saved = loaded[key];
+    return [key, input];
+  }));
+  const summary = el('summary');
+  const count = () => {
+    const filled = CONTACT_FIELDS.filter(([key]) => loaded[key]).length;
+    summary.textContent = `Contact (${filled} of ${CONTACT_FIELDS.length})`;
+  };
+  count();
+  const status = el('span', { class: 'small muted', role: 'status' });
+  const save = el('button', { type: 'button', class: 'small primary', text: 'Save contact' });
+  save.addEventListener('click', async () => {
+    const typed = Object.fromEntries(CONTACT_FIELDS.map(([key]) =>  // with single spaces, as the server keeps them
+      [key, key === 'email' ? inputs[key].value.trim() : inputs[key].value.trim().replace(/\s+/g, ' ')]));
+    const long = CONTACT_FIELDS.find(([key]) => typed[key].length > CONTACT_LIMITS[key]);
+    if (long) {
+      const [key, name] = long;
+      status.textContent = `The ${name.toLowerCase()} box has ${typed[key].length.toLocaleString('en-US')} characters: `
+        + `${CONTACT_WHAT[key]} can have up to ${CONTACT_LIMITS[key]}.`;
+      return;
+    }
+    save.disabled = true;
+    status.textContent = 'Saving…';
+    try {
+      const data = await api(`/api/resumes/${r.id}/contact`, { method: 'PUT', body: { ...typed, loaded } });
+      const saved = data.resume.profile.contact;
+      loaded = contactOf(saved);
+      CONTACT_FIELDS.forEach(([key]) => { inputs[key].value = inputs[key].dataset.saved = loaded[key]; });
+      count();
+      line.textContent = contactText(saved);
+      line.hidden = !line.textContent;
+      showChecks(data.resume.warnings || []);
+      status.textContent = 'Saved. New resumes and cover letters print these.';
+    } catch (err) { status.textContent = err.message; }
+    finally { save.disabled = false; }
+  });
+  return el('details', { class: 'contact-list', 'data-resume': r.id }, summary,
+    helpText('Your phone, email and town, as new resumes and cover letters print them at the top.',
+      'What the upload read is filled in: type, change or clear any of them. Resumes you made before stay as they '
+      + 'are.'),
+    el('div', { class: 'contact-fields' }, CONTACT_FIELDS.map(([key, name]) =>
+      el('label', {}, el('span', { text: name }), inputs[key]))),
+    el('div', { class: 'row actions' }, save, status));
 }
 
 // The person's links as new resumes and cover letters print them, each a link (the admin's only, for now): LinkedIn,
@@ -394,7 +461,7 @@ function educationBox(r) {
 }
 
 async function load() {
-  const unsaved = {};  // text typed in a box (certifications, projects, education, links) and not saved stays
+  const unsaved = {};  // text typed in a box (certifications, projects, education, links, contact) and not saved stays
   for (const box of $$('.cert-list')) {
     const area = $('textarea', box);
     if (area.value !== area.dataset.saved) unsaved[box.dataset.resume] = { value: area.value, open: box.open };
@@ -410,6 +477,10 @@ async function load() {
   for (const box of $$('.link-list')) {
     const typed = $$('input', box).map(input => (input.value !== input.dataset.saved ? input.value : null));
     if (typed.some(value => value !== null)) unsaved[`links ${box.dataset.resume}`] = { typed, open: box.open };
+  }
+  for (const box of $$('.contact-list')) {
+    const typed = $$('input', box).map(input => (input.value !== input.dataset.saved ? input.value : null));
+    if (typed.some(value => value !== null)) unsaved[`contact ${box.dataset.resume}`] = { typed, open: box.open };
   }
   resumes = (await api('/api/resumes')).resumes;
   $('#count').textContent = resumes.length ? `(${resumes.length})` : '';
@@ -435,6 +506,15 @@ async function load() {
   }
   for (const box of $$('.link-list')) {
     const kept = unsaved[`links ${box.dataset.resume}`];
+    if (!kept) continue;
+    const inputs = $$('input', box);
+    if (inputs.length === kept.typed.length) {
+      kept.typed.forEach((value, i) => { if (value !== null) inputs[i].value = value; });
+    }
+    box.open = kept.open;
+  }
+  for (const box of $$('.contact-list')) {
+    const kept = unsaved[`contact ${box.dataset.resume}`];
     if (!kept) continue;
     const inputs = $$('input', box);
     if (inputs.length === kept.typed.length) {
