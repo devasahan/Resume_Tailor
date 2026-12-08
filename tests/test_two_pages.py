@@ -457,7 +457,7 @@ def test_the_prompt_says_how_the_two_pages_are_split():
     assert prompts.TWO_PAGE_LAYOUT_LINE not in prompts.tailor_user(SAMPLE_JD, five.companies, "", bullets=[1] * 5)
     rule = prompts.tailor_system(certifications_section=True)
     assert "the 2 or 3 most relevant" in rule and "never more than 3" in rule
-    assert prompts.PROMPT_VERSION == "v49"
+    assert prompts.PROMPT_VERSION == "v50"
 
 
 def test_the_two_page_line_names_the_job_that_gets_the_most():

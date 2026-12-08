@@ -3,9 +3,9 @@ named for AI became common only in 2023, with LLMs, so an older job that ended b
 app writes 'Machine Learning Engineer' there ('ML Platform Engineer' for 'AI Platform Engineer') itself, at no cost and
 with a note, unless the person's notes for that job name the title, and the next level number ('Machine Learning
 Engineer II') when the rename alone would repeat the title before it after a stay of 2+ years; the current job always
-keeps the post's title. The demo's five-job career for a 'Senior AI Engineer' post reads Senior AI Engineer, AI
-Engineer, Data Engineer, Software Engineer and Junior Software Engineer. Every person, employer and product here is
-invented."""
+keeps the post's title. The demo's five-job career for a 'Senior AI Engineer' post stays in the field (prompt v50):
+Senior AI Engineer, AI Engineer II, AI Engineer, Data Scientist and Junior Data Scientist. Every person, employer and
+product here is invented."""
 import asyncio
 import itertools
 import time
@@ -424,8 +424,8 @@ def test_a_whole_run_reads_a_wider_role_in_either_order_as_another_role(router, 
     person = four_jobs_ending_2022()  # Contoso: Jun 2020 - Dec 2022
     person.companies[1].projects = notes
     _client, result = run(router, db, registry, person, **({"titles": ["", written]} if written else {}))
-    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Software Engineer",
-                                        "Junior Software Engineer"]
+    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Data Scientist",
+                                        "Junior Data Scientist"]
     assert result.retries == 0
     assert result.notes.count(era_note("Contoso", "AI Engineer", "Machine Learning Engineer")) == (1 if written else 0)
 
@@ -616,7 +616,7 @@ def test_a_renamed_title_that_meets_the_same_role_at_a_higher_level_is_raised(ro
 
 def test_a_model_that_writes_ai_engineer_before_2023_gets_it_renamed_once(router, db, registry, profile):
     _client, result = run(router, db, registry, profile, titles=["", "AI Engineer", ""])
-    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Software Engineer"]
+    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Data Scientist"]
     assert result.retries == 0
     assert result.notes.count(era_note("Contoso Systems", "AI Engineer", "Machine Learning Engineer")) == 1
 
@@ -626,7 +626,7 @@ def test_with_a_rewrite_pass_the_title_holds_and_is_noted_once(router, db, regis
     client, result = run(router, db, registry, profile, titles=["", "AI Engineer", ""], language=False,
                          again={1: "AI Engineer"})
     assert result.retries == 1 and client.draft is not None
-    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Software Engineer"]
+    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Data Scientist"]
     assert result.notes.count(era_note("Contoso Systems", "AI Engineer", "Machine Learning Engineer")) == 1
     assert validate.missing_language(result.resume, result.analysis, AI_ENGINEER_POST) is None  # the fix went in
 
@@ -636,7 +636,7 @@ def test_a_second_build_of_the_unchanged_draft_changes_nothing(router, db, regis
     assert result.retries == 1
     draft = client.draft  # the first draft, after build(), as the rewrite pass was shown it
     assert titles_of(result.resume) == [exp["job_title"] for exp in draft["experience"]] == [
-        "Senior AI Engineer", "Machine Learning Engineer", "Software Engineer"]
+        "Senior AI Engineer", "Machine Learning Engineer", "Data Scientist"]
     assert result.resume.headline == draft["headline"] and result.resume.summary == draft["summary"]
     assert result.notes.count(era_note("Contoso Systems", "AI Engineer", "Machine Learning Engineer")) == 1
 
@@ -670,7 +670,7 @@ def test_an_llmops_rewrite_pass_keeps_the_title_of_its_time_and_notes_it_once(ro
                          language=False, again={1: "LLMOps Engineer"})
     assert result.retries == 1 and client.draft is not None
     assert [exp["job_title"] for exp in client.draft["experience"]] == titles_of(result.resume) == [
-        "Senior LLMOps Engineer", "MLOps Engineer", "Software Engineer"]
+        "Senior LLMOps Engineer", "MLOps Engineer", "Data Engineer"]
     assert result.notes.count(era_note("Contoso", "LLMOps Engineer", "MLOps Engineer")) == 1
     assert validate.title_path_problems(result.resume, result.analysis) == ([], False)
 
@@ -686,7 +686,7 @@ MLOPS_LLMOPS_POST = AI_ENGINEER_POST.replace("Senior AI Engineer", "Senior MLOps
 ])
 def test_an_mlops_and_llmops_career_names_mlops_once_in_every_draft(router, db, registry, kwargs):
     client, result = run(router, db, registry, four_jobs_ending_2022(), jd=MLOPS_LLMOPS_POST, **kwargs)
-    titles = ["Senior MLOps/LLMOps Engineer", "MLOps Engineer", "Software Engineer", "Junior Software Engineer"]
+    titles = ["Senior MLOps/LLMOps Engineer", "MLOps Engineer", "Data Engineer", "Junior Data Engineer"]
     assert titles_of(result.resume) == titles and result.retries == (0 if kwargs.get("language", True) else 1)
     assert result.resume.headline == "Senior MLOps/LLMOps Engineer"  # the current job keeps the post's title
     assert result.notes.count(era_note("Contoso", "MLOps/LLMOps Engineer", "MLOps Engineer")) == (1 if kwargs else 0)
@@ -697,15 +697,17 @@ def test_an_mlops_and_llmops_career_names_mlops_once_in_every_draft(router, db, 
 
 
 # ------------------------------------------------------------------ the demo's career for an AI post
-FIVE_AI_TITLES = ["Senior AI Engineer", "AI Engineer", "Data Engineer", "Software Engineer", "Junior Software Engineer"]
+FIVE_AI_TITLES = ["Senior AI Engineer", "AI Engineer II", "AI Engineer", "Data Scientist", "Junior Data Scientist"]
 
 
 @pytest.mark.parametrize("person,jd,titles", [
     ("five_jobs", AI_ENGINEER_POST, FIVE_AI_TITLES),
-    ("five_ai_jobs", AI_ENGINEER_POST, FIVE_AI_TITLES),
+    # Contoso ended in February 2022: the title of its time
+    ("five_ai_jobs", AI_ENGINEER_POST, ["Senior AI Engineer", "AI Engineer II", "Machine Learning Engineer",
+                                        "Data Scientist", "Junior Data Scientist"]),
     ("four_jobs_ending_2022", AI_ENGINEER_POST, ["Senior AI Engineer", "Machine Learning Engineer",
-                                                 "Software Engineer", "Junior Software Engineer"]),
-    ("conftest", AI_ENGINEER_POST, ["Senior AI Engineer", "Machine Learning Engineer", "Software Engineer"]),
+                                                 "Data Scientist", "Junior Data Scientist"]),
+    ("conftest", AI_ENGINEER_POST, ["Senior AI Engineer", "Machine Learning Engineer", "Data Scientist"]),
     ("five_jobs", AI_DEV_POST, FIVE_AI_TITLES),  # 'Senior AI Developer': the usual noun, the same career
 ])
 def test_the_demo_writes_an_ai_career_without_a_rewrite_pass(router, db, registry, profile, person, jd, titles):
@@ -753,7 +755,7 @@ def test_the_demo_keeps_an_older_title_the_persons_notes_name(router, db, regist
     person = four_jobs_ending_2022()
     person.companies[1].projects = notes
     _client, result = run(router, db, registry, person)
-    assert titles_of(result.resume) == ["Senior AI Engineer", title, "Software Engineer", "Junior Software Engineer"]
+    assert titles_of(result.resume) == ["Senior AI Engineer", title, "Data Scientist", "Junior Data Scientist"]
     assert result.retries == 0 and not any(ERA_REASON in note for note in result.notes)
     assert result.resume.headline == "Senior AI Engineer"
 
@@ -771,40 +773,41 @@ def test_a_model_title_whose_notes_name_no_title_is_renamed_once(router, db, reg
     person = four_jobs_ending_2022()
     person.companies[1].projects = notes
     _client, result = run(router, db, registry, person, titles=["", "AI Engineer"])
-    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Software Engineer",
-                                        "Junior Software Engineer"]
+    assert titles_of(result.resume) == ["Senior AI Engineer", "Machine Learning Engineer", "Data Scientist",
+                                        "Junior Data Scientist"]
     assert result.resume.headline == "Senior AI Engineer" and result.retries == 0
     assert result.notes.count(era_note("Contoso", "AI Engineer", "Machine Learning Engineer")) == 1
 
 
 @pytest.mark.parametrize("prefix,base,count,current,ladder", [
     ("Senior", "AI Engineer", 5, 0, FIVE_AI_TITLES),
-    ("Senior", "AI Engineer", 6, 0, ["Senior AI Engineer", "AI Engineer", "Data Engineer", "Software Engineer",
-                                     "Associate Software Engineer", "Junior Software Engineer"]),
-    ("Staff", "AI Engineer", 6, 0, ["Staff AI Engineer", "Senior AI Engineer", "AI Engineer", "Data Engineer",
-                                    "Software Engineer", "Junior Software Engineer"]),
-    ("Senior", "Machine Learning Engineer", 5, 0, ["Senior Machine Learning Engineer", "Machine Learning Engineer",
-                                                   "Data Engineer", "Software Engineer", "Junior Software Engineer"]),
-    # LLMOps is AI's field, as MLOps is (validate._FIELD_FAMILY), and so is 'MLOps Engineer', its title before 2023
-    ("Senior", "LLMOps Engineer", 5, 0, ["Senior LLMOps Engineer", "LLMOps Engineer", "Data Engineer",
-                                         "Software Engineer", "Junior Software Engineer"]),
-    # no room for one more step: as before
-    ("Senior", "AI Engineer", 4, 0, ["Senior AI Engineer", "AI Engineer", "Software Engineer",
-                                     "Junior Software Engineer"]),
-    ("Senior", "AI Engineer", 3, 0, ["Senior AI Engineer", "AI Engineer", "Software Engineer"]),
-    ("Senior", "AI Engineer", 5, 1, ["Senior AI Engineer", "Senior AI Engineer", "AI Engineer", "Software Engineer",
-                                     "Junior Software Engineer"]),
-    ("Staff", "AI Engineer", 5, 0, ["Staff AI Engineer", "Senior AI Engineer", "AI Engineer", "Software Engineer",
-                                    "Junior Software Engineer"]),
-    # not a senior post in AI's field alone, or not an Engineer: as before
-    ("", "AI Engineer", 5, 0, ["AI Engineer", "Associate AI Engineer", "Associate Software Engineer",
-                               "Junior Software Engineer", "Junior Software Engineer"]),
-    ("Senior", "AI Platform Engineer", 5, 0, ["Senior AI Platform Engineer", "AI Platform Engineer",
-                                              "Platform Engineer", "Software Engineer", "Junior Software Engineer"]),
-    ("Senior", "Data Engineer", 5, 0, ["Senior Data Engineer", "Data Engineer", "Software Engineer",
-                                       "Associate Software Engineer", "Junior Software Engineer"]),
-    ("", "Senior iOS Developer", 5, 0, ["Senior iOS Developer", "iOS Developer", "Software Developer",
-                                        "Associate Software Developer", "Junior Software Developer"]),
+    ("Senior", "AI Engineer", 6, 0, ["Senior AI Engineer", "AI Engineer II", "AI Engineer", "Data Scientist",
+                                     "Associate Data Scientist", "Junior Data Scientist"]),
+    ("Staff", "AI Engineer", 6, 0, ["Staff AI Engineer", "Senior AI Engineer", "AI Engineer II", "AI Engineer",
+                                    "Data Scientist", "Junior Data Scientist"]),
+    ("Senior", "Machine Learning Engineer", 5, 0, ["Senior Machine Learning Engineer", "Machine Learning Engineer II",
+                                                   "Machine Learning Engineer", "Data Scientist",
+                                                   "Junior Data Scientist"]),
+    # LLMOps is AI's field, as MLOps is (validate._FIELD_FAMILY), and so is 'MLOps Engineer', its title before 2023;
+    # its older jobs built the data pipelines
+    ("Senior", "LLMOps Engineer", 5, 0, ["Senior LLMOps Engineer", "LLMOps Engineer II", "LLMOps Engineer",
+                                         "Data Engineer", "Junior Data Engineer"]),
+    # no room for the level between: the field's nearest title and its junior form
+    ("Senior", "AI Engineer", 4, 0, ["Senior AI Engineer", "AI Engineer", "Data Scientist", "Junior Data Scientist"]),
+    ("Senior", "AI Engineer", 3, 0, ["Senior AI Engineer", "AI Engineer", "Data Scientist"]),
+    ("Senior", "AI Engineer", 5, 1, ["Senior AI Engineer", "Senior AI Engineer", "AI Engineer", "Data Scientist",
+                                     "Junior Data Scientist"]),
+    ("Staff", "AI Engineer", 5, 0, ["Staff AI Engineer", "Senior AI Engineer", "AI Engineer", "Data Scientist",
+                                    "Junior Data Scientist"]),
+    # a mid-level AI post steps back to data science at its own level; other fields stay in theirs (prompt v50)
+    ("", "AI Engineer", 5, 0, ["AI Engineer", "Data Scientist", "Associate Data Scientist", "Junior Data Scientist",
+                               "Junior Data Scientist"]),
+    ("Senior", "AI Platform Engineer", 5, 0, ["Senior AI Platform Engineer", "AI Platform Engineer II",
+                                              "AI Platform Engineer", "Platform Engineer", "Junior Platform Engineer"]),
+    ("Senior", "Data Engineer", 5, 0, ["Senior Data Engineer", "Data Engineer II", "Data Engineer",
+                                       "Associate Data Engineer", "Junior Data Engineer"]),
+    ("", "Senior iOS Developer", 5, 0, ["Senior iOS Developer", "iOS Developer II", "iOS Developer",
+                                        "Associate iOS Developer", "Junior iOS Developer"]),
     ("Senior", "AI Programmer", 5, 0, ["Senior AI Programmer", "AI Programmer", "Associate AI Programmer",
                                        "Junior AI Programmer", "Junior AI Programmer"]),
 ])
@@ -825,7 +828,7 @@ def test_with_a_rewrite_pass_the_title_the_notes_name_holds(router, db, registry
     client, result = run(router, db, registry, profile, titles=["", written, ""], language=False)
     assert result.retries == 1 and client.draft is not None
     assert [exp["job_title"] for exp in client.draft["experience"]] == titles_of(result.resume) == [
-        "Senior AI Engineer", title, "Software Engineer"]
+        "Senior AI Engineer", title, "Data Scientist"]
     assert result.resume.headline == "Senior AI Engineer"
     renamed = bool(written) and written != title  # the app renamed the model's 'AI Engineer'
     assert result.notes.count(era_note("Contoso Systems", "AI Engineer", "Machine Learning Engineer")) == (
@@ -837,33 +840,32 @@ GENAI_POST = AI_ENGINEER_POST.replace("Senior AI Engineer", "Senior Generative A
 
 
 @pytest.mark.parametrize("prefix,base,count,current,ladder", [
-    ("Senior", "Generative AI Engineer", 5, 0, ["Senior Generative AI Engineer", "Generative AI Engineer",
-                                                "Data Engineer", "Software Engineer", "Junior Software Engineer"]),
+    ("Senior", "Generative AI Engineer", 5, 0, ["Senior Generative AI Engineer", "Generative AI Engineer II",
+                                                "Generative AI Engineer", "Data Scientist", "Junior Data Scientist"]),
     ("Senior", "Generative AI Engineer", 4, 0, ["Senior Generative AI Engineer", "Generative AI Engineer",
-                                                "Software Engineer", "Junior Software Engineer"]),
+                                                "Data Scientist", "Junior Data Scientist"]),
     ("Senior", "Generative AI Engineer", 5, 1, ["Senior Generative AI Engineer", "Senior Generative AI Engineer",
-                                                "Generative AI Engineer", "Software Engineer",
-                                                "Junior Software Engineer"]),
-    ("Senior", "Gen AI Engineer", 3, 0, ["Senior Gen AI Engineer", "Gen AI Engineer", "Software Engineer"]),
+                                                "Generative AI Engineer", "Data Scientist", "Junior Data Scientist"]),
+    ("Senior", "Gen AI Engineer", 3, 0, ["Senior Gen AI Engineer", "Gen AI Engineer", "Data Scientist"]),
     ("Staff", "Generative AI Engineer", 6, 0, ["Staff Generative AI Engineer", "Senior Generative AI Engineer",
-                                               "Generative AI Engineer", "Data Engineer", "Software Engineer",
-                                               "Junior Software Engineer"]),
+                                               "Generative AI Engineer II", "Generative AI Engineer", "Data Scientist",
+                                               "Junior Data Scientist"]),
     ("Senior", "Generative AI Platform Engineer", 4, 0, ["Senior Generative AI Platform Engineer",
                                                          "Generative AI Platform Engineer", "Platform Engineer",
-                                                         "Software Engineer"]),
+                                                         "Junior Platform Engineer"]),
     # 'ML Engineer' under 'AI & ML Engineer' reads as 'Machine Learning Engineer' does
-    ("Senior", "AI & ML Engineer", 5, 0, ["Senior AI & ML Engineer", "AI & ML Engineer", "Data Engineer",
-                                          "Software Engineer", "Junior Software Engineer"]),
-    ("Senior", "AI and ML Engineer", 4, 0, ["Senior AI and ML Engineer", "AI and ML Engineer", "Software Engineer",
-                                            "Junior Software Engineer"]),
+    ("Senior", "AI & ML Engineer", 5, 0, ["Senior AI & ML Engineer", "AI & ML Engineer II", "AI & ML Engineer",
+                                          "Data Scientist", "Junior Data Scientist"]),
+    ("Senior", "AI and ML Engineer", 4, 0, ["Senior AI and ML Engineer", "AI and ML Engineer", "Data Scientist",
+                                            "Junior Data Scientist"]),
     # 'MLOps Engineer' under 'LLMOps & MLOps Engineer': each is 'MLOps Engineer' before 2023 (earlier_title)
     ("Senior", "LLMOps & MLOps Engineer", 4, 0, ["Senior LLMOps & MLOps Engineer", "LLMOps & MLOps Engineer",
-                                                 "Software Engineer", "Junior Software Engineer"]),
-    ("Senior", "LLMOps & MLOps Engineer", 5, 0, ["Senior LLMOps & MLOps Engineer", "LLMOps & MLOps Engineer",
-                                                 "Data Engineer", "Software Engineer", "Junior Software Engineer"]),
+                                                 "Data Engineer", "Junior Data Engineer"]),
+    ("Senior", "LLMOps & MLOps Engineer", 5, 0, ["Senior LLMOps & MLOps Engineer", "LLMOps & MLOps Engineer II",
+                                                 "LLMOps & MLOps Engineer", "Data Engineer", "Junior Data Engineer"]),
     # a mid-level post's own title is the current job's, which is never dated: its one step named for AI stays
-    ("", "Generative AI Engineer", 3, 0, ["Generative AI Engineer", "AI Engineer", "Junior Software Engineer"]),
-    ("", "AI & ML Engineer", 3, 0, ["AI & ML Engineer", "ML Engineer", "Junior Software Engineer"]),
+    ("", "Generative AI Engineer", 3, 0, ["Generative AI Engineer", "AI Engineer", "Data Scientist"]),
+    ("", "AI & ML Engineer", 3, 0, ["AI & ML Engineer", "ML Engineer", "Data Scientist"]),
 ])
 def test_a_nearer_title_of_the_same_time_is_no_step_in_the_demo(prefix, base, count, current, ladder):
     """'AI Engineer' under 'Generative AI Engineer' reads 'Machine Learning Engineer' at a job that ended before 2023,
@@ -893,11 +895,11 @@ def test_the_demos_titles_of_their_time_repeat_no_job_before_them(prefix, base, 
 
 
 @pytest.mark.parametrize("person,titles", [
-    ("four_jobs_ending_2022", ["Senior Generative AI Engineer", "Machine Learning Engineer", "Software Engineer",
-                               "Junior Software Engineer"]),
-    ("five_ai_jobs", ["Senior Generative AI Engineer", "Generative AI Engineer", "Data Engineer", "Software Engineer",
-                      "Junior Software Engineer"]),
-    ("conftest", ["Senior Generative AI Engineer", "Machine Learning Engineer", "Software Engineer"]),
+    ("four_jobs_ending_2022", ["Senior Generative AI Engineer", "Machine Learning Engineer", "Data Scientist",
+                               "Junior Data Scientist"]),
+    ("five_ai_jobs", ["Senior Generative AI Engineer", "Generative AI Engineer II", "Machine Learning Engineer",
+                      "Data Scientist", "Junior Data Scientist"]),
+    ("conftest", ["Senior Generative AI Engineer", "Machine Learning Engineer", "Data Scientist"]),
 ])
 def test_the_demo_writes_a_generative_ai_career_without_a_repeated_title(router, db, registry, profile, person,
                                                                          titles):
@@ -914,19 +916,20 @@ def test_the_demo_writes_a_generative_ai_career_without_a_repeated_title(router,
 # ------------------------------------------------------------------ the prompt
 def test_the_prompt_asks_for_titles_of_their_time_and_middle_jobs_that_fit_their_work():
     text = tailor_system("estimate")
-    assert ("For an AI post, for example: services, APIs and tests first, then data pipelines or search, then machine "
-            "learning models in production, then the first LLM features, such as retrieval and evaluation (from 2023), "
-            "and the post's core, such as agents, most recently.") in text
-    assert ('each step fits that job\'s own bullets (for an AI post: "Machine Learning Engineer" for a job that put '
-            'models in production, "Data Engineer" for one that built data pipelines, "Backend Engineer" for one that '
-            "built services and APIs), and each earlier title is at most one level lower") in text
+    # prompt v50: the older jobs show earlier work of the same field, under titles of that field
+    assert ("for an AI post, for example: data preparation, feature work, and model training and evaluation first, "
+            "then machine learning models in production, then the first LLM features, such as retrieval and evaluation "
+            "(from 2023), and the post's core, such as agents, most recently.") in text
+    assert ('Each title fits that job\'s own bullets (for an AI post: "Machine Learning Engineer" for a job that put '
+            'models in production, "Data Scientist" for one that prepared data, built features and trained and '
+            "evaluated models), and each earlier title is at most one level lower") in text
     assert ('A title fits its dates, as the tools in its bullets do: titles named for AI ("AI Engineer", "LLM '
             'Engineer", "Generative AI Engineer") became common only in 2023, so an older job that ended before 2023 '
             'has the title that work had then ("Machine Learning Engineer", or "ML Platform Engineer" for "AI Platform '
             'Engineer"), unless its project notes name its title (for example "joined as an AI Engineer").') in text
     assert ("each job names only tools that were in common use during its dates (or that its notes name) and that its "
             "title fits those dates (or that its notes name it).") in text
-    assert PROMPT_VERSION == "v49"
+    assert PROMPT_VERSION == "v50"
 
 
 # ------------------------------------------------------------------ long crafted titles

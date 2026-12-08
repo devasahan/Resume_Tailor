@@ -11,14 +11,15 @@ industry, then the current job's lead result and an older job's (for one job, it
 each with the figure its bullet gives. Its skills are 3 rows that each fill one line (v43): the posting's terms first,
 then related tools from a small fixed map (RELATED), short names only, the first row "Languages" for work built in
 code (v44: the post's languages and SQL, then their frameworks from another small map, FRAMEWORKS). As the prompt
-asks (v39), its titles climb into the posting's field (Junior Software Engineer, Software Engineer, Platform Engineer,
-AI Platform Engineer, Senior AI Platform Engineer), its headline and its summary's first words are the most recent
-title, and the current job names the post's most wanted programming language (Python for AI work when the post names
-none). Its common title takes the usual noun of the posting's field (v40: "AI Engineer" for a "Senior AI Developer"
-post, whose titles then climb to "Senior AI Engineer"), while the analysis keeps the posting's own title for the cover
-letter and History. Its middle jobs fit their work and each older title is one of its time (v42): a senior AI post's
-five jobs read Junior Software Engineer, Software Engineer, Data Engineer, AI Engineer, Senior AI Engineer, and a job
-that ended before 2023 is a "Machine Learning Engineer", not an "AI Engineer", unless its notes name that title.
+asks (v39), its titles climb into the posting's field and stay in it (v50: Junior Platform Engineer, Platform
+Engineer, AI Platform Engineer, AI Platform Engineer II, Senior AI Platform Engineer), its headline and its summary's
+first words are the most recent title, and the current job names the post's most wanted programming language (Python
+for AI work when the post names none). Its common title takes the usual noun of the posting's field (v40: "AI
+Engineer" for a "Senior AI Developer" post, whose titles then climb to "Senior AI Engineer"), while the analysis keeps
+the posting's own title for the cover letter and History. Its middle jobs fit their work and each older title is one
+of its time (v42): a senior AI post's five jobs read Junior Data Scientist, Data Scientist, AI Engineer, AI Engineer
+II, Senior AI Engineer (v50), and a job that ended before 2023 is a "Machine Learning Engineer", not an "AI Engineer",
+unless its notes name that title.
 Its cover letter has the shape the letter prompt asks for (v48): 4 paragraphs of 280-360 words in plain, confident
 sentences: why the person fits the role, the post's next needs one by one (each named as the post names it, then the
 resume's own result for it), two first steps on the work the post describes ("I will ..."), and a short close.
@@ -425,21 +426,27 @@ LEVEL_WORDS = ("Senior", "Junior", "Lead", "Principal", "Staff", "Associate", "G
 
 def _title_ladder(prefix: str, base: str, count: int, current: int = 0) -> list[str]:
     """The demo's titles, most recent first, as the JOB TITLES rule asks: they move into the posting's field as they get
-    closer to today. The posting's title at its level, the same title one level lower (or, at a plain level, a title of
-    the field one step lower: 'Associate Data Engineer'), then titles nearer the general one, one field word fewer at a
-    time while what is left still names a field (FIELD_WORDS: 'Platform Engineer', never 'Learning Engineer'), then
-    plain titles ('Software Engineer', 'Junior Software Engineer'; 'Associate Software Engineer' only when the career
-    needs one more step). For a senior post, a nearer title is no step of its own when it had the same title of its time
-    as the posting's title ('AI Engineer' under 'Generative AI Engineer', 'ML Engineer' under 'AI & ML Engineer': each
-    is 'Machine Learning Engineer' at a job that ended before 2023, so two jobs in a row would read the same). A senior
-    post whose title of its time is in AI's field alone ('Senior AI Engineer', 'Senior Machine Learning Engineer',
-    'Senior Generative AI Engineer': no nearer title) steps through 'Data Engineer' (data pipelines, the work before
-    models in production) before the plain titles, when the career has room for that step and a junior one (five jobs:
-    Senior AI Engineer, AI Engineer, Data Engineer, Software Engineer, Junior Software Engineer). A longer career keeps
-    the oldest title. The posting's title is the current job's (`current`: the one marked 'Present', else the most
-    recent), and a job listed above it, which ended later, keeps it too. These are the titles of today: _tailor gives
-    each other job the one of its time (dated_title: 'Machine Learning Engineer' for 'AI Engineer' at a job that ended
-    before 2023), unless that job's notes name its title ('joined as an AI Engineer')."""
+    closer to today, and for a post of a field they stay in it down to the oldest job (prompt v50). The posting's title
+    at its level, the same title one level lower (or, at a plain level, a title of the field one step lower: 'Associate
+    Data Engineer'), then titles nearer the general one, one field word fewer at a time while what is left still names
+    a field (FIELD_WORDS: 'Platform Engineer', never 'Learning Engineer'), then the field's lower titles:
+    - a post whose last title of the field, as it read before 2023, is in AI's field alone ('Senior AI Engineer',
+      'Senior Machine Learning Engineer', 'Generative AI Engineer' over 'AI Engineer') steps back to 'Data Scientist'
+      and 'Junior Data Scientist' (data preparation, features, model training and evaluation: the work before models
+      in production), with no 'Associate' title of its own; an MLOps or LLMOps post to 'Data Engineer' and 'Junior
+      Data Engineer' (data pipelines);
+    - another post of a field to the junior form of its last title ('Junior Platform Engineer', 'Junior Backend
+      Engineer');
+    - a plain post keeps plain titles ('Software Engineer', 'Junior Software Engineer').
+    When the career has room for more, a senior field post adds the level between ('Machine Learning Engineer II'),
+    then an 'Associate' title before the junior one. For a senior post, a nearer title is no step of its own when it had
+    the same title of its time as the posting's title ('AI Engineer' under 'Generative AI Engineer', 'ML Engineer' under
+    'AI & ML Engineer': each is 'Machine Learning Engineer' at a job that ended before 2023, so two jobs in a row would
+    read the same). A longer career repeats the oldest titles, each at most twice, so no title is held at three
+    employers in a row while there are titles enough. The posting's title is the current job's (`current`: the one
+    marked 'Present', else the most recent), and a job listed above it, which ended later, keeps it too. These are the
+    titles of today: _tailor gives each other job the one of its time (dated_title: 'Machine Learning Engineer' for 'AI
+    Engineer' at a job that ended before 2023), unless that job's notes name its title ('joined as an AI Engineer')."""
     from ..pipeline import validate  # late, as in fits_era
 
     level, _, rest = base.partition(" ")
@@ -455,19 +462,47 @@ def _title_ladder(prefix: str, base: str, count: int, current: int = 0) -> list[
         then = languages.title_words(validate.earlier_title(base))  # ('Machine Learning' and 'ML' read the same)
         nearer = [title for title in nearer if languages.title_words(validate.earlier_title(title)) != then]
     ladder = [f"{prefix} {base}".strip()] + ([f"Senior {base}"] if prefix in ABOVE_SENIOR else [])
+    # the field's last title in AI's field alone ('Machine Learning Engineer', 'AI Engineer' under 'Generative AI
+    # Engineer'): its older jobs step back to data science
+    ai_alone = noun == "Engineer" and validate._field_words(validate.earlier_title((nearer or [base])[-1])) == {"ai"}
     if senior:
         ladder.append(base)
-    elif field and base != plain and not nearer and field[0] not in LEVEL_WORDS:  # the field's title one step
-        ladder.append(f"Associate {base}")  # lower ('Associate Data Engineer'), never 'Associate Associate ...'
-    ladder = list(dict.fromkeys(ladder + nearer + ([plain] if senior else [])))
-    if (senior and noun == "Engineer" and not nearer
-            and validate._field_words(validate.earlier_title(base)) == {"ai"}
-            and count - current >= len(ladder) + 2):  # room for the Data step and a junior title
-        ladder.insert(len(ladder) - 1, "Data Engineer")  # before the plain title
-    lowest = ([f"Associate {plain}"] if count - current > len(ladder) + 1 else []) + [f"Junior {plain}"]
-    ladder = list(dict.fromkeys(ladder + lowest))
-    return [ladder[min(max(i - current, 0), len(ladder) - 1)] for i in range(count)]
+    elif field and base != plain and not nearer and field[0] not in LEVEL_WORDS and not ai_alone:  # the field's
+        ladder.append(f"Associate {base}")  # title one step lower ('Associate Data Engineer'), never 'Associate
+        # Associate ...'; an AI post's steps back to data science at the same level ('Data Scientist') instead
+    ladder = list(dict.fromkeys(ladder + nearer))
+    room = count - current
+    if base == plain or not validate._field_words(base):  # a plain post: plain titles down to the oldest
+        ladder = list(dict.fromkeys(ladder + ([plain] if senior else [])))
+        lowest = ([f"Associate {plain}"] if room > len(ladder) + 1 else []) + [f"Junior {plain}"]
+        return _spread(list(dict.fromkeys(ladder + lowest)), count, current)
+    ops = any(word.endswith("ops") for word in languages.title_words(base))
+    entry = validate.title_level(ladder[-1])[1] <= 0  # an 'Associate' title last: only a junior one may follow
+    if ai_alone:  # the work before models in production: data science, or data pipelines for an MLOps post
+        nearest = "Data Engineer" if ops else "Data Scientist"
+        tail = ([] if entry else [nearest]) + [f"Junior {nearest}"]
+    else:  # the junior form of the last title of the field ('Junior Platform Engineer')
+        nearest = " ".join(word for word in ladder[-1].split() if word not in LEVEL_WORDS)
+        tail = [f"Junior {nearest}"]
+    ladder = list(dict.fromkeys(ladder + tail))
+    if room > len(ladder) and senior and validate.title_level(base)[1] == 1:  # room for the level between:
+        # 'Machine Learning Engineer II'
+        ladder.insert(ladder.index(base), f"{base} II")
+    if room > len(ladder) and f"Associate {nearest}" not in ladder:  # then an 'Associate' title before the junior one
+        ladder.insert(len(ladder) - 1, f"Associate {nearest}")
+    return _spread(ladder, count, current)
 
+
+def _spread(ladder: list[str], count: int, current: int) -> list[str]:
+    """`count` titles from a ladder (most recent first): a job listed above the current one keeps the posting's title;
+    when the career is longer than the ladder, the oldest titles repeat, the oldest first and each at most twice while
+    there are titles enough, so none is held at three employers in a row."""
+    need = max(count - current, 1)
+    extra = max(need - len(ladder), 0)
+    doubled = set(range(len(ladder) - min(extra, len(ladder)), len(ladder)))
+    titles = [title for i, title in enumerate(ladder) for _ in range(2 if i in doubled else 1)]
+    titles += [ladder[-1]] * (need - len(titles))
+    return [titles[min(max(i - current, 0), len(titles) - 1)] for i in range(count)]
 
 
 # Real certifications the demo suggests when the job description mentions these words (name, issuer, words).

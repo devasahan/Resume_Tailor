@@ -883,9 +883,11 @@ async def run_tailor(
                     "The job titles do not read as a believable career path: " + " ".join(titles) + " Choose the "
                     "titles again following the JOB TITLES rule, using the stay lengths given in <employers>."
                 )
-            # older titles outside the target's field: on its own only when none of them is in it
+            # older titles outside the target's field: on its own only when none of them is in it, or (prompt v50) when
+            # an older job has a plain title over work in that field
             path, path_strong = validate.title_path_problems(value[1], value[0].jd_analysis)
-            earlier = ("; the jobs before it step back toward a plain title, the oldest of them plain titles"
+            earlier = ("; the jobs before it stay in that field at lower levels or in its nearest common titles, a "
+                       "plain title only for a job whose bullets show no work in that field"
                        if len(validate.jobs_before_current(value[1])) > 1 else "")  # one older job: it is in the field
             path_fix = (
                 "The job titles do not lead into the target's field: " + " ".join(path) + " Choose the older titles "

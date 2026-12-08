@@ -1,9 +1,9 @@
 """The owner's rules for the current job and the title path (prompt v39): the line under the name, the summary's first
 words and the current job's title read the same ('Senior AI Platform Engineer'); older titles climb into the target's
-field (Junior Software Engineer, Software Engineer, Platform Engineer, AI Platform Engineer, Senior AI Platform
-Engineer); the current job names the job post's most wanted programming language (or, when the post names none, the
-one its kind of work is usually built in), flagged for the person to confirm when their notes do not name it. Every
-person, employer and product here is invented."""
+field and stay in it (prompt v50: Junior Platform Engineer, Platform Engineer, AI Platform Engineer, AI Platform
+Engineer II, Senior AI Platform Engineer); the current job names the job post's most wanted programming language (or,
+when the post names none, the one its kind of work is usually built in), flagged for the person to confirm when their
+notes do not name it. Every person, employer and product here is invented."""
 import asyncio
 import re
 import time
@@ -232,8 +232,8 @@ def test_older_titles_outside_the_field_are_chosen_again_in_the_fix_round(router
     asked = client.fix_round()
     assert "The job titles do not lead into the target's field:" in asked and "JOB TITLES rule" in asked
     assert [e.job_title for e in result.resume.experience] == [
-        "Senior AI Platform Engineer", "AI Platform Engineer", "Platform Engineer", "Software Engineer",
-        "Junior Software Engineer"]
+        "Senior AI Platform Engineer", "AI Platform Engineer II", "AI Platform Engineer", "Platform Engineer",
+        "Junior Platform Engineer"]
 
 
 def one_older_title_outside(sections):
@@ -257,8 +257,10 @@ def test_the_prompt_asks_for_a_path_into_the_target_field():
     text = tailor_system("estimate")
     assert "The path moves into the target's field as it gets closer to today" in text
     assert '"AI Platform Engineer" or "Senior Platform Engineer" before "Senior AI Platform Engineer"' in text
-    assert '("Software Engineer", "Junior Software Engineer")' in text
-    assert "each step fits that job's own bullets" in text
+    # prompt v50: the older titles stay in the field; plain titles only for a plain post or work outside the field
+    assert ('a post with a plain title ("Senior Software Engineer") keeps plain titles ("Software Engineer", '
+            '"Junior Software Engineer")') in text
+    assert "Each title fits that job's own bullets" in text
     assert "A title never steps down from one job to the next" in text  # the rules kept
     assert "Never give three employers in a row the same title" in text
 
@@ -780,8 +782,8 @@ def test_the_demo_climbs_into_the_target_field_and_names_the_posts_language(rout
     _client, result = tailored(router, db)
     resume = result.resume
     assert [e.job_title for e in resume.experience] == [
-        "Senior AI Platform Engineer", "AI Platform Engineer", "Platform Engineer", "Software Engineer",
-        "Junior Software Engineer"]
+        "Senior AI Platform Engineer", "AI Platform Engineer II", "AI Platform Engineer", "Platform Engineer",
+        "Junior Platform Engineer"]
     assert resume.headline == "Senior AI Platform Engineer" and resume.summary.startswith(resume.headline + " with ")
     assert validate.missing_language(resume, result.analysis, AI_POST) is None
     assert any("Python" in bullet for bullet in resume.experience[0].bullets)
@@ -807,5 +809,5 @@ def test_a_post_for_work_not_built_in_code_asks_for_no_language(router, db):
     assert not any("programming language" in w for w in result.ats_warnings)
 
 
-def test_the_prompt_version_is_v49():
-    assert PROMPT_VERSION == "v49"
+def test_the_prompt_version_is_v50():
+    assert PROMPT_VERSION == "v50"
