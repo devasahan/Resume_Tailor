@@ -272,7 +272,7 @@ def test_an_ios_path_into_a_mobile_post_costs_no_rewrite_pass(router, db, regist
 def test_the_prompt_asks_for_one_path_whatever_the_number_of_jobs():
     text = tailor_system("estimate")
     assert "is already in that field, even when it is the only older job" in text
-    assert "the jobs before that one step back toward a plain title, one broader title at a time" in text
+    assert "the jobs before that one stay in the target's field down to the oldest" in text  # prompt v50
     assert "the general title" not in text  # `general_role` is the target's own common title
 
 
@@ -297,28 +297,33 @@ def test_a_longer_career_is_asked_for_the_whole_path(router, db, registry):
     client, result = tailored(router, db, change=plain_older_titles, registry=registry)
     asked = client.fix_round()
     assert result.retries == 1
-    assert ("the job before the current one in the target's field; the jobs before it step back toward a plain title, "
-            "the oldest of them plain titles") in asked
+    assert ("the job before the current one in the target's field; the jobs before it stay in that field at lower "
+            "levels or in its nearest common titles, a plain title only for a job whose bullets show no work in that "
+            "field") in asked
 
 
 # ------------------------------------------------------------------ the demo's titles are real ones
 @pytest.mark.parametrize("prefix,base,ladder", [
-    ("Senior", "AI Platform Engineer", ["Senior AI Platform Engineer", "AI Platform Engineer", "Platform Engineer",
-                                        "Software Engineer", "Junior Software Engineer"]),  # the owner's path
-    ("Senior", "Machine Learning Engineer", ["Senior Machine Learning Engineer", "Machine Learning Engineer",
-                                             "Data Engineer", "Software Engineer", "Junior Software Engineer"]),
-    ("", "Front End Developer", ["Front End Developer", "Associate Front End Developer", "Associate Software Developer",
-                                 "Junior Software Developer", "Junior Software Developer"]),
-    ("Senior", "Data and Analytics Engineer", ["Senior Data and Analytics Engineer", "Data and Analytics Engineer",
-                                               "Analytics Engineer", "Software Engineer", "Junior Software Engineer"]),
-    ("", "Data & Analytics Engineer", ["Data & Analytics Engineer", "Analytics Engineer", "Associate Software Engineer",
-                                       "Junior Software Engineer", "Junior Software Engineer"]),
+    # prompt v50: the older titles stay in the post's field
+    ("Senior", "AI Platform Engineer", ["Senior AI Platform Engineer", "AI Platform Engineer II",
+                                        "AI Platform Engineer", "Platform Engineer", "Junior Platform Engineer"]),
+    ("Senior", "Machine Learning Engineer", ["Senior Machine Learning Engineer", "Machine Learning Engineer II",
+                                             "Machine Learning Engineer", "Data Scientist", "Junior Data Scientist"]),
+    ("", "Front End Developer", ["Front End Developer", "Associate Front End Developer",
+                                 "Associate Front End Developer", "Junior Front End Developer",
+                                 "Junior Front End Developer"]),
+    ("Senior", "Data and Analytics Engineer", ["Senior Data and Analytics Engineer", "Data and Analytics Engineer II",
+                                               "Data and Analytics Engineer", "Analytics Engineer",
+                                               "Junior Analytics Engineer"]),
+    ("", "Data & Analytics Engineer", ["Data & Analytics Engineer", "Analytics Engineer",
+                                       "Associate Analytics Engineer", "Junior Analytics Engineer",
+                                       "Junior Analytics Engineer"]),
     ("Senior", "Business Intelligence Analyst", [
         "Senior Business Intelligence Analyst", "Business Intelligence Analyst",
         "Associate Business Intelligence Analyst", "Junior Business Intelligence Analyst",
         "Junior Business Intelligence Analyst"]),
-    ("", "Senior iOS Developer", ["Senior iOS Developer", "iOS Developer", "Software Developer",
-                                  "Associate Software Developer", "Junior Software Developer"]),
+    ("", "Senior iOS Developer", ["Senior iOS Developer", "iOS Developer II", "iOS Developer",
+                                  "Associate iOS Developer", "Junior iOS Developer"]),
 ])
 def test_the_demos_titles_are_whole_titles(prefix, base, ladder):
     assert _title_ladder(prefix, base, 5) == ladder

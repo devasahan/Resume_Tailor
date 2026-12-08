@@ -2015,10 +2015,15 @@ def _field_words(title: str) -> set[str]:
     """The words that set a title's field apart, in lower case, either spelling and without their endings ('AI
     Platform Engineer' -> {'ai', 'platform'}); 'Machine Learning', 'Deep Learning', 'ML', 'NLP', 'Vision', 'LLM',
     'LLMs', 'MLOps' and 'LLMOps' are AI's field, 'iOS' and 'Android' mobile's, 'Back-End' is 'backend'
-    (languages.title_words). None for a plain title ('Senior Software Engineer') or a rank ('VP of Engineering')."""
+    (languages.title_words); 'Data Scientist' is data's and AI's ({'data', 'ai'}). None for a plain title ('Senior
+    Software Engineer') or a rank ('VP of Engineering')."""
     text = _DEEP_LEARNING.sub("ML", spelling.us_text(title))
-    return {_field_root(_FIELD_FAMILY.get(word, word)) for word in languages.title_words(text)
-            if word not in _GENERIC_TITLE_WORDS and not re.fullmatch(r"l?\d+", word)}
+    words = languages.title_words(text)
+    found = {_field_root(_FIELD_FAMILY.get(word, word)) for word in words
+             if word not in _GENERIC_TITLE_WORDS and not re.fullmatch(r"l?\d+", word)}
+    if "data" in words and {"scientist", "scientists"} & set(words):  # a Data Scientist trains and evaluates models:
+        found.add("ai")  # the work before 'Machine Learning Engineer' (prompt v50)
+    return found
 
 
 def _in_field(words: set[str], field: set[str]) -> bool:
@@ -2046,23 +2051,76 @@ def jobs_before_current(resume: Resume) -> list[ResumeExperience]:
     return resume.experience[position + 1:]
 
 
-def title_path_problems(resume: Resume, analysis: JDAnalysis | None) -> tuple[list[str], bool]:
+FIELD_TITLES = 50  # prompt v50: older jobs stay in the target's field; a plain title only over work outside it
+# Machine learning work in a bullet ('Trained a churn model', 'feature engineering', 'PyTorch'), as the AI field's
+# older jobs show it (prompt v50: data preparation, feature work, model training and evaluation)
+_ML_WORK = re.compile(
+    r"\b(?:machine[\s-]+learning|deep[\s-]+learning|ML|MLOps|LLMs?|NLP|computer vision|neural networks?|PyTorch|"
+    r"TensorFlow|Keras|scikit-learn|XGBoost|LightGBM|MLflow|feature engineering|feature stores?|embeddings?|"
+    r"classifiers?|(?:train(?:s|ed|ing)?|evaluat(?:es|ed|ing)|fine-tun(?:es|ed|ing)|retrain(?:s|ed|ing)?)"
+    r"(?:\s+\S+){0,4}?\s+models?|models?\s+(?:training|evaluation|serving))\b", re.IGNORECASE)
+
+
+# The role nouns of building work: a plain title of one ('Software Engineer') over work in the field of a post of one
+# ('Senior Data Engineer') is a title of that field held under a plain name; a 'Software Engineer' before a 'Product
+# Manager' post changed roles, and a new title there would claim a role the person never had
+_TECHNICAL_ROLES = frozenset({"engineer", "developer", "programmer", "scientist", "architect"})
+
+
+def _technical(title: str) -> bool:
+    """Whether a title's role noun is one of building work (_TECHNICAL_ROLES: 'Software Engineer II', 'Senior Data
+    Scientist'), as its last word other than a level reads it."""
+    words = [word for word in languages.title_words(title)
+             if word not in _LEVEL_NUMBERS and word not in _LEVEL_WORDS and not re.fullmatch(r"l?\d+", word)]
+    return bool(words) and words[-1].rstrip("s") in _TECHNICAL_ROLES
+
+
+def _field_work(bullets: list[str], field: set[str]) -> bool:
+    """Whether a job's bullets show work in the target's field: at least half of them name one of its words in any
+    form ('the data pipelines' for a data post, _in_field), or for AI's field machine learning work (_ML_WORK:
+    'Trained a churn model'); one bullet that only touches it ('customer data') is not that job's work."""
+    shown = sum(_in_field(_field_words(bullet), field) or ("ai" in field and _ML_WORK.search(bullet) is not None)
+                for bullet in bullets)
+    return shown > 0 and 2 * shown >= len(bullets)
+
+
+def title_path_problems(resume: Resume, analysis: JDAnalysis | None,
+                        prompt_version: str | None = None) -> tuple[list[str], bool]:
     """(what is wrong, whether that alone asks for the rewrite pass) for job titles that do not move into the target's
     field as they get closer to today (the JOB TITLES rule, prompt v39): the job right before the current one (the next
     one listed after it, jobs_before_current) has none of the target's field words (_field_words: 'AI' or 'Platform'
     for 'Senior AI Platform Engineer', in any of their forms, _in_field), which is asked along with other fixes, and on
-    its own when no older title has one either, also when it is the only older job. ([], False) when no job comes
-    before the current one, for a target without field words ('Senior Software Engineer') or a path that is fine.
-    Levels are fix_title_regressions' and title_growth_problems' to check."""
+    its own when no older title has one either, also when it is the only older job. For a run made since prompt v50
+    (`prompt_version`, made_since; None: a new run), whose older jobs stay in the target's field, an older job with a
+    plain title of building work ('Software Engineer': no field words, _technical) whose bullets show work in that
+    field (_field_work) is named too, for a post of building work, and asks for the pass on its own; a run saved
+    before keeps its checks. ([], False) when no job comes before the current one, for a target without field words
+    ('Senior Software Engineer') or a path that is fine. Levels are fix_title_regressions' and title_growth_problems'
+    to check."""
     targets = [title for title in target_titles(analysis) if _field_words(title)]
     field = set().union(*(_field_words(title) for title in targets))
     older = jobs_before_current(resume)  # the latest first
-    if not older or not field or _in_field(_field_words(older[0].job_title), field):
+    if not older or not field:
         return [], False
-    strong = not any(_in_field(_field_words(exp.job_title), field) for exp in older[1:])
-    company = resume.profile.companies[older[0].company_index].name
-    return [f"'{older[0].job_title}' at {company}, the job before the current one, is not in the field of "
-            f"'{targets[0]}'" + (", and no older title is either." if strong else ".")], strong
+    problems, strong = [], False
+    outside = not _in_field(_field_words(older[0].job_title), field)
+    if outside:
+        strong = not any(_in_field(_field_words(exp.job_title), field) for exp in older[1:])
+        company = resume.profile.companies[older[0].company_index].name
+        problems.append(f"'{older[0].job_title}' at {company}, the job before the current one, is not in the field of "
+                        f"'{targets[0]}'" + (", and no older title is either." if strong else "."))
+    if made_since(prompt_version, FIELD_TITLES) and _technical(targets[0]):
+        plain = [exp for exp in older if not _field_words(exp.job_title) and _technical(exp.job_title)
+                 and _field_work(exp.bullets, field)]
+        named = [f"'{exp.job_title}' at {resume.profile.companies[exp.company_index].name}" for exp in plain
+                 if not (outside and exp is older[0])]  # the job before the current one: named above already
+        if plain:
+            strong = True
+        if named:
+            problems.append(f"{', '.join(named)} {'is a plain title' if len(named) == 1 else 'are plain titles'}, "
+                            f"but {'its' if len(named) == 1 else 'their'} bullets show work in the field of "
+                            f"'{targets[0]}'.")
+    return problems, strong
 
 
 def current_job(resume: Resume) -> ResumeExperience | None:

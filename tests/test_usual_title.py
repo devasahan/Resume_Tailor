@@ -850,7 +850,7 @@ def test_a_senior_ai_developer_run_with_a_letter_keeps_the_posts_title_outside_t
     assert run["status"] == "ok" and run["retries"] == 0  # no rewrite pass
     resume = run["resume"]
     assert [exp["job_title"] for exp in resume["experience"]] == [
-        "Senior AI Engineer", "AI Engineer", "Data Engineer", "Software Engineer", "Junior Software Engineer"]
+        "Senior AI Engineer", "AI Engineer II", "AI Engineer", "Data Scientist", "Junior Data Scientist"]
     assert resume["headline"] == "Senior AI Engineer" and resume["summary"].startswith("Senior AI Engineer with ")
     assert run["analysis"]["target_role"] == "Senior AI Developer" and run["analysis"]["general_role"] == "AI Engineer"
     assert run["cover_letter"]["paragraphs"][0].startswith(
@@ -965,7 +965,7 @@ def test_the_prompt_names_the_usual_noun_of_each_field():
     assert "whatever noun the posting uses" not in text
     assert '"Backend Engineer" for "Payments Backend Engineer", "AI Engineer" for "Senior AI Developer");' in text
     assert '(for a "Senior Voice AI Engineer" or a "Senior AI Developer" post: "Senior AI Engineer")' in text
-    assert PROMPT_VERSION == "v49"
+    assert PROMPT_VERSION == "v50"
 
 
 @pytest.mark.parametrize("target,general,usual", [

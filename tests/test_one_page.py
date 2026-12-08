@@ -872,8 +872,8 @@ NOW_BULLETS = (
      "minutes for 2.3M documents."),
     "Lead the move of 14 batch scoring jobs to AWS Step Functions, cutting failed nightly runs from 23 to 4 a month.",
 )
-PLAN_TITLES = ["Senior AI Platform Engineer", "AI Platform Engineer", "Platform Engineer", "Backend Engineer",
-               "Software Engineer II", "Software Engineer", "Junior Software Engineer"]
+PLAN_TITLES = ["Senior AI Platform Engineer", "AI Platform Engineer II", "AI Platform Engineer", "Platform Engineer II",
+               "Platform Engineer", "Associate Platform Engineer", "Junior Platform Engineer"]  # in the field (v50)
 PLAN_ROWS = [["Python", "Kubernetes", "Terraform", "PostgreSQL", "AWS", "CI/CD"],
              ["GitHub Actions", "OpenTelemetry", "Docker", "Redis", "Kafka", "Grafana"],
              ["Code Review", "Mentoring", "Incident Response", "REST APIs", "pytest", "TDD"]]
