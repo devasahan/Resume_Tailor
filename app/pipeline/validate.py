@@ -1180,6 +1180,24 @@ def keyword_coverage(resume: Resume, analysis: JDAnalysis) -> Coverage:
     )
 
 
+KEYWORD_MATCH_AIM = 0.8  # a match this good or better: the Tailor page's keyword chip is green
+KEYWORD_REWRITE = 51  # prompt v51: a draft under KEYWORD_MATCH_AIM gets the rewrite pass with its missing keywords
+
+
+def keyword_gaps(resume: Resume, analysis: JDAnalysis, names: list[str] | tuple = (),
+                 prompt_version: str | None = None) -> list[str]:
+    """The job post's keywords and must-haves found nowhere in the resume, when it matches under KEYWORD_MATCH_AIM of
+    them (keyword_coverage), for a run made since prompt v51 (None: a new run; see made_since): the rewrite pass names
+    them. Never a certification (`names`, or plainly a credential): it is never worked into the text. [] when the
+    match is good enough, or for an older run."""
+    if not made_since(prompt_version, KEYWORD_REWRITE):
+        return []
+    coverage = keyword_coverage(resume, analysis)
+    if coverage.score >= KEYWORD_MATCH_AIM:
+        return []
+    return [term for term in coverage.missing if not names_certification(term, list(names))]
+
+
 SUMMARY_WORDS = (45, 60)  # the summary the prompt asks for (SUMMARY rule, prompt v45): 3 sentences, 4 lines at most
 SUMMARY_AIM = "{}-{}".format(*SUMMARY_WORDS)
 MIN_SUMMARY_WORDS = 40  # fewer words: a thin summary (thin_text_problems, ats_lint)

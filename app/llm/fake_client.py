@@ -109,6 +109,7 @@ FRAMEWORKS = {
 SKILL_ROWS = ("Core Skills", "Tools and Platforms", "Practices")  # with a Languages row first, its last two
 LANGUAGES_ROW = "Languages"
 MOST_IN_A_ROW = 9  # 27 in all, the most the prompt asks for
+DRAFT_KEYWORDS = 12  # the post's keywords a first draft lists in its skills (the rewrite pass lists them all)
 
 
 def with_related(listed: list[str]) -> list[str]:
@@ -694,6 +695,13 @@ class FakeClient(LLMClient):
         missing = [s for s in clean_skills if s.lower() not in {d.lower() for d in draft_skills}]
         changes = [{"old": skill, "new": missing.pop(0) if missing else ""}
                    for skill in draft_skills if skill.lower() not in {c.lower() for c in clean_skills}]
+        # the post's keywords the draft left out, each in place of a related tool the post does not name, the last
+        # listed first (prompt v51: in its skills row, in place of a less related item)
+        posted = {term.lower() for term in extract_keywords(ctx.get("jd", ""))}
+        wanted = [skill for skill in missing if skill.lower() in posted]
+        replaced = {change["old"].lower() for change in changes}
+        spare = [skill for skill in reversed(draft_skills) if skill.lower() not in posted | replaced]
+        changes += [{"old": old, "new": new} for old, new in zip(spare, wanted)]
         return {
             "headline": clean["headline"] if clean["headline"] != draft.get("headline") else "",
             "specialties": clean["specialties"] if clean["specialties"] != draft.get("specialties") else [],
@@ -784,7 +792,11 @@ class FakeClient(LLMClient):
         # and the current job's language when they lack it, then the related tools the work needs; for work built in
         # code the first row is 'Languages' (v44): the post's languages and SQL, then their frameworks, and the other
         # two rows the rest
-        listed = must + [term for term in keywords if term not in must] or k[:6]
+        # A first draft lists at most DRAFT_KEYWORDS of them, as a model short on room does, so a post with more
+        # keywords can be matched under 80% (12 of 16); the rewrite pass (its context holds the draft) lists them all,
+        # so a draft under 80% gets the rewrite with the missing ones named (prompt v51) and comes back matching them
+        shown_keywords = keywords if ctx.get("draft") else keywords[:DRAFT_KEYWORDS]
+        listed = must + [term for term in shown_keywords if term not in must] or k[:6]
         if language and language not in listed:
             listed = [language] + listed
         items = with_related(listed)

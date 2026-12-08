@@ -85,7 +85,7 @@ def in_ml_field(title: str) -> bool:
 # ------------------------------------------------------------------ the prompt
 def test_the_prompt_is_v50_and_keeps_older_titles_in_the_field():
     text = tailor_system("estimate")
-    assert PROMPT_VERSION == "v50"
+    assert PROMPT_VERSION == "v51"
     assert ("the jobs before that one stay in the target's field down to the oldest, at lower levels or in the "
             "field's nearest common titles") in text
     assert ('(for a "Senior Machine Learning Engineer" post: "Machine Learning Engineer", "Data Scientist", '

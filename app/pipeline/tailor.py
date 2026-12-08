@@ -74,6 +74,11 @@ log = logging.getLogger(__name__)
 # Must-have JD terms missing from the summary and bullets (absent, or only listed) that justify the one rewrite
 # pass. 1 means every required term is covered automatically; 2 roughly halves how often the rewrite runs.
 MIN_UNCOVERED_FOR_RETRY = 1
+# A draft that matches under 80% of the job post's keywords and must-haves (validate.KEYWORD_MATCH_AIM, the Tailor
+# page's green chip) gets the rewrite pass, which names at most this many of the missing ones and asks for KEYWORD_AIM
+# (prompt v51, the owner's choice)
+MAX_KEYWORDS_NAMED = 12
+KEYWORD_AIM = 0.85
 # A summary over its lines (rules.MAX_SUMMARY_LINES) is named in the rewrite pass only along with other fixes while it
 # is under this many lines; from this many on, it asks for the pass on its own. Since prompt v45 a summary may take 4
 # lines, so one over them always asks for it.
@@ -164,6 +169,39 @@ def coverage_feedback(resume: Resume, analysis: JDAnalysis) -> str | None:
         "stakeholders\" phrase), replacing weaker words so each bullet stays 15-22 words and the summary "
         f"{validate.SUMMARY_AIM} words. Do not add or remove bullets: each employer keeps exactly the number given in "
         "<employers>. Use at most two of these phrases per bullet, never as a list."
+    )
+
+
+def keyword_fix_terms(resume: Resume, analysis: JDAnalysis, names: list[str]) -> list[str]:
+    """The keywords the rewrite pass names when the draft matches under 80% of the job post's keywords and
+    must-haves (validate.keyword_gaps, prompt v51): those found nowhere in it, never a certification (`names`), and
+    not a must-have that coverage_feedback names already. At most MAX_KEYWORDS_NAMED."""
+    absent, listed_only = validate.unshown_must_haves(resume, analysis)
+    named = {term.lower() for term in absent} if len(absent) + len(listed_only) >= MIN_UNCOVERED_FOR_RETRY else set()
+    return [term for term in validate.keyword_gaps(resume, analysis, names)
+            if term.lower() not in named][:MAX_KEYWORDS_NAMED]
+
+
+def keyword_feedback(resume: Resume, analysis: JDAnalysis, names: list[str],
+                     terms: list[str] | None = None) -> str | None:
+    """Rewrite instructions when the draft matches under 80% of the job post's keywords (the owner: the AI rewrites
+    then), naming the missing ones (keyword_fix_terms, or `terms` when already found), else None. Each is worked in
+    only where the candidate's work plausibly used it, never stuffed, never a certification, never a copied
+    sentence."""
+    terms = keyword_fix_terms(resume, analysis, names) if terms is None else terms
+    if not terms:
+        return None
+    score = validate.keyword_coverage(resume, analysis).score
+    return (
+        f"The resume shows only {round(score * 100)}% of the job post's keywords; aim for "
+        f"{round(KEYWORD_AIM * 100)}% or more. These keywords are not anywhere in it yet: "
+        + ", ".join(f'"{term}"' for term in terms) + ". Work in each one that the candidate's work plausibly used, "
+        "once, where it fits naturally: a tool or method in the bullet about the work that used it, or in its skills "
+        "row in place of a less related item (through skill_changes); a broader area in the summary. Leave out any "
+        "that the candidate's jobs could not have used. Never add a certification, never copy a sentence or a run of "
+        "four words from the job description, and never list keywords in a bullet or repeat one to raise the count. "
+        f"Keep each bullet 15-22 words, the summary {validate.SUMMARY_AIM} words, and the number of bullets per "
+        "employer given in <employers>."
     )
 
 
@@ -843,6 +881,11 @@ async def run_tailor(
             coverage = coverage_feedback(value[1], value[0].jd_analysis)
             if coverage:
                 feedback.append(coverage)
+            # under 80% of the post's keywords (prompt v51): the missing ones, where the candidate's work used them
+            missing_keywords = keyword_fix_terms(value[1], value[0].jd_analysis, certification_names(value[0]))
+            keywords = keyword_feedback(value[1], value[0].jd_analysis, [], missing_keywords)
+            if keywords:
+                feedback.append(keywords)
             voice = validate.posting_voice_problems(value[1])
             if voice:
                 feedback.append(

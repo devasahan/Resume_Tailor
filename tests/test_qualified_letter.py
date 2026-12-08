@@ -285,7 +285,7 @@ def test_the_prompts_example_passes_the_letters_own_checks():
 
 
 def test_the_prompt_version_is_v50_with_the_new_letter():
-    assert prompts.PROMPT_VERSION == "v50"
+    assert prompts.PROMPT_VERSION == "v51"
 
 
 # ------------------------------------------------------------------ what the letter is written from
