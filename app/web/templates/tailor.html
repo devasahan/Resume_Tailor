@@ -471,10 +471,13 @@ async function create(withLetter, keepResume = false) {
   }
 }
 
-// Who is hiring, where the pasted job is done and what it pays, read by the AI right after a paste (or a drop), or
-// once typing stops for FACTS_WAIT_MS (not one check per key). A post changed again within FACTS_WAIT_MS of a paste is
-// checked once more (one small model call), the price of showing the company sooner
-const FACTS_MIN_CHARS = 200, FACTS_WAIT_MS = 1200, FACTS_MAX_WAIT_MS = 12000, HEAD_CHARS = 80;
+// Who is hiring, where the pasted job is done and what it pays: read by the site's rules right after a paste (or a
+// drop), or once typing stops for FACTS_WAIT_MS, and shown at once. What the rules did not find (usually the company)
+// is then looked for by the AI in one small call (the server says when it may: never with "Rules only"); its answer
+// fills only what is still empty, never a name the person typed, and only for the post it was asked about.
+const FACTS_MIN_CHARS = 200, FACTS_WAIT_MS = 1200, FACTS_MAX_WAIT_MS = 4000, HEAD_CHARS = 80;
+const LOOKING = 'Looking for the company name…';
+const FILL_LOST = 'The AI could not look for the rest this time.';
 const AT_ONCE = new Set(['insertFromPaste', 'insertFromDrop']);
 const NO_COMPANY = 'Copy the company name from the job post into the Company box, exactly as the company writes it, then press the button again.';
 const CHECK_COMPANY = 'Check the Company and Job link boxes, then press the button again.';
@@ -482,6 +485,7 @@ const MAX_LINK = 2000;  // as app/main.py MAX_JOB_LINK
 const NO_LINK = 'Paste the link of the job post into the Job link box (copy it from the address bar of the job post\'s page), then press the button again.';
 const BAD_LINK = 'The Job link box needs the web address of the job post, starting with https:// and up to 2,000 characters. Copy it from the address bar of the job post\'s page, then press the button again.';
 let factsTimer = null, factsChecked = '', factsAsked = 0, factsPending = null;
+let fillPending = null;  // the AI's look for what the rules did not find in this post, while on its way
 let postHead = '';  // the opening of the job post in the job box, as last seen
 // The Company box's name belongs to one job post: the opening of that post ('' when it was typed with no post yet,
 // so it goes with the next one), and whether the check found it (a newer answer for the same post may replace it)
@@ -497,10 +501,10 @@ function headOf(text) { return text.trim().slice(0, HEAD_CHARS); }
 function samePost(a, b) { return Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)); }
 
 // Under the Company box while it is empty: `found` is the post's company ("" when the post names none, null when
-// the check failed, undefined before any check)
+// the check failed, undefined before any check, LOOKING while the AI looks for it)
 function companyNote(found) {
   const empty = !$('#company').value.trim();
-  $('#company-note').textContent = !empty || found === undefined ? ''
+  $('#company-note').textContent = !empty || found === undefined ? '' : found === LOOKING ? LOOKING
     : found === '' ? 'This job post does not name the company: copy its name into the box, exactly as the company writes it.'
       : 'Type the company name exactly as the job post writes it.';
 }
@@ -557,6 +561,45 @@ function keepLinkWithPost() {
   $('#job-link-note').textContent = 'The job post changed, so the Job link box was emptied: paste the link of this job post.';
 }
 
+// The facts under the job box; `looking`: the AI is still looking for the missing ones
+function showFacts(facts, looking) {
+  const still = new Set(looking ? facts.missing : []);
+  const later = 'Not stated yet, still looking…';
+  const detail = facts.work_mode !== 'Not stated' && facts.work_mode_detail ? ` (${facts.work_mode_detail})` : '';
+  $('#jd-facts').replaceChildren(
+    factLine('Company', facts.company || (still.has('company') ? LOOKING : 'Not named in the job post')),
+    factLine('Work mode', still.has('work_mode') ? later : facts.work_mode + detail),
+    factLine('Salary', facts.salary || (still.has('salary') ? later : 'Not stated')),
+    facts.note ? el('p', { class: 'fact muted', text: facts.note }) : null);
+}
+
+// The Company box takes the post's company unless the person typed a name there (what the person typed wins)
+function takeCompany(facts, jd) {
+  const box = $('#company');
+  if (!box.value.trim() || companyFound) {
+    box.value = facts.company || '';
+    companyPost = headOf(jd);
+    companyFound = Boolean(box.value);
+  }
+}
+
+// An answer for this check that is still about the post on screen (a newer paste or another post wins)
+function stillAsked(asked, jd) { return asked === factsAsked && samePost(headOf($('#jd').value), headOf(jd)); }
+
+// The AI's look for what the rules did not find; `found` is the rules' answer, kept when the look fails
+async function fillFacts(jd, asked, found) {
+  let facts;
+  try {
+    facts = await api('/api/job-facts', { method: 'POST', body: { jd, fill: true } });
+  } catch (err) {
+    facts = { ...found, note: FILL_LOST };
+  }
+  if (!stillAsked(asked, jd)) return;
+  showFacts(facts, false);
+  takeCompany(facts, jd);
+  companyNote(facts.company || '');
+}
+
 // The check of this job post; the same post again (or while it is on its way) gives the same answer
 function checkFacts() {
   const jd = $('#jd').value.trim();
@@ -564,21 +607,16 @@ function checkFacts() {
   if (jd === factsChecked) return factsPending || Promise.resolve();
   factsChecked = jd;
   const asked = ++factsAsked;  // a newer paste wins over an older answer
+  fillPending = null;
   $('#jd-facts').replaceChildren(el('p', { class: 'fact muted', text: 'Checking the company, work mode and salary…' }));
   factsPending = (async () => {
     try {
       const facts = await api('/api/job-facts', { method: 'POST', body: { jd } });
-      if (asked !== factsAsked || !samePost(headOf($('#jd').value), headOf(jd))) return;  // another post by now
-      const mode = facts.work_mode + (facts.work_mode !== 'Not stated' && facts.work_mode_detail ? ` (${facts.work_mode_detail})` : '');
-      $('#jd-facts').replaceChildren(factLine('Company', facts.company || 'Not named in the job post'),
-        factLine('Work mode', mode), factLine('Salary', facts.salary || 'Not stated'));
-      const box = $('#company');
-      if (!box.value.trim() || companyFound) {  // what the person typed wins
-        box.value = facts.company || '';
-        companyPost = headOf(jd);
-        companyFound = Boolean(box.value);
-      }
-      companyNote(facts.company || '');
+      if (!stillAsked(asked, jd)) return;  // another post by now
+      showFacts(facts, facts.fill);
+      takeCompany(facts, jd);
+      companyNote(facts.company || (facts.fill && facts.missing.includes('company') ? LOOKING : ''));
+      if (facts.fill) fillPending = fillFacts(jd, asked, facts);
     } catch (err) {
       if (asked !== factsAsked) return;
       factsChecked = '';  // the next change tries again
@@ -590,8 +628,9 @@ function checkFacts() {
 }
 
 // The company the resume is made for: { company: the box, or while it is empty, this post's check (started now if
-// the short wait after typing has not passed yet, and waited for at most FACTS_MAX_WAIT_MS; "" when the post names
-// none), typed: whether the person typed in the Company or Job link box meanwhile (then they check both and press
+// the short wait after typing has not passed yet) and then the AI's look when the rules found no company, waited for
+// at most FACTS_MAX_WAIT_MS in all; "" when the post names none or the look is late),
+// typed: whether the person typed in the Company or Job link box meanwhile (then they check both and press
 // again) }.
 // While it waits, the job post cannot change (read-only, and undo waits too), so the name found is this post's.
 let waitingForCompany = false;
@@ -606,7 +645,11 @@ async function companyFor(jd) {
   for (const field of watched) field.addEventListener('input', typing);
   $('#jd').readOnly = waitingForCompany = true;
   try {
-    await Promise.race([checkFacts(), new Promise(resolve => setTimeout(resolve, FACTS_MAX_WAIT_MS))]);
+    const found = (async () => {
+      await checkFacts();
+      if (!box.value.trim() && fillPending) await fillPending;
+    })();
+    await Promise.race([found, new Promise(resolve => setTimeout(resolve, FACTS_MAX_WAIT_MS))]);
   } finally {
     $('#jd').readOnly = waitingForCompany = false;
     for (const field of watched) field.removeEventListener('input', typing);
@@ -623,13 +666,13 @@ function postChanged(event) {
   clearTimeout(factsTimer);
   const head = headOf($('#jd').value);
   if (!samePost(head, postHead)) {  // emptied, or another job post: an answer on its way is for the old one
-    factsAsked += 1; factsChecked = ''; factsPending = null;
+    factsAsked += 1; factsChecked = ''; factsPending = null; fillPending = null;
   }
   postHead = head;
   keepCompanyWithPost();
   keepLinkWithPost();
   if ($('#jd').value.trim().length < FACTS_MIN_CHARS) {  // emptied or too short: nothing to show, nothing on its way
-    factsAsked += 1; factsChecked = ''; factsPending = null;
+    factsAsked += 1; factsChecked = ''; factsPending = null; fillPending = null;
     $('#jd-facts').replaceChildren();
     return;
   }

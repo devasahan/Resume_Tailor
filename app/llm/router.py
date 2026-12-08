@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import functools
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -115,19 +115,21 @@ class Router:
         return ids
 
     # ------------------------------------------------------------------ calling
-    def _client(self, spec: ModelSpec) -> LLMClient:
+    def _client(self, spec: ModelSpec, key: str = "") -> LLMClient:
+        """`key`: the name the client is kept under, when it is not the model's (the same model with other settings)."""
         if spec.id in self.overrides:
             return self.overrides[spec.id]
-        if spec.id not in self._clients:
+        key = key or spec.id
+        if key not in self._clients:
             if spec.provider == "fake":
-                self._clients[spec.id] = FakeClient(spec)
+                self._clients[key] = FakeClient(spec)
             elif spec.provider == "anthropic":
-                self._clients[spec.id] = AnthropicClient(spec)
+                self._clients[key] = AnthropicClient(spec)
             elif spec.provider == "openai_compat":
-                self._clients[spec.id] = OpenAICompatClient(spec)
+                self._clients[key] = OpenAICompatClient(spec)
             else:
                 raise ProviderError(f"Unknown provider '{spec.provider}' for model {spec.id}")
-        return self._clients[spec.id]
+        return self._clients[key]
 
     def usable_spec(self, model_id: str) -> ModelSpec:
         try:
@@ -147,13 +149,17 @@ class Router:
             raise CostCapError(f"Daily cost cap of ${cap:.2f} reached. Raise it in Settings to continue.")
 
     async def call(
-        self, model_id: str, *, system: str, user: str, schema: dict, schema_name: str, context: dict | None = None
+        self, model_id: str, *, system: str, user: str, schema: dict, schema_name: str, context: dict | None = None,
+        light: Callable[[ModelSpec], ModelSpec] | None = None,
     ) -> tuple[LLMResult, ModelSpec]:
+        """`light`: the model's settings for this call (less thinking, a shorter answer: app/pipeline/job_facts.py
+        light_spec), with a client of its own; the model's price is the same."""
         spec = self.usable_spec(model_id)
         self.check_cost_cap()
-        result = await self._client(spec).generate_structured(
+        asked = light(spec) if light else spec
+        result = await self._client(asked, f"{spec.id} light" if light else "").generate_structured(
             system=system, user=user, schema=schema, schema_name=schema_name,
-            max_tokens=spec.max_output_tokens, context=context,
+            max_tokens=asked.max_output_tokens, context=context,
         )
         return result, spec
 

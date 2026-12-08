@@ -1,5 +1,6 @@
-"""After a job post is pasted, the AI tells who is hiring, where the job is done and what it pays (shown under the job
-box; the company fills the Company box)."""
+"""After a job post is pasted, the site's rules tell who is hiring, where the job is done and what it pays (shown under
+the job box; the company fills the Company box), and the AI looks for what they did not find (tests/test_instant_scan.py
+has the rest)."""
 import asyncio
 
 from fastapi.testclient import TestClient
@@ -18,19 +19,24 @@ ON_SITE = DUTIES + "This role is on-site in Dallas, and you will partner with re
 UNSTATED = DUTIES + "You will partner with remote teams across time zones. We raised a $50M Series B last year."
 
 
-def facts(client, jd):
-    return client.post("/api/job-facts", json={"jd": jd})
+def facts(client, jd, fill=False):
+    return client.post("/api/job-facts", json={"jd": jd, "fill": fill})
+
+
+def four(response) -> dict:
+    """The facts themselves, without what says where each came from."""
+    return {key: response.json()[key] for key in ("company", "work_mode", "work_mode_detail", "salary")}
 
 
 def test_the_work_mode_and_salary_are_read_from_the_post(client):
-    assert facts(client, HYBRID).json() == {"company": "", "work_mode": "Hybrid",
-                                            "work_mode_detail": "3 days a week in our Austin office",
-                                            "salary": "$140,000 - $180,000 per year"}
-    assert facts(client, REMOTE).json() == {"company": "", "work_mode": "Remote", "work_mode_detail": "",
-                                            "salary": "$60 - $75 per hour"}
+    assert four(facts(client, HYBRID)) == {"company": "", "work_mode": "Hybrid",
+                                           "work_mode_detail": "3 days a week in our Austin office",
+                                           "salary": "$140,000 - $180,000 per year"}
+    assert four(facts(client, REMOTE)) == {"company": "", "work_mode": "Remote", "work_mode_detail": "US only",
+                                           "salary": "$60 - $75 per hour"}
     assert facts(client, ON_SITE).json()["work_mode"] == "On-site"  # 'remote teams' does not make it remote
-    assert facts(client, UNSTATED).json() == {"company": "", "work_mode": "Not stated", "work_mode_detail": "",
-                                              "salary": ""}
+    assert four(facts(client, UNSTATED)) == {"company": "", "work_mode": "Not stated", "work_mode_detail": "",
+                                             "salary": ""}
 
 
 def test_the_hiring_company_is_read_from_the_post(client):
@@ -72,9 +78,10 @@ class Counting(LLMClient):
 
 def test_the_same_post_twice_costs_one_call_and_the_call_is_recorded(client):
     app = client.app
+    client.put("/api/settings", json={"parser_model": None})  # Automatic: the AI looks for the missing company
     counting = Counting(FakeClient(app.state.registry.get("demo-concise")))
     app.state.router.overrides["demo-concise"] = counting
-    first, again = facts(client, HYBRID).json(), facts(client, "  " + HYBRID + "\n").json()
+    first, again = facts(client, HYBRID, fill=True).json(), facts(client, "  " + HYBRID + "\n", fill=True).json()
     assert first == again and counting.calls == 1  # pasted again: answered from memory
     runs = [run for run in app.state.db.list_runs() if run["task"] == "job_facts"]
     assert len(runs) == 1 and runs[0]["input_tokens"] > 0  # counted by the daily cost cap like any model call
@@ -86,18 +93,24 @@ class Slow(LLMClient):
 
 
 def test_a_slow_check_gives_up_soon(client, monkeypatch):
+    """The rules' answer stays, with a note."""
+    client.put("/api/settings", json={"parser_model": None})
     client.app.state.router.overrides["demo-concise"] = Slow()
-    monkeypatch.setattr(job_facts, "FACTS_TIMEOUT_SECONDS", 0.2)
-    response = facts(client, REMOTE)
-    assert response.status_code == 504 and "took too long" in response.json()["detail"]
+    monkeypatch.setattr(job_facts, "FILL_TIMEOUT_SECONDS", 0.2)
+    response = facts(client, REMOTE, fill=True)
+    assert response.status_code == 200 and "took too long" in response.json()["note"]
+    assert response.json()["salary"] == "$60 - $75 per hour"
 
 
 def test_the_daily_limit_stops_the_check(client, user_client):
-    client.put("/api/settings", json={"daily_cost_cap_usd": 0.0001})
+    """It stops the AI's look; the rules, which cost nothing, still answer."""
+    client.put("/api/settings", json={"daily_cost_cap_usd": 0.0001, "parser_model": None})
     client.app.state.db.save_run(TailorResult(requested_model="m", cost_usd=1), None, "")
-    refused = facts(user_client, ON_SITE)
-    assert refused.status_code == 429 and refused.json()["detail"] == "Today's limit for this site has been reached. Try again tomorrow."
-    assert "Settings" in facts(client, ON_SITE).json()["detail"]  # the admin sees how to raise it
+    refused = facts(user_client, ON_SITE, fill=True)
+    assert refused.status_code == 200
+    assert refused.json()["note"] == "Today's limit for this site has been reached. Try again tomorrow."
+    assert refused.json()["work_mode"] == "On-site"
+    assert "Settings" in facts(client, ON_SITE, fill=True).json()["note"]  # the admin sees how to raise it
 
 
 def test_the_prompt_reads_only_what_the_post_states():

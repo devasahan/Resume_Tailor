@@ -38,6 +38,7 @@ from .parsing.certificates import (
     read_certificate_files,
 )
 from .parsing.heuristic import MAX_OWN_CERTIFICATIONS, read_certification_list
+from .parsing.job_post import missing_fields, read_job_facts
 from .parsing.resume_parser import (
     MAX_BYTES,
     extract_text,
@@ -49,7 +50,7 @@ from .pipeline import validate
 from .pipeline.facts import is_expired, parse_point
 from .pipeline.fit import saved_resume_pdf, saved_style
 from .pipeline.generate import GenerationFailed
-from .pipeline.job_facts import check_job_facts
+from .pipeline.job_facts import fill_job_facts, fill_model
 from .pipeline.page_fit import pages_word, refitted_notes
 from .pipeline.tailor import (
     analysis_terms,
@@ -82,6 +83,7 @@ from .schemas import (
     Education,
     ExperienceOut,
     FitStyle,
+    JobFacts,
     Profile,
     Resume,
     ResumeExperience,
@@ -112,9 +114,13 @@ DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 # ------------------------------------------------------------------ request bodies
 class JobFactsRequest(BaseModel):
     jd: str = Field(min_length=40, max_length=20000)
+    fill: bool = False  # also ask the AI for the fields the rules did not find
 
 
-FACTS_CACHE_SIZE = 200  # answers kept by job-post text, so pasting the same post again costs nothing
+FACTS_CACHE_SIZE = 200  # the AI's answers kept by job-post text, so pasting the same post again costs nothing
+FACT_FIELDS = ("company", "work_mode", "salary")
+FILL_FAILED = "The AI could not look for the rest this time."
+FILL_SLOW = "The AI took too long to look for the rest."
 
 # The contact's links: the Profile page's Links box edits them and the Tailor page's tick boxes choose which ones a
 # resume prints (the admin's only, for now), by these names, in the order they are printed
@@ -1488,25 +1494,50 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
 
     @app.post("/api/job-facts")
     async def api_job_facts(body: JobFactsRequest, user: auth.User = Depends(current_user)):
-        """Where the pasted job is done and what it pays, as the AI reads the job post (shown under the job box)."""
-        key = hashlib.sha256(body.jd.strip().encode("utf-8")).hexdigest()
-        if key in facts_cache:
-            facts_cache.move_to_end(key)
-            return facts_cache[key]
-        try:
-            facts = await check_job_facts(router, db, body.jd, user_id=user.id)
-        except LookupError as exc:
-            raise HTTPException(422, str(exc) if user.is_admin else public_error(str(exc))) from exc
-        except CostCapError as exc:
-            raise HTTPException(429, str(exc) if user.is_admin else public_error(str(exc))) from exc
-        except TimeoutError as exc:
-            raise HTTPException(504, "The check took too long. Try again in a minute.") from exc
-        except (GenerationFailed, LLMError) as exc:
-            raise HTTPException(502, "The check did not work this time. Try again in a minute.") from exc
-        facts_cache[key] = facts.model_dump()
-        while len(facts_cache) > FACTS_CACHE_SIZE:
-            facts_cache.popitem(last=False)
-        return facts_cache[key]
+        """Who is hiring, where the pasted job is done and what it pays (shown under the job box), as the rules read
+        the post, at once and for free. `from_rules` names the fields they found, `missing` the others; `fill` says
+        whether the AI may look for those. With `fill: true` it does, in one small call (never with "Rules only"):
+        it fills only the missing fields, the rules' answers stay. A failed or slow call gives the rules' answer with
+        a short `note`."""
+        found = read_job_facts(body.jd)
+        from_rules = [name for name in FACT_FIELDS if name not in missing_fields(found)]
+        answer = {**found.model_dump(), "from_rules": from_rules, "from_ai": [], "note": ""}
+        can_fill = len(from_rules) < len(FACT_FIELDS) and fill_model(router) is not None
+        if body.fill and can_fill:
+            key = hashlib.sha256(body.jd.strip().encode("utf-8")).hexdigest()
+            ai = facts_cache.get(key)
+            if ai is not None:
+                facts_cache.move_to_end(key)
+            else:
+                try:
+                    ai = (await fill_job_facts(router, db, body.jd, user_id=user.id)).model_dump()
+                except LookupError:
+                    pass  # Settings changed meanwhile: the rules' answer stands
+                except CostCapError as exc:
+                    answer["note"] = str(exc) if user.is_admin else public_error(str(exc))
+                except TimeoutError:
+                    answer["note"] = FILL_SLOW
+                except (GenerationFailed, LLMError):
+                    answer["note"] = FILL_FAILED
+                if ai is not None:
+                    facts_cache[key] = ai
+                    while len(facts_cache) > FACTS_CACHE_SIZE:
+                        facts_cache.popitem(last=False)
+            if ai is not None:
+                filled = JobFacts.model_validate(ai)
+                if "company" not in from_rules and filled.company:
+                    answer["company"] = filled.company
+                    answer["from_ai"].append("company")
+                if "work_mode" not in from_rules and filled.work_mode != "Not stated":
+                    answer["work_mode"], answer["work_mode_detail"] = filled.work_mode, filled.work_mode_detail
+                    answer["from_ai"].append("work_mode")
+                if "salary" not in from_rules and filled.salary:
+                    answer["salary"] = filled.salary
+                    answer["from_ai"].append("salary")
+            can_fill = False  # asked once: the page does not ask again
+        answer["missing"] = [name for name in FACT_FIELDS if name not in from_rules + answer["from_ai"]]
+        answer["fill"] = can_fill
+        return answer
 
     # ------------------------------------------------------------------ tailor
     @app.post("/api/tailor")

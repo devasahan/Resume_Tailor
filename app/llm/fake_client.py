@@ -37,6 +37,7 @@ import os
 import re
 
 from ..parsing.heuristic import parse_resume_text
+from ..parsing.job_post import read_company, read_job_facts
 from ..pipeline import languages, tense
 from ..pipeline.facts import experience_months, is_current, is_expired, years_phrase
 from ..pipeline.notes import clean_notes
@@ -58,6 +59,7 @@ VOCAB = [
     "Pandas", "TensorFlow", "PyTorch", "Hadoop", "Looker", "HubSpot", "Zendesk", "QuickBooks", "GAAP",
     "SEO", "Copywriting",
 ]
+_VOCAB_SET = frozenset(VOCAB)  # keywords the demo never takes for a company name
 GENERIC = ["Communication", "Problem Solving", "Collaboration", "Documentation", "Process Improvement",
            "Stakeholder Management", "Planning", "Reporting"]
 # The related tools, platforms and methods the demo lists after the posting's terms (prompt v43): what the work around
@@ -183,32 +185,10 @@ def post_industry(jd: str) -> str:
     return next((name for name, words in INDUSTRIES if re.search(rf"\b(?:{words})\b", jd, re.IGNORECASE)), "")
 
 
-# The work mode and pay a job post states, read with plain patterns (a real model understands any wording)
-HYBRID_RE = re.compile(r"\bhybrid\b", re.IGNORECASE)
-REMOTE_RE = re.compile(r"\bremote\b(?![- ](?:teams?|customers?|colleagues|users|clients|partners)\b)", re.IGNORECASE)
-ONSITE_RE = re.compile(r"\bon-?site\b|\bin[- ]office\b|\bin the office\b", re.IGNORECASE)
-OFFICE_DAYS_RE = re.compile(r"\b(?:\d|one|two|three|four)\s+days?\s+(?:a|per)\s+week\b[^.;\n]{0,24}", re.IGNORECASE)
-_AMOUNT = r"\d[\d,]*(?:\.\d+)?(?:\s?[kK])?(?!\w)"  # 140,000 or 120k, never the 50 of "$50M"
-_PERIOD = r"\s*(?:per|a|an|/)\s*(?:year|yr|annum|hour|hr)\b"
-SALARY_RE = re.compile(  # a range ("$140,000 - $180,000"), or one amount with its period ("$65 an hour")
-    rf"[$£€]\s?{_AMOUNT}\s?(?:-|–|to)\s?[$£€]?\s?{_AMOUNT}(?:{_PERIOD})?|[$£€]\s?{_AMOUNT}{_PERIOD}"
-)
-
-
 def job_facts(jd: str) -> dict:
-    """{company, work_mode, work_mode_detail, salary} from plain patterns: hybrid before remote before on-site."""
-    if HYBRID_RE.search(jd):
-        mode = "Hybrid"
-    elif REMOTE_RE.search(jd):
-        mode = "Remote"
-    elif ONSITE_RE.search(jd):
-        mode = "On-site"
-    else:
-        mode = "Not stated"
-    days = OFFICE_DAYS_RE.search(jd) if mode == "Hybrid" else None
-    pay = SALARY_RE.search(jd)
-    return {"company": guess_company(jd), "work_mode": mode, "work_mode_detail": days.group(0).strip() if days else "",
-            "salary": pay.group(0).strip(" .,") if pay else ""}
+    """{company, work_mode, work_mode_detail, salary}: the site's own rules (app/parsing/job_post.py), as a real model
+    would answer them for a plain post."""
+    return read_job_facts(jd, skip=_VOCAB_SET).model_dump()
 
 
 # Each job's first bullet with estimated figures: the job's biggest win, with its size and its result. The result is
@@ -251,11 +231,6 @@ LANGUAGE_BULLETS = [  # (an older job's form, as the summary quotes it; the curr
 ]
 ABOVE_SENIOR = ("Principal", "Lead", "Staff")  # levels the demo steps down from through Senior
 SCOPES = ["implemented", "built", "designed", "owned", "led"]
-COMPANY_RE = re.compile(
-    r"(?:\bCompany:[ \t]*|\bAbout[ \t]+|\bJoin[ \t]+|\bat[ \t]+)"
-    r"([A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*(?:[ \t]+[A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*){0,3})"
-)
-
 CONCISE = [  # 15-22 words, each with its result, in the past tense at every job (v46); one ends with a "so ..." clause
     "Migrated legacy {k1} jobs to a versioned setup, running old and new side by side until the results matched.",
     (("Streamlined {k3} reporting with a shared, automated pipeline, letting managers see current numbers each morning "
@@ -392,12 +367,9 @@ def first_project(notes: str) -> str:
 
 
 def guess_company(jd: str) -> str:
-    """'... at Stripe', 'About Acme Corp', 'Company: Globex' -> the name; '' when the JD names none."""
-    for match in COMPANY_RE.finditer(jd):
-        name = match.group(1).strip(" .,'-")
-        if name and name.split()[0] not in STOP and name not in VOCAB:
-            return name
-    return ""
+    """'... at Stripe', 'About Acme Corp', 'Company: Globex' -> the name; '' when the JD names none (the site's rules,
+    app/parsing/job_post.py read_company)."""
+    return read_company(jd, skip=_VOCAB_SET)
 
 
 def fits_era(term: str, index: int, end: str) -> bool:
