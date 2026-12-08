@@ -33,7 +33,11 @@ class ModelSpec:
         return self.provider == "fake" or bool(self.api_key())
 
     def cost(self, usage: Usage) -> float:
-        return usage.input_tokens * self.price_in / 1e6 + usage.output_tokens * self.price_out / 1e6
+        """What a call costs: a prompt token read from the provider's prompt cache at a tenth of the price, one written
+        to it at 1.25 times (Anthropic's prices), every other prompt token and every output token at full price."""
+        plain = usage.input_tokens - usage.cache_write_tokens - usage.cache_read_tokens
+        prompt = plain + 1.25 * usage.cache_write_tokens + 0.1 * usage.cache_read_tokens
+        return prompt * self.price_in / 1e6 + usage.output_tokens * self.price_out / 1e6
 
     @property
     def max_output_tokens(self) -> int:

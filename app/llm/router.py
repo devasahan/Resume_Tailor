@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import functools
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,6 +19,7 @@ from .fake_client import FakeClient
 from .openai_compat_client import OpenAICompatClient
 from .registry import ModelSpec, Registry
 
+log = logging.getLogger(__name__)
 # (router, its Settings as read once) inside a keep_settings block: asyncio tasks and asyncio.to_thread copy it
 _KEPT: ContextVar[tuple[Router, dict] | None] = ContextVar("kept_settings", default=None)
 CHECK_SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"],
@@ -148,14 +150,22 @@ class Router:
         if cap > 0 and self.db.cost_today() + extra >= cap:
             raise CostCapError(f"Daily cost cap of ${cap:.2f} reached. Raise it in Settings to continue.")
 
+    async def warm(self, model_id: str) -> None:
+        """Open the model's connection ahead of its first call (LLMClient.warm); never raises."""
+        try:
+            await self._client(self.usable_spec(model_id)).warm()
+        except Exception as exc:  # noqa: BLE001 - no key, a model that cannot be used: the call itself says so
+            log.debug("%s: not warmed: %s", model_id, exc)
+
     async def call(
         self, model_id: str, *, system: str, user: str, schema: dict, schema_name: str, context: dict | None = None,
-        light: Callable[[ModelSpec], ModelSpec] | None = None,
+        light: Callable[[ModelSpec], ModelSpec] | None = None, pending_cost: float = 0.0,
     ) -> tuple[LLMResult, ModelSpec]:
         """`light`: the model's settings for this call (less thinking, a shorter answer: app/pipeline/job_facts.py
-        light_spec), with a client of its own; the model's price is the same."""
+        light_spec), with a client of its own; the model's price is the same. `pending_cost`: spent but not saved yet
+        (a cover letter written inside its resume's job: the draft's cost), which the daily cost cap counts too."""
         spec = self.usable_spec(model_id)
-        self.check_cost_cap()
+        self.check_cost_cap(pending_cost)
         asked = light(spec) if light else spec
         result = await self._client(asked, f"{spec.id} light" if light else "").generate_structured(
             system=system, user=user, schema=schema, schema_name=schema_name,

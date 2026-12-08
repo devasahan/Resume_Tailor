@@ -43,9 +43,11 @@ class CostCapError(LLMError):
 
 @dataclass
 class Usage:
-    input_tokens: int = 0
+    input_tokens: int = 0  # every prompt token, cached ones included
     output_tokens: int = 0  # billed output, thinking included
     thinking_tokens: int = 0  # of which thinking, when the provider says (0 when it does not)
+    cache_write_tokens: int = 0  # of the prompt tokens, written to the provider's prompt cache (billed at 1.25 times)
+    cache_read_tokens: int = 0  # of the prompt tokens, read from it (billed at a tenth)
 
 
 @dataclass
@@ -69,3 +71,8 @@ class LLMClient(ABC):
         context: dict | None = None,  # only the offline demo provider reads this
     ) -> LLMResult:
         """Return one JSON object that follows `schema`."""
+
+    async def warm(self) -> None:
+        """Open the connection the next call will use, without asking the model anything (a run calls it during its
+        setup, so the draft's request does not wait for the connection). Never raises; most clients have nothing to
+        do."""

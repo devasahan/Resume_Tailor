@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from urllib.parse import urlsplit
 
@@ -29,6 +30,8 @@ from .base import (
 )
 from .registry import ModelSpec
 from .schema import extract_json
+
+log = logging.getLogger(__name__)
 
 TRANSIENT = {408, 409, 429, 500, 502, 503, 504}
 KEY_ERROR_MARKERS = ("api key not valid", "api_key_invalid", "missing or invalid authorization", "invalid api key",
@@ -104,6 +107,7 @@ RETRY_DELAYS = (1.5, 4.0)  # network errors, rate limits (429) and other short h
 BUSY = {500, 502, 503, 504}
 # A model may think for minutes before it answers; a host that cannot be reached at all is reported much sooner.
 TIMEOUT = httpx.Timeout(240.0, connect=15.0)
+WARM_TIMEOUT = httpx.Timeout(10.0)  # opening the connection during setup (OpenAICompatClient.warm)
 
 
 class OpenAICompatClient(LLMClient):
@@ -182,6 +186,23 @@ class OpenAICompatClient(LLMClient):
             self._http = httpx.AsyncClient(transport=self._transport, timeout=TIMEOUT)
             self._http_loop = loop
         return self._http
+
+    async def warm(self) -> None:
+        """Open this model's connection (TCP and TLS, through the host's proxy) during a run's setup, so the draft's
+        request reuses it instead of waiting for it: a HEAD request to the API's address, with no key and no model
+        asked, so nothing is billed. Its answer (often 404) does not matter, nor does a failure: the call then opens
+        its own connection as before. A connection idle for more than 5 s is closed, so this is worth it only right
+        before a call. A client given its own transport (tests) has no connection to open."""
+        if self._transport is not None:
+            return
+        http = self._client()
+        try:
+            await http.head(self.spec.base_url, timeout=WARM_TIMEOUT)
+        except asyncio.CancelledError:  # the run ended first: a pool whose connection was left half-open is dropped
+            self._forget_pool(http)
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed warm-up changes nothing
+            log.debug("%s: opening the connection ahead of the call failed: %s", self.spec.label, exc)
 
     def _forget_pool(self, http: httpx.AsyncClient) -> None:
         """A call was stopped part-way (the time limit, or its job was cancelled): the next call starts a new pool.

@@ -197,7 +197,7 @@ def test_a_run_reads_the_settings_once_and_todays_spend_at_each_call(router, db,
     result = tailored(router, db, profile, model="claude-sonnet-5-5", cover_letter=True)
     assert result.status == "ok" and result.cover_letter is not None and calls[-1] == "cover_letter"
     assert reads[0] == 1
-    assert spend[0] == len(calls) + 1  # before each call, and the letter's check with the draft's cost not yet saved
+    assert spend[0] == len(calls)  # once before each call: the letter's counts the draft's cost not yet saved
 
 
 def test_a_tailoring_request_and_its_job_read_the_settings_once(client, monkeypatch):

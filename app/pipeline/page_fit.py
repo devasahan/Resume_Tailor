@@ -41,6 +41,8 @@ from __future__ import annotations
 
 import math
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -231,9 +233,33 @@ def plan_pages(profile: Profile, paper: str = "Letter", today: date | None = Non
     short career gets every job's own cap (plan_caps). `relevance` (job_relevance) decides between older jobs otherwise
     equal on one page. The style to lay a run out at follows from the plan (plan_style). Cached per profile, paper, day
     and relevance (compare mode asks once per model for the same profile and posting)."""
-    key = profile.model_dump_json(exclude={"companies": {"__all__": {"projects"}}})  # notes take no room
-    pages, counts = _plan(key, paper, today or date.today(), tuple(relevance))
+    key = _plan_key(profile, paper, today, relevance)
+    pages, counts = _plan(*key)
+    with _PLANNED_LOCK:  # the keys the cache now holds, in its own order: the one just asked for is the newest
+        _PLANNED[key] = None
+        _PLANNED.move_to_end(key)
+        while len(_PLANNED) > PLAN_CACHE_SIZE:
+            _PLANNED.popitem(last=False)
     return pages, list(counts)
+
+
+PLAN_CACHE_SIZE = 64
+_PLANNED: OrderedDict[tuple, None] = OrderedDict()  # what plan_pages' cache holds (plan_is_cached)
+_PLANNED_LOCK = threading.Lock()
+
+
+def _plan_key(profile: Profile, paper: str, today: date | None, relevance: tuple[float, ...] | list[float]) -> tuple:
+    notes_out = profile.model_dump_json(exclude={"companies": {"__all__": {"projects"}}})  # notes take no room
+    return notes_out, paper, today or date.today(), tuple(relevance)
+
+
+def plan_is_cached(profile: Profile, paper: str = "Letter", today: date | None = None,
+                   relevance: tuple[float, ...] = ()) -> bool:
+    """Whether plan_pages has this plan in its cache, so it answers at once: a run then asks for it without a worker
+    thread, which on a busy host can take longer to start than the answer takes."""
+    key = _plan_key(profile, paper, today, relevance)
+    with _PLANNED_LOCK:
+        return key in _PLANNED
 
 
 def _fewest(count: int, fits: Callable[[int], bool]) -> int:
@@ -285,7 +311,7 @@ def two_page_plan(profile: Profile, paper: str = "Letter", today: date | None = 
                            <= TWO_PAGES))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=PLAN_CACHE_SIZE)
 def _plan(profile_json: str, paper: str, today: date, relevance: tuple[float, ...]) -> tuple[int, tuple[int, ...]]:
     profile = Profile.model_validate_json(profile_json)
     if len(profile.companies) >= TWO_PAGE_JOBS:

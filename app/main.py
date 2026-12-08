@@ -1587,9 +1587,16 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         job = db.get_job(job_id, user.id) if len(job_id) <= 64 else None
         if job is None:
             raise HTTPException(404, "Not found.")
-        if job["status"] == "running" and job_id in running:
-            await asyncio.wait({running[job_id]}, timeout=JOB_POLL_WAIT_SECONDS)
+        task = running.get(job_id) if job["status"] == "running" else None
+        if task is not None:
+            await asyncio.wait({task}, timeout=JOB_POLL_WAIT_SECONDS)
             job = db.get_job(job_id, user.id) or job
+            # it ended during this check: its run is answered from memory, as answer_soon does, not read back from
+            # the database (the job, read again just now, is this user's and names that run)
+            if (job["status"] == "done" and not job["error"] and task.done() and not task.cancelled()
+                    and task.exception() is None and job["run_id"] is not None
+                    and task.result().run_id == job["run_id"]):
+                return viewed(task.result(), user)
         if job["status"] == "running":
             lost = auth.utc(auth.now_utc() - timedelta(seconds=JOB_LOST_SECONDS))
             if job_id in running or max(job["created_at"], job["beat_at"]) >= lost:

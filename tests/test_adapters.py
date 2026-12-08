@@ -237,7 +237,8 @@ def test_anthropic_request_uses_structured_output_and_fallback():
     assert kind == "beta" and kwargs["betas"] == [FALLBACK_BETA] and kwargs["fallbacks"] == "default"
     assert kwargs["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}}
     assert kwargs["thinking"] == {"type": "adaptive"}
-    assert kwargs["max_tokens"] == 500 and kwargs["system"] == "sys"
+    assert kwargs["max_tokens"] == 500  # the system prompt, cached for the rewrite pass and the next run
+    assert kwargs["system"] == [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
     assert "temperature" not in kwargs and "tool_choice" not in kwargs  # both rejected by Sonnet 5.5
     assert kwargs["messages"] == [{"role": "user", "content": "usr"}]  # no assistant prefill
     assert result.data == {"a": 2} and result.usage.input_tokens == 100 and result.served_model == "claude-sonnet-5-5"

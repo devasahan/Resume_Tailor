@@ -259,6 +259,7 @@ async def generate_validated(
     switch_after: float | None = None,
     last_after: float | None = None,
     busy_give_up: float | None = None,
+    pending_cost: float = 0.0,
 ) -> Outcome[T]:
     """Try each model in turn. Per model: up to 2 attempts, the second one told what was wrong.
 
@@ -281,6 +282,7 @@ async def generate_validated(
     the error then starts with a plain summary (failure_text). A model whose API key's quota
     is used up rests (QUOTA_REST_SECONDS): it is skipped while another model follows it (the last model is always
     tried). A slow or busy model never rests: the next run tries it first again.
+    `pending_cost`: spent but not saved yet, which the daily cost cap counts at each call (Router.call).
     """
     out = outcome or Outcome()
     first = Ask(user, schema, schema_name, parse, context)
@@ -333,7 +335,7 @@ async def generate_validated(
                 try:
                     call = router.call(
                         model_id, system=system, user=ask.user, schema=ask.schema, schema_name=ask.schema_name,
-                        context=ask.context,
+                        context=ask.context, **({"pending_cost": pending_cost} if pending_cost > 0 else {}),
                     )
                     # a follow-up: the time left before the deadline, else (no time limit, or a required fix) the
                     # model's longest wait, so no call is ever waited for without an end
