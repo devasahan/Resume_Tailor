@@ -11,6 +11,7 @@ is reached). Taylor Quinn and every certificate number and date here are invente
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import shutil
@@ -1431,10 +1432,13 @@ class Answer(LLMClient):
     `rows`, or as the demo model answers when `rows` is None (the rules); `error` is raised instead. Counts the calls
     and the most calls in flight at once."""
 
-    def __init__(self, client, rows: list[dict] | None, error: Exception | None = None, pause: float = 0.0):
+    def __init__(self, client, rows: list[dict] | None, error: Exception | None = None, pause: float = 0.0,
+                 together: int = 0):
         self.inner = FakeClient(client.app.state.registry.get(DEMO))
         self.rows, self.error, self.pause = rows, error, pause
+        self.together = together  # each call waits (up to 5 s) until this many are in flight: no race on a busy machine
         self.calls = self.flying = self.most = 0
+        self.all_in = asyncio.Event()
         client.app.state.router.overrides[DEMO] = self
 
     async def generate_structured(self, **kwargs) -> LLMResult:
@@ -1442,6 +1446,11 @@ class Answer(LLMClient):
         self.flying += 1
         self.most = max(self.most, self.flying)
         try:
+            if self.together:
+                if self.flying >= self.together:
+                    self.all_in.set()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.all_in.wait(), 5)
             await asyncio.sleep(self.pause)
             if self.error is not None:
                 raise self.error
@@ -1588,7 +1597,7 @@ def test_each_files_reading_is_recorded_as_a_cost(client, monkeypatch):
     monkeypatch.setenv(PRICED.key_env, "placeholder-not-a-key")
     db = client.app.state.db
     db.set_settings({"parser_model": PRICED.id})
-    model = Answer(client, rows=None, pause=0.2)
+    model = Answer(client, rows=None, pause=0.2, together=3)
     client.app.state.router.overrides[PRICED.id] = model
     data = answer(client, resume_id, [("aws.pdf", AWS_PDF), ("scrum.pdf", SCRUM_PDF), ("pmi.pdf", LAYOUTS["pmi"][0])])
     assert data["method"] == f"model:{PRICED.id}" and len(data["lines"]) == 3
