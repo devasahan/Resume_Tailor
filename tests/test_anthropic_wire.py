@@ -80,7 +80,8 @@ def test_request_on_the_wire_without_fallback(server):
     result = call(make_client(server, effort="low", refusal_fallback=False))
     sent = server["seen"][0]
     body = sent["body"]
-    assert body["model"] == "claude-sonnet-5-5" and body["max_tokens"] == 1234 and body["system"] == "sys"
+    assert body["model"] == "claude-sonnet-5-5" and body["max_tokens"] == 1234
+    assert body["system"] == [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
     assert body["messages"] == [{"role": "user", "content": "usr"}]
     assert body["thinking"] == {"type": "adaptive"}
     assert body["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}}

@@ -71,11 +71,17 @@ async function api(path, { method = 'GET', body = null, form = null } = {}) {
 async function finished(data, onWait) {
   const started = Date.now();
   let failingSince = null, failures = 0, lastError = null;
+  let pause = 50;  // the request that started the job was held open while it ran
   while (data && data.job && data.status === 'running') {
     if (onWait) onWait(Date.now() - started, lastError);
-    await new Promise(resolve => setTimeout(resolve, 500));  // the server holds each check open while the job runs
+    // The server holds each check open while the job runs (on the host the job moves only while a request is open),
+    // so after a check it held, the next one goes out almost at once. A check answered at once (the job runs in
+    // another server process) or a failed one (a proxy error page) waits half a second, so the page never floods it.
+    await new Promise(resolve => setTimeout(resolve, lastError ? 500 : pause));
+    const asked = Date.now();
     try {
       data = await api(`/api/jobs/${encodeURIComponent(data.job)}`);
+      pause = Date.now() - asked >= 1000 ? 50 : 500;
       failingSince = null; failures = 0; lastError = null;
     } catch (err) {
       if (!err.transient) throw err;

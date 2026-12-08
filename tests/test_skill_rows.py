@@ -137,7 +137,7 @@ def test_the_prompt_asks_for_three_full_rows_of_about_24_skills():
     assert ("and that the skills fill 3 rows of about 8 short names, the Languages row first for work built in code: "
             "the JD's most important skills first, then the related tools the work in the bullets needs.") in text
     assert "a must-have listed only in SKILLS does not count" in text  # unchanged: a listed skill is not shown
-    assert PROMPT_VERSION == "v50"
+    assert PROMPT_VERSION == "v51"
 
 
 def test_the_prompt_asks_for_a_languages_row_first_and_short_names():
@@ -166,7 +166,7 @@ def test_the_prompt_asks_for_a_languages_row_first_and_short_names():
     assert ("Every item is something a person uses or does: a language, tool, platform or method (for example "
             "Test-Driven Development, Pair Programming)") in text  # the rest of the rule word for word
     assert "ATS WORDING: an ATS matches words, not meaning." in text  # the rule it points to
-    assert PROMPT_VERSION == "v50"
+    assert PROMPT_VERSION == "v51"
 
 
 def test_the_readme_says_the_posts_skills_come_first_in_each_row():
@@ -475,7 +475,7 @@ def test_a_demo_run_fills_3_rows_with_about_24_skills_and_keeps_its_page(router,
     assert [exp.bullets for exp in result.resume.experience] == [exp.bullets for exp in old.resume.experience]
     assert (result.resume.summary, result.resume.headline, result.pages, result.retries, result.style) == (
         old.resume.summary, old.resume.headline, old.pages, old.retries, old.style)
-    assert result.prompt_version == "v50"
+    assert result.prompt_version == "v51"
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
@@ -508,6 +508,12 @@ AZURE = ["Azure Kubernetes Service", "Azure Functions", "Azure Cosmos DB", "Azur
          "Azure DevOps", "Azure Container Apps"]
 
 
+def no_keyword_rewrite(monkeypatch):
+    """Rows of cloud names match few of the post's keywords, which since prompt v51 asks for the rewrite pass
+    (tests/test_keyword_match.py): these tests are about the rows, so that rewrite is left out."""
+    monkeypatch.setattr(validate, "KEYWORD_MATCH_AIM", 0.0)
+
+
 class LongRows(LLMClient):
     """The demo model, but its skills are 3 rows far too long for one line, as a model may still write them."""
 
@@ -524,8 +530,10 @@ class LongRows(LLMClient):
 
 
 @pytest.mark.parametrize("paper,spelling", [("Letter", "us"), ("A4", "eu")])
-def test_a_models_rows_too_long_for_the_runs_paper_keep_one_line_each(router, db, registry, paper, spelling):
+def test_a_models_rows_too_long_for_the_runs_paper_keep_one_line_each(router, db, registry, paper, spelling,
+                                                                      monkeypatch):
     """build() measures each row on the run's own paper (A4 is narrower than Letter) and names what it left out."""
+    no_keyword_rewrite(monkeypatch)
     db.set_settings({"paper_size": paper})
     router.overrides["demo-concise"] = LongRows(FakeClient(registry.get("demo-concise")))
     result = asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=PYTHON_POST,
@@ -894,7 +902,9 @@ class LongRowsToRewrite(LongRows):
         return result
 
 
-def test_the_notes_name_the_skills_cut_for_room_after_the_rewrite_pass(router, db, registry):
+def test_the_notes_name_the_skills_cut_for_room_after_the_rewrite_pass(router, db, registry, monkeypatch):
+    no_keyword_rewrite(monkeypatch)
+
     def run(client: LLMClient):
         router.overrides["demo-concise"] = client
         return asyncio.run(run_tailor(router, db, profile=person(), profile_id=None, jd=PYTHON_POST,
@@ -1382,7 +1392,7 @@ def test_a_demo_run_prints_the_languages_row_first_each_row_on_one_line(router, 
     items = [item for group in result.resume.skills for item in group.skills]
     assert not [item for item in items if rules._concept(item)] and len(items) >= 18
     assert not any(note.startswith("Skills:") for note in result.notes)  # each row filled, nothing cut
-    assert result.prompt_version == "v50"
+    assert result.prompt_version == "v51"
 
 
 class OwnerLikeRows(LLMClient):

@@ -810,4 +810,4 @@ def test_a_post_for_work_not_built_in_code_asks_for_no_language(router, db):
 
 
 def test_the_prompt_version_is_v50():
-    assert PROMPT_VERSION == "v50"
+    assert PROMPT_VERSION == "v51"

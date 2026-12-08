@@ -26,6 +26,16 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 BUSY = {429, 500, 502, 503, 504, 529}
 
 
+def cached_usage(usage) -> Usage:
+    """The call's tokens: Anthropic's input_tokens leaves out the prompt tokens written to or read from the prompt
+    cache, so they are added back (every prompt token counts in) and kept apart for their own prices
+    (ModelSpec.cost)."""
+    written = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+    read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+    return Usage(usage.input_tokens + written + read, usage.output_tokens, cache_write_tokens=written,
+                 cache_read_tokens=read)
+
+
 class AnthropicClient(LLMClient):
     def __init__(self, spec: ModelSpec, client: anthropic.AsyncAnthropic | None = None):
         self.spec = spec
@@ -37,7 +47,10 @@ class AnthropicClient(LLMClient):
         return {
             "model": self.spec.model,
             "max_tokens": max_tokens,
-            "system": system,
+            # Cached for 5 minutes (prompt caching): a run's rewrite pass, and the next run with the same Settings,
+            # send the same system prompt, so Anthropic reads it from its cache, sooner and at a tenth of the price
+            # (the first send costs 1.25 times). What the model is asked and answers stays the same.
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "messages": [{"role": "user", "content": user}],
             # Sonnet 5.5: thinking cannot be disabled and budget_tokens is rejected, so depth is
             # controlled only through effort. Forced tool_choice is rejected too, hence the schema
@@ -103,7 +116,7 @@ class AnthropicClient(LLMClient):
             raise InvalidOutputError(f"Claude returned text that is not valid JSON: {exc}") from exc
         return LLMResult(
             data=data,
-            usage=Usage(resp.usage.input_tokens, resp.usage.output_tokens),
+            usage=cached_usage(resp.usage),
             served_model=resp.model,
             raw_text=text,
         )

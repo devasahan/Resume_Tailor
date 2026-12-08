@@ -62,6 +62,7 @@ from .page_fit import (
     on_the_ladder,
     own_design,
     pages_word,
+    plan_is_cached,
     plan_pages,
     plan_style,
     planned_removals,
@@ -73,6 +74,11 @@ log = logging.getLogger(__name__)
 # Must-have JD terms missing from the summary and bullets (absent, or only listed) that justify the one rewrite
 # pass. 1 means every required term is covered automatically; 2 roughly halves how often the rewrite runs.
 MIN_UNCOVERED_FOR_RETRY = 1
+# A draft that matches under 80% of the job post's keywords and must-haves (validate.KEYWORD_MATCH_AIM, the Tailor
+# page's green chip) gets the rewrite pass, which names at most this many of the missing ones and asks for KEYWORD_AIM
+# (prompt v51, the owner's choice)
+MAX_KEYWORDS_NAMED = 12
+KEYWORD_AIM = 0.85
 # A summary over its lines (rules.MAX_SUMMARY_LINES) is named in the rewrite pass only along with other fixes while it
 # is under this many lines; from this many on, it asks for the pass on its own. Since prompt v45 a summary may take 4
 # lines, so one over them always asks for it.
@@ -163,6 +169,39 @@ def coverage_feedback(resume: Resume, analysis: JDAnalysis) -> str | None:
         "stakeholders\" phrase), replacing weaker words so each bullet stays 15-22 words and the summary "
         f"{validate.SUMMARY_AIM} words. Do not add or remove bullets: each employer keeps exactly the number given in "
         "<employers>. Use at most two of these phrases per bullet, never as a list."
+    )
+
+
+def keyword_fix_terms(resume: Resume, analysis: JDAnalysis, names: list[str]) -> list[str]:
+    """The keywords the rewrite pass names when the draft matches under 80% of the job post's keywords and
+    must-haves (validate.keyword_gaps, prompt v51): those found nowhere in it, never a certification (`names`), and
+    not a must-have that coverage_feedback names already. At most MAX_KEYWORDS_NAMED."""
+    absent, listed_only = validate.unshown_must_haves(resume, analysis)
+    named = {term.lower() for term in absent} if len(absent) + len(listed_only) >= MIN_UNCOVERED_FOR_RETRY else set()
+    return [term for term in validate.keyword_gaps(resume, analysis, names)
+            if term.lower() not in named][:MAX_KEYWORDS_NAMED]
+
+
+def keyword_feedback(resume: Resume, analysis: JDAnalysis, names: list[str],
+                     terms: list[str] | None = None) -> str | None:
+    """Rewrite instructions when the draft matches under 80% of the job post's keywords (the owner: the AI rewrites
+    then), naming the missing ones (keyword_fix_terms, or `terms` when already found), else None. Each is worked in
+    only where the candidate's work plausibly used it, never stuffed, never a certification, never a copied
+    sentence."""
+    terms = keyword_fix_terms(resume, analysis, names) if terms is None else terms
+    if not terms:
+        return None
+    score = validate.keyword_coverage(resume, analysis).score
+    return (
+        f"The resume shows only {round(score * 100)}% of the job post's keywords; aim for "
+        f"{round(KEYWORD_AIM * 100)}% or more. These keywords are not anywhere in it yet: "
+        + ", ".join(f'"{term}"' for term in terms) + ". Work in each one that the candidate's work plausibly used, "
+        "once, where it fits naturally: a tool or method in the bullet about the work that used it, or in its skills "
+        "row in place of a less related item (through skill_changes); a broader area in the summary. Leave out any "
+        "that the candidate's jobs could not have used. Never add a certification, never copy a sentence or a run of "
+        "four words from the job description, and never list keywords in a bullet or repeat one to raise the count. "
+        f"Keep each bullet 15-22 words, the summary {validate.SUMMARY_AIM} words, and the number of bullets per "
+        "employer given in <employers>."
     )
 
 
@@ -316,37 +355,80 @@ def analysis_terms(analysis: JDAnalysis) -> str:
 SPELLING_NAMES = {"us": "American", "eu": "British"}
 
 
-def run_checks(result: TailorResult, jd_text: str) -> None:
+def resume_checks(result: TailorResult, jd_text: str) -> dict:
+    """The checks of run_checks that read only the resume (and the job post, the person's hints and notes): computed
+    while the cover letter is written, once the resume's text is final, then given to run_checks, which puts every
+    warning and flag in its place as before."""
+    assert result.resume is not None and result.analysis is not None
+    resume, analysis = result.resume, result.analysis
+    own = validate.project_notes(resume.profile)  # the person's project notes, as the model read them
+    allowed = f"{result.hints}\n{result.facts}"
+    # the names the run's checks kept out of the text, in either Settings mode: the rows (or, while the section was
+    # off, the job post's certifications the model listed), the person's own and the job post's credential
+    # abbreviations (CISSP, PMP)
+    names = ([row.name for row in result.certifications] + result.posting_certifications
+             + [cert.name for cert in resume.profile.certifications]
+             + validate.credential_abbreviations(jd_text))
+    # the language the owner's rule has the current job name (the post's, or the usual one when it names none):
+    # flagged for the person to confirm unless their hints or notes name it
+    backing = f"{result.hints}\n{own}"
+    language = validate.rule_language(resume, analysis, jd_text, backing) if result.page_target else None
+    return {
+        "coverage": validate.keyword_coverage(resume, analysis),
+        "lint": validate.ats_lint(resume, result.page_target, result.prompt_version),
+        "era": validate.era_problems(resume),
+        "copied": validate.copied_posting_spans(resume, jd_text, analysis),
+        "phrases": validate.skill_phrase_problems(resume),
+        "plain": validate.plain_word_problems(resume, analysis),
+        "weak": validate.weak_bullets(resume),
+        "reviewer": (reviewer_warnings(resume, result.style, analysis, result.prompt_version)
+                     if result.page_target else []),
+        "missing": validate.missing_language(resume, analysis, jd_text) if result.page_target else None,
+        "openers": validate.first_bullet_problems(resume) if result.metrics_mode == "estimate" else [],
+        "unshown": validate.unshown_must_haves(resume, analysis),
+        "flags": validate.claim_flags(resume, jd_text, allowed, own),  # a figure the notes give whole is theirs
+        "certifications": validate.certification_mentions(resume, names),
+        "posting": validate.posting_match_flags(resume, analysis, backing, language),
+        # in hints-only mode, a figure the person gave is theirs to use: it never counts toward the density
+        "dense": validate.metric_density_problems(
+            resume, f"{result.hints}\n{own}" if result.metrics_mode == "hints_only" else ""),
+        "rounded": validate.figure_style_problems(resume, allowed, own),
+    }
+
+
+def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) -> None:
     """(Re)compute coverage, ATS warnings and claim flags from the current resume text. A run saved before the
     one-page rule (page_target 0, prompt v36) keeps that prompt's limits and gets no one-page warnings, nor the notes on
     the job post's language at the current job (prompt v39: a warning while it is missing, a flag to confirm it); a run
     made before the fuller skills rows (prompt v43) keeps its own aim for the number of skills. A cover letter is read
     as well: its wording (what sounds machine-written, and what sounds unsure, each in a warning of its own), its
     percentages, its dashes, its spelling, and its figures, which are the person's own when their hints, the computed
-    facts or their project notes give them."""
+    facts or their project notes give them. `checked`: resume_checks of this same resume text, already computed (while
+    the letter was written); None computes them here."""
     assert result.resume is not None and result.analysis is not None
-    result.coverage = validate.keyword_coverage(result.resume, result.analysis)
-    result.ats_warnings = validate.ats_lint(result.resume, result.page_target, result.prompt_version)
-    result.ats_warnings += validate.era_problems(result.resume)
-    copied = validate.copied_posting_spans(result.resume, jd_text, result.analysis)
+    done = checked if checked is not None else resume_checks(result, jd_text)
+    result.coverage = done["coverage"]
+    result.ats_warnings = list(done["lint"])
+    result.ats_warnings += done["era"]
+    copied = done["copied"]
     if copied:
         result.ats_warnings.append("Copied word for word from the job description: " + "; ".join(copied[:6])
                                    + ". Keep the keywords, but say the rest in your own words.")
-    phrases = validate.skill_phrase_problems(result.resume)
+    phrases = done["phrases"]
     if phrases:
         result.ats_warnings.append("Skills written as phrases, not keywords: " + ", ".join(phrases[:6])
                                    + ". List the keyword itself (for example SQL, AWS).")
-    plain = validate.plain_word_problems(result.resume, result.analysis)
+    plain = done["plain"]
     if plain:
         result.ats_warnings.append("Wording that can sound machine-written: " + "; ".join(plain[:6])
                                    + ". Plain words read as your own.")
-    weak = validate.weak_bullets(result.resume)
+    weak = done["weak"]
     if weak:
         result.ats_warnings.append("Bullets that do not say how the work was done or what changed: "
                                    + validate.weak_bullet_list(weak) + ". Recruiters look for the tool and the result.")
     if result.page_target:
-        result.ats_warnings += reviewer_warnings(result.resume, result.style, result.analysis, result.prompt_version)
-        missing = validate.missing_language(result.resume, result.analysis, jd_text)
+        result.ats_warnings += done["reviewer"]
+        missing = done["missing"]
         if missing:
             result.ats_warnings.append(language_warning(*missing, result.analysis))
     letter_plain = validate.cover_plain_problems(result.cover_letter, result.analysis) if result.cover_letter else []
@@ -394,12 +476,12 @@ def run_checks(result: TailorResult, jd_text: str) -> None:
                 "The post's own keywords keep its spelling, so the two spellings are mixed. If the job is in "
                 + ("the UK or the EU, choose EU style." if posting == "eu" else "the US, choose US style.")
             )
-    openers = validate.first_bullet_problems(result.resume) if result.metrics_mode == "estimate" else []
+    openers = done["openers"]
     if openers:
         result.ats_warnings.append("These jobs do not open with a measured result: " + ", ".join(openers[:6])
                                    + ". Recruiters read the first bullet of each job first: put that job's biggest "
                                    "win there, with its size and its result.")
-    absent, listed_only = validate.unshown_must_haves(result.resume, result.analysis)
+    absent, listed_only = done["unshown"]
     if absent or listed_only:
         result.ats_warnings.append(
             "Required by the posting but not shown in the summary or a bullet: " + ", ".join(absent + listed_only)
@@ -407,35 +489,22 @@ def run_checks(result: TailorResult, jd_text: str) -> None:
         )
     own = validate.project_notes(result.resume.profile)  # the person's project notes, as the model read them
     allowed = f"{result.hints}\n{result.facts}"
-    flags = validate.claim_flags(result.resume, jd_text, allowed, own)  # a figure the notes give whole is theirs
-    # the names the run's checks kept out of the text, in either Settings mode: the rows (or, while the section was
-    # off, the job post's certifications the model listed), the person's own and the job post's credential
-    # abbreviations (CISSP, PMP)
-    names = ([row.name for row in result.certifications] + result.posting_certifications
-             + [cert.name for cert in result.resume.profile.certifications]
-             + validate.credential_abbreviations(jd_text))
+    flags = list(done["flags"])
     flags += [  # left in the text after the fix round (or written in by hand): a claim to check
         Flag(section=where, text=term, level="verify",
              reason="Names a certification. Certification names stay out of the headline, summary and bullets; "
                     "remove it from the text.")
-        for where, term in validate.certification_mentions(result.resume, names)
+        for where, term in done["certifications"]
     ]
-    # the language the owner's rule has the current job name (the post's, or the usual one when it names none):
-    # flagged for the person to confirm unless their hints or notes name it
-    backing = f"{result.hints}\n{own}"
-    language = (validate.rule_language(result.resume, result.analysis, jd_text, backing) if result.page_target
-                else None)
-    posting = validate.posting_match_flags(result.resume, result.analysis, backing, language)
+    posting = done["posting"]
     result.flags = [f for f in flags if f.level == "verify"] + posting + [f for f in flags if f.level != "verify"]
-    # in hints-only mode, a figure the person gave is theirs to use: it never counts toward the density
-    dense = validate.metric_density_problems(
-        result.resume, f"{result.hints}\n{own}" if result.metrics_mode == "hints_only" else "")
+    dense = done["dense"]
     if dense:
         result.ats_warnings.append(
             "Many bullets carry figures (" + "; ".join(dense) + "). Recruiters read a few strong numbers better "
             f"than many: consider keeping {validate.FIGURE_BULLETS_RULE}."
         )
-    rounded = validate.figure_style_problems(result.resume, allowed, own)
+    rounded = done["rounded"]
     if rounded:
         result.ats_warnings.append(
             "These figures look rounded or approximate: " + ", ".join(rounded[:8])
@@ -573,7 +642,10 @@ async def run_tailor(
     # with a letter, the time it is expected to take is kept free too, so it is ready when the resume is (by the
     # model asked for: a backup that writes the draft writes the letter too)
     letter_reserve = _LETTER_SECONDS.get(cover_model_id or model_id, LETTER_SECONDS_DEFAULT) if cover_letter else 0.0
-    deadline = started + limit - CHECKS_RESERVE_SECONDS - letter_reserve if limit > 0 else None
+    # the time the AI calls may take, counted from when the draft is asked for (`deadline`, set then): time saved or
+    # lost before it (the setup, a worker thread that starts late) never decides whether the rewrite pass runs
+    ai_seconds = limit - CHECKS_RESERVE_SECONDS - letter_reserve if limit > 0 else None
+    deadline: float | None = None
     document = "CV" if spelling == "eu" else "Resume"  # names the PDF in its title and language, as the preview does
     today = date.today()  # one date for the facts, the bullet budget and the stay lengths in the prompt
     facts = candidate_facts(profile, today)
@@ -589,22 +661,30 @@ async def run_tailor(
     letter_outcome: Outcome = Outcome()
     letter_sending = asyncio.Event()  # set by the letter just before its model is asked
     letter_absorbed, letter_seconds = False, 0.0
+    warming: asyncio.Task | None = None  # opening the draft model's connection while the run sets up
     steps.mark("setup")
 
     try:
         chain = router.chain(model_id, allow_fallback)
+        warming = asyncio.create_task(router.warm(chain[0]))
+        await asyncio.sleep(0)  # under way before anything else: its connection is set up alongside the steps below
         schema = strict_json_schema(TailorOutput)
         revision_schema = strict_json_schema(TailorRevision)
         steps.mark("models")
 
         # the page plan leaves room for the person's certifications only while they can be printed
         planned = profile if certifications_on else profile.model_copy(update={"certifications": []})
+        relevance = job_relevance(profile, jd)
 
         def plan_bullets() -> tuple[int, list[int]]:
             steps.mark("thread wait")  # from the request for a worker thread until this line runs in it
-            return plan_pages(planned, paper, today, job_relevance(profile, jd))
+            return plan_pages(planned, paper, today, relevance)
 
-        target, budget = await asyncio.to_thread(plan_bullets)  # pages (1 or 2), bullets per employer
+        if plan_is_cached(planned, paper, today, relevance):  # answered at once: no worker thread to wait for
+            steps.mark("thread wait")
+            target, budget = plan_pages(planned, paper, today, relevance)
+        else:
+            target, budget = await asyncio.to_thread(plan_bullets)  # pages (1 or 2), bullets per employer
         # the style the run is laid out at: the design's own sizes, and for a two-page plan of 5 or more jobs page 2
         # starting at the third job (page 1 holds only the two most recent)
         run_style = plan_style(paper, target, len(profile.companies))
@@ -801,6 +881,11 @@ async def run_tailor(
             coverage = coverage_feedback(value[1], value[0].jd_analysis)
             if coverage:
                 feedback.append(coverage)
+            # under 80% of the post's keywords (prompt v51): the missing ones, where the candidate's work used them
+            missing_keywords = keyword_fix_terms(value[1], value[0].jd_analysis, certification_names(value[0]))
+            keywords = keyword_feedback(value[1], value[0].jd_analysis, [], missing_keywords)
+            if keywords:
+                feedback.append(keywords)
             voice = validate.posting_voice_problems(value[1])
             if voice:
                 feedback.append(
@@ -938,6 +1023,7 @@ async def run_tailor(
                                   certifications=profile.certifications, certifications_section=certifications_on,
                                   pages=target)
         steps.mark("prompts")
+        deadline = time.perf_counter() + ai_seconds if ai_seconds is not None else None  # the draft is asked now
         await generate_validated(
             router, chain, system=system_prompt, user=user_prompt,
             schema=schema, schema_name="tailor_output", parse=parse, context=context, outcome=outcome,
@@ -1003,8 +1089,8 @@ async def run_tailor(
         # --- its pages (page_fit.py): measure at the design's own sizes and trim bullets (a few milliseconds; on two
         # pages the older jobs first keep exactly their planned counts) -> a shorter draft only with no time limit ->
         # the letter, from the final text -> the PDF, made while it is written
-        fitted = await asyncio.to_thread(fit_new, resume, paper, target, output.jd_analysis, document, jd=jd,
-                                         style=run_style, plan=budget)
+        # a few milliseconds of measuring: no worker thread, which on a busy host can take longer to start
+        fitted = fit_new(resume, paper, target, output.jd_analysis, document, jd=jd, style=run_style, plan=budget)
         steps.mark("layout")
         beyond_plan = fitted.removed  # the bullets removed, less any the plan builds in
         if deadline is None and beyond_plan >= MIN_REMOVED_FOR_SHORTER and fitted.pages <= target:
@@ -1099,8 +1185,11 @@ async def run_tailor(
         result.served_model = outcome.served_model
         result.status = "ok"
 
-        # --- the cover letter, written meanwhile from the final resume text
+        # --- the cover letter, written meanwhile from the final resume text; the checks that read only the resume run
+        # while it is written (the resume's text no longer changes)
+        checked = None
         if letter_task is not None:
+            checked = resume_checks(result, jd)
             letter, why, letter_seconds = await letter_task
             steps.mark("cover letter wait")
             _absorb(outcome, letter_outcome)
@@ -1109,7 +1198,7 @@ async def run_tailor(
                 result.cover_letter = letter
             else:
                 notes.append(why or "Cover letter failed.")
-        run_checks(result, jd)  # once, for both documents
+        run_checks(result, jd, checked)  # once, for both documents
         steps.mark("checks")
     except GenerationFailed as exc:
         if exc.outcome is not outcome:
@@ -1121,6 +1210,8 @@ async def run_tailor(
         log.exception("Unexpected error while tailoring with %s", model_id)
         result.status, result.error = "error", f"Unexpected error: {type(exc).__name__}: {str(exc)[:300]}"
     finally:
+        if warming is not None and not warming.done():  # a connection still being opened is not waited for
+            warming.cancel()
         if letter_task is not None:
             if not letter_task.done():  # the resume failed, or the job was cancelled: no letter without it
                 letter_task.cancel()
@@ -1200,8 +1291,6 @@ async def _write_letter(
         system_prompt = cover_system(style)
         user_prompt = cover_user(jd, resume, analysis, company_name, hiring_manager, hints, facts)
         mark("cover prompts")
-        if pending_cost > 0:
-            router.check_cost_cap(pending_cost)
         if sending is not None:
             sending.set()
         await generate_validated(
@@ -1217,7 +1306,7 @@ async def _write_letter(
                           "current": is_current(employers[exp.company_index], exp.company_index),
                           "bullets": list(exp.bullets)} for exp in resume.experience],
             },
-            outcome=outcome,
+            outcome=outcome, pending_cost=pending_cost,  # the cost cap's check before each call counts it
             # with a total `wait`, a backup letter model gets its turn after half of it
             switch_after=SWITCH_AFTER_SECONDS if wait is None else min(SWITCH_AFTER_SECONDS, wait / 2),
             last_after=LAST_MODEL_SECONDS if wait is None else wait,
