@@ -85,6 +85,7 @@ from .schemas import (
     MAX_JOB_BULLETS,
     MAX_JOB_TITLE_CHARS,
     MAX_PROJECT_CHARS,
+    PLAN_B_NOTE,
     Certification,
     Company,
     Education,
@@ -99,6 +100,7 @@ from .schemas import (
     TailorOutput,
     TailorResult,
     most_certifications,
+    plan_b_ready,
 )
 from .storage.db import Database
 
@@ -151,6 +153,9 @@ class TailorRequest(BaseModel):
     company_name: str = Field(default="", max_length=120)
     hiring_manager: str = Field(default="", max_length=120)
     spelling: Literal["us", "eu"] = "us"  # the US style / EU style (British spelling) buttons
+    # The Plan A / Plan B switch: Plan B keeps each job's title and builds its bullets from the job's own (it needs a
+    # resume whose titles and bullets were kept: plan_b_ready). The page sends it only for Plan B.
+    plan: Literal["A", "B"] = "A"
     job_link: str = Field(default="", max_length=2 * 2000)  # the job post's address (checked_job_link); optional here
     # The admin's tick boxes (for now): the saved links the resume and its letter print, the others are left off
     # (chosen_links). None, and anything another account sends: every saved link, as before.
@@ -358,7 +363,7 @@ def public_run(result: TailorResult) -> dict:
         "run_id": result.run_id, "status": result.status, "error": failure_message(result.error) if result.error else "",
         "pages": result.pages, "fits": result.fits, "coverage": result.coverage.model_dump(),
         "cover_letter": result.cover_letter.model_dump() if result.cover_letter else None,
-        "created_at": result.created_at, "spelling": result.spelling or "us",
+        "created_at": result.created_at, "spelling": result.spelling or "us", "plan": result.plan,
         "certifications": [row.model_dump() for row in result.certifications],
     }
 
@@ -1126,7 +1131,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         db.record_download(
             user_id=user.id, email=user.email, run_id=run_id, kind=kind, format=fmt, filename=filename,
             candidate=result.resume.profile.name if result.resume else "",
-            company=company, role=role, job_link=result.job_link,
+            company=company, role=role, job_link=result.job_link, plan=result.plan,
             model=result.served_model or result.requested_model,
             cost_usd=result.cost_usd + result.cover_cost_usd,
         )
@@ -1731,6 +1736,8 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             if not found:
                 raise HTTPException(400, "Upload a resume first (Profile page).")
             profile_id, profile = found
+        if body.plan == "B" and not plan_b_ready(profile):  # an upload made before the titles and bullets were kept
+            raise PlainError(409, PLAN_B_NOTE)
         if body.links is not None and user.is_admin:  # the admin's tick boxes, for now: the rest are left off
             profile = chosen_links(profile, body.links)
         with router.keep_settings():  # one reading of the Settings, for these checks and the run they start
@@ -1755,7 +1762,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
                 router, db, profile=profile, profile_id=profile_id, jd=body.jd, hints=body.hints, model_id=model_id,
                 allow_fallback=not compare, cover_letter=body.cover_letter, cover_model_id=cover_model,
                 company_name=body.company_name.strip(), hiring_manager=body.hiring_manager.strip(), user_id=user.id,
-                spelling=body.spelling, steps=steps, job_link=job_link,
+                spelling=body.spelling, steps=steps, job_link=job_link, plan=body.plan,
             ))
 
     @app.get("/api/jobs/{job_id}")

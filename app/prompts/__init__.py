@@ -21,7 +21,7 @@ from ..pipeline.facts import (
     stay_months,
 )
 from ..pipeline.notes import clean_notes
-from ..schemas import CareerStep, Certification, Company, JDAnalysis, Resume
+from ..schemas import PLANS, CareerStep, Certification, Company, JDAnalysis, Resume
 
 PROMPT_VERSION = "v51"
 RETRY_MARKER = "Your previous answer was rejected"
@@ -57,6 +57,22 @@ def _fill(template: str, **values: str) -> str:
     return _TOKEN.sub(lambda m: values.get(m.group(1), m.group(0)), template)
 
 
+# The Tailor page's Plan A / Plan B switch. Plan A (every run before it) writes the job titles as a career path and the
+# bullets from the job post. Plan B keeps each job's title as the uploaded resume writes it (Company.job_title) and
+# builds each job's bullets from its own original bullets (Company.bullets). The wording that differs lives in
+# plan_a.md and plan_b.md, one part per {{token}} of system.md and revise.md, so Plan A's prompt stays word for word as
+# it was (PROMPT_VERSION covers both: the plan is saved with the run, TailorResult.plan).
+_PART = re.compile(r"^@@ (\w+)\n", re.MULTILINE)
+
+
+@cache
+def plan_parts(plan: str = "A") -> dict[str, str]:
+    """The plan's own wording, by token: each part of plan_<plan>.md, from its '@@ token' line to the next one, without
+    the line break that ends it."""
+    if plan not in PLANS:
+        raise ValueError(f"plan must be one of {PLANS}")
+    pieces = _PART.split(_read(f"plan_{plan.lower()}.md"))
+    return {name: text.removesuffix("\n") for name, text in zip(pieces[1::2], pieces[2::2])}
 
 
 # the last line of <employers> when the page plan is two pages (system.md: "or two pages when <employers> says so"): for
@@ -72,7 +88,8 @@ TWO_PAGE_FIRST_LINE = ("The resume is planned for two pages: page 1 holds the tw
 
 
 def describe_companies(
-    companies: list[Company], bullets: list[int] | None = None, today: date | None = None, pages: int = 1
+    companies: list[Company], bullets: list[int] | None = None, today: date | None = None, pages: int = 1,
+    plan: str = "A",
 ) -> str:
     """One line per employer: dates, work mode, how long the stay was and how much experience came before it
     (computed, so the model never does date arithmetic when choosing titles), and how many bullets to write
@@ -80,12 +97,15 @@ def describe_companies(
     TWO_PAGE_LAYOUT_LINE for a career of 5 or more jobs (TWO_PAGE_FIRST_LINE when a later job is the current one),
     TWO_PAGES_LINE for a shorter one). The current job (facts.is_current) is marked "Present (current role)": the
     headline is its title, and its bullets cover the post's must-haves and name its programming language (system.md,
-    HEADLINE and THE CURRENT JOB)."""
+    HEADLINE and THE CURRENT JOB). Plan B (`plan`) also gives each job's fixed title, as the upload kept it, after its
+    employer ('title: Senior Data Engineer'), with angle brackets as in prompt_notes."""
     bullets = bullets or bullet_caps(companies, today)
     lines = []
     for index, c in enumerate(companies):
         end = "Present (current role)" if is_current(c, index) else c.end
         parts = [c.name, f"{c.start or '?'} - {end}", c.mode or "work mode not stated"]
+        if plan == "B":
+            parts.insert(1, "title: " + _escaped(c.job_title))
         if c.location:
             parts.append(c.location)
         stay = months_phrase(stay_months(c, today))
@@ -140,20 +160,27 @@ def _spelling_rule(spelling: str) -> str:
     return _read(f"spelling_{spelling}.md").strip()
 
 
-def tailor_system(metrics_mode: str = "estimate", spelling: str = "us", certifications_section: bool = True) -> str:
+def tailor_system(metrics_mode: str = "estimate", spelling: str = "us", certifications_section: bool = True,
+                  plan: str = "A") -> str:
     """`certifications_section` False (Settings): the CERTIFICATIONS rule is one line: list only the job post's own
-    certifications (never printed, they only keep those names out of the text) and name none in the resume."""
+    certifications (never printed, they only keep those names out of the text) and name none in the resume. `plan`:
+    Plan A or Plan B's own wording (plan_parts)."""
     if metrics_mode not in METRICS_MODES:
         raise ValueError(f"metrics_mode must be one of {METRICS_MODES}")
     rule = "certifications_on.md" if certifications_section else "certifications_off.md"
     return _fill(_read("system.md"), metrics_rule=_read(f"metrics_{metrics_mode}.md").strip(),
-                 spelling_rule=_spelling_rule(spelling), certifications_rule=_read(rule).strip())
+                 spelling_rule=_spelling_rule(spelling), certifications_rule=_read(rule).strip(), **plan_parts(plan))
+
+
+def _escaped(text: str) -> str:
+    """Angle brackets as their single-quote kin, so the person's text can never close a block or open another."""
+    return text.replace("<", "‹").replace(">", "›")
 
 
 def prompt_notes(text: str) -> str:
     """One employer's notes as the model reads them (clean_notes: no links or source lists), with angle brackets as
     their single-quote kin, so a note can never close the block or open another."""
-    return clean_notes(text).replace("<", "‹").replace(">", "›")
+    return _escaped(clean_notes(text))
 
 
 def projects_block(companies: list[Company]) -> str:
@@ -167,19 +194,37 @@ def projects_block(companies: list[Company]) -> str:
     return "<employer_projects>\n" + "\n\n".join(entries) + "\n</employer_projects>\n" if entries else ""
 
 
+def bullets_block(companies: list[Company]) -> str:
+    """Plan B: each employer's original bullets, as the upload kept them (or the Profile page's Jobs box saved them),
+    numbered as in <employers>, one '- ' line each, with angle brackets as in prompt_notes ("" when no employer has
+    any). They are the person's own: each job's new bullets are built from them."""
+    entries = []
+    for index, company in enumerate(companies):
+        if company.bullets:
+            lines = "\n".join("- " + _escaped(bullet) for bullet in company.bullets)
+            entries.append(f"{index}: {company.name}\n{lines}")
+    return "<employer_bullets>\n" + "\n\n".join(entries) + "\n</employer_bullets>\n" if entries else ""
+
+
+def _employer_blocks(companies: list[Company], plan: str) -> str:
+    """What follows <employers>: the project notes, and in Plan B the original bullets."""
+    return projects_block(companies) + (bullets_block(companies) if plan == "B" else "")
+
+
 def tailor_user(
     jd: str, companies: list[Company], hints: str, facts: str = "", shorten: bool = False,
     bullets: list[int] | None = None, today: date | None = None, certifications: Sequence[Certification] = (),
-    certifications_section: bool = True, pages: int = 1,
+    certifications_section: bool = True, pages: int = 1, plan: str = "A",
 ) -> str:
     """`certifications_section` False (Settings): no <candidate_certifications> block at all. `pages`: the page plan
-    (page_fit.plan_pages), said in <employers> when it is two."""
+    (page_fit.plan_pages), said in <employers> when it is two. `plan` "B": each job's fixed title in <employers> and
+    the original bullets after the notes (bullets_block)."""
     return _fill(
         _read("tailor.md"),
         jd=jd.strip(),
         count=str(len(companies)),
-        companies=describe_companies(companies, bullets, today, pages),
-        projects=projects_block(companies),
+        companies=describe_companies(companies, bullets, today, pages, plan),
+        projects=_employer_blocks(companies, plan),
         facts=facts.strip() or UNKNOWN_YEARS,
         hints=hints.strip() or "(none given)",
         certifications=certifications_block(certifications, today, certifications_section),
@@ -191,18 +236,20 @@ def revise_user(
     jd: str, companies: list[Company], hints: str, facts: str = "", *, bullets: list[int] | None = None,
     today: date | None = None, analysis: JDAnalysis, plan: list[CareerStep], draft: str, problems: str,
     certifications: Sequence[Certification] = (), certifications_section: bool = True, pages: int = 1,
+    plan_mode: str = "A",
 ) -> str:
     """The fix round: the same opening as tailor_user (so the provider can reuse its cache of it), then the final
     analysis and plan, the numbered draft and what to fix. The answer is a TailorRevision: only what changes.
-    `certifications_section` False (Settings): no <candidate_certifications> block, and `pages`, as in tailor_user."""
+    `certifications_section` False (Settings): no <candidate_certifications> block, and `pages`, as in tailor_user;
+    `plan_mode`, tailor_user's `plan` (the career plan is `plan`), and in Plan B the titles stay as they are."""
     steps = [f"company_index {s.company_index}: {s.product or 'product not known'} | {s.scope} | {', '.join(s.focus)}"
              for s in plan]
     return _fill(
         _read("revise.md"),
         jd=jd.strip(),
         count=str(len(companies)),
-        companies=describe_companies(companies, bullets, today, pages),
-        projects=projects_block(companies),
+        companies=describe_companies(companies, bullets, today, pages, plan_mode),
+        projects=_employer_blocks(companies, plan_mode),
         facts=facts.strip() or UNKNOWN_YEARS,
         hints=hints.strip() or "(none given)",
         certifications=certifications_block(certifications, today, certifications_section),
@@ -212,6 +259,7 @@ def revise_user(
         draft=draft,
         marker=RETRY_MARKER,
         problems=problems,
+        **plan_parts(plan_mode),
     )
 
 

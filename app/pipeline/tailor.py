@@ -361,7 +361,8 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
     warning and flag in its place as before."""
     assert result.resume is not None and result.analysis is not None
     resume, analysis = result.resume, result.analysis
-    own = validate.project_notes(resume.profile)  # the person's project notes, as the model read them
+    # the person's project notes, as the model read them (Plan B: and each job's title and original bullets)
+    own = validate.project_notes(resume.profile, result.plan)
     allowed = f"{result.hints}\n{result.facts}"
     # the names the run's checks kept out of the text, in either Settings mode: the rows (or, while the section was
     # off, the job post's certifications the model listed), the person's own and the job post's credential
@@ -375,8 +376,8 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
     language = validate.rule_language(resume, analysis, jd_text, backing) if result.page_target else None
     return {
         "coverage": validate.keyword_coverage(resume, analysis),
-        "lint": validate.ats_lint(resume, result.page_target, result.prompt_version),
-        "era": validate.era_problems(resume),
+        "lint": validate.ats_lint(resume, result.page_target, result.prompt_version, result.plan),
+        "era": validate.era_problems(resume, result.plan),
         "copied": validate.copied_posting_spans(resume, jd_text, analysis),
         "phrases": validate.skill_phrase_problems(resume),
         "plain": validate.plain_word_problems(resume, analysis),
@@ -386,14 +387,27 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
         "missing": validate.missing_language(resume, analysis, jd_text) if result.page_target else None,
         "openers": validate.first_bullet_problems(resume) if result.metrics_mode == "estimate" else [],
         "unshown": validate.unshown_must_haves(resume, analysis),
-        "flags": validate.claim_flags(resume, jd_text, allowed, own),  # a figure the notes give whole is theirs
+        # a figure the notes give whole is theirs
+        "flags": validate.claim_flags(resume, jd_text, allowed, own, result.plan),
         "certifications": validate.certification_mentions(resume, names),
-        "posting": validate.posting_match_flags(resume, analysis, backing, language),
+        "posting": posting_flags(result, backing, language),
         # in hints-only mode, a figure the person gave is theirs to use: it never counts toward the density
         "dense": validate.metric_density_problems(
             resume, f"{result.hints}\n{own}" if result.metrics_mode == "hints_only" else ""),
         "rounded": validate.figure_style_problems(resume, allowed, own),
     }
+
+
+def posting_flags(result: TailorResult, backing: str, language: str | None) -> list[Flag]:
+    """The notes on what was added to match the job post: Plan A's must-haves the hints do not back
+    (validate.posting_match_flags); in Plan B, the post's terms each bullet names that its job's original bullets and
+    notes do not (validate.added_tool_flags), and the summary's must-haves as in Plan A."""
+    assert result.resume is not None and result.analysis is not None
+    flags = validate.posting_match_flags(result.resume, result.analysis, backing, language)
+    if result.plan != "B":
+        return flags
+    return (validate.added_tool_flags(result.resume, result.analysis, result.hints, language)
+            + [flag for flag in flags if not flag.section.startswith("experience:")])
 
 
 def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) -> None:
@@ -487,7 +501,7 @@ def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) 
             "Required by the posting but not shown in the summary or a bullet: " + ", ".join(absent + listed_only)
             + ". An ATS and a recruiter look for these in your experience, not only in the skills list."
         )
-    own = validate.project_notes(result.resume.profile)  # the person's project notes, as the model read them
+    own = validate.project_notes(result.resume.profile, result.plan)  # the person's own, as the model read them
     allowed = f"{result.hints}\n{result.facts}"
     flags = list(done["flags"])
     flags += [  # left in the text after the fix round (or written in by hand): a claim to check
@@ -624,13 +638,16 @@ async def run_tailor(
     spelling: str = "us",
     steps: Steps | None = None,
     time_limit: float | None = None,
+    plan: str = "A",
 ) -> TailorResult:
     """`spelling`: "us" (American) or "eu" (British) for every word the model writes, the Tailor page's US style / EU
-    style buttons. `steps` (optional) gets a mark at the end of each step, for the job's timing line in the server
-    log. `time_limit` (seconds, 0 = none) overrides the Settings time limit (the bake-off compares models without
-    one). `cover_letter`: also write the cover letter, from the final resume text, while the layout and the trimming
-    run; the one run row then holds both, with the letter's cost and tokens. A letter that cannot be written never
-    fails the resume: the run's notes say why."""
+    style buttons. `plan`: the Tailor page's Plan A / Plan B switch: Plan B keeps each job's title as the profile
+    holds it and builds its bullets from the job's own (the caller checks schemas.plan_b_ready). `steps` (optional)
+    gets a mark at the end of each step, for the job's timing line in the server log. `time_limit` (seconds, 0 =
+    none) overrides the Settings time limit (the bake-off compares models without one). `cover_letter`: also write
+    the cover letter, from the final resume text, while the layout and the trimming run; the one run row then holds
+    both, with the letter's cost and tokens. A letter that cannot be written never fails the resume: the run's notes
+    say why."""
     started, steps = time.perf_counter(), steps or Steps()
     settings = router.settings()
     paper = settings["paper_size"]
@@ -651,8 +668,9 @@ async def run_tailor(
     facts = candidate_facts(profile, today)
     result = TailorResult(  # job_link (the post's address) is kept for History only: no prompt ever holds it
         requested_model=model_id, prompt_version=PROMPT_VERSION, hints=hints, facts=facts, company_name=company_name,
-        job_link=job_link, jd=jd, metrics_mode=metrics_mode, spelling=spelling,
+        job_link=job_link, jd=jd, metrics_mode=metrics_mode, spelling=spelling, plan=plan,
     )
+    plan_b = plan == "B"
     outcome: Outcome = Outcome()
     notes: list[str] = []
     # The cover letter, written alongside the layout: a task with its own outcome, so it shares nothing with the
@@ -690,9 +708,10 @@ async def run_tailor(
         run_style = plan_style(paper, target, len(profile.companies))
         steps.mark("bullet plan")
         context = {"profile": profile.model_dump(), "jd": jd, "hints": hints, "bullets": budget, "metrics": metrics_mode,
-                   "spelling": spelling, "certifications_section": certifications_on, "paper": paper}
-        # what the person gave as true: the hints, the facts and their project notes (as the model reads them)
-        own_notes = validate.project_notes(profile)
+                   "spelling": spelling, "certifications_section": certifications_on, "paper": paper, "plan": plan}
+        # what the person gave as true: the hints, the facts and their project notes (as the model reads them; Plan B:
+        # and each job's title and original bullets)
+        own_notes = validate.project_notes(profile, plan)
         own_text = f"{hints}\n{facts}\n{own_notes}"
 
         def build(out: TailorOutput):
@@ -707,8 +726,16 @@ async def run_tailor(
             bullet shows, read in their final words, never a special posting title's specialty ('Voice' for a 'Voice
             AI Engineer' post: rules.clean_specialties). Last, the skills get their 3 rows of one line each, the
             Languages row first, measured at the run's design style as they are printed, so in their final spelling
-            (rules.shape_skills)."""
+            (rules.shape_skills).
+            Plan B: every job keeps the title the profile holds (before the resume is built, so a title left out never
+            fails the draft, and again at the end, after the spelling: word for word); the headline is the post's role
+            (never a special title: general_role_fixes, which changes no title there) and the summary opens with it
+            (same_headline); no title is corrected."""
             validate.clean_analysis(out.jd_analysis, certification_names(out))
+            if plan_b:
+                for entry in out.sections.experience:
+                    if 0 <= entry.company_index < len(profile.companies):
+                        entry.job_title = profile.companies[entry.company_index].job_title
             resume = validate.build_resume(profile, out)
             if certifications_on:  # off: nothing is printed, whatever the model picked; on: the first 3 they have
                 resume.certifications, _rows = validate.resolve_certifications(profile, out.certifications, today,
@@ -716,18 +743,26 @@ async def run_tailor(
             validate.assert_certifications_held(resume)
             # a certification is printed only in its own section, and only when the person has it
             validate.remove_certification_skills(resume, certification_names(out))
-            validate.short_role_headline(resume)  # kept only by a resume with no job: same_title below
-            validate.general_role_fixes(resume, out.jd_analysis)  # 'Voice AI Engineer', 'AI Developer' -> 'AI Engineer'
-            # the level fix first, so an older 'Senior AI Engineer' under a current 'AI Engineer' is compared as the
-            # same role; then the titles of their time ('AI Engineer' ending in 2022 -> 'Machine Learning Engineer', or
-            # 'Machine Learning Engineer II' after a 'Machine Learning Engineer' job and a stay of 2+ years), and the
-            # level fix again for a renamed title that now meets the same role at a higher level ('Machine Learning
-            # Engineer' after 'Machine Learning Engineer II'): it changes nothing when no title was renamed
-            notes = validate.fix_title_regressions(resume)
-            notes += validate.era_title_fixes(resume)
-            notes += validate.fix_title_regressions(resume)
-            notes += validate.role_level_fixes(resume, out.jd_analysis)
-            validate.same_title(resume)  # 'Senior AI Platform Engineer' under the name, in the summary and the job
+            if plan_b:  # the post's role under the name, at its level; the person's own titles below
+                written = resume.headline
+                validate.general_role_fixes(resume, out.jd_analysis)
+                validate.keep_titles(resume)
+                notes = validate.role_level_fixes(resume, out.jd_analysis, plan)
+                validate.same_headline(resume, written)
+            else:
+                validate.short_role_headline(resume)  # kept only by a resume with no job: same_title below
+                validate.general_role_fixes(resume, out.jd_analysis)  # 'Voice AI Engineer' -> 'AI Engineer'
+                # the level fix first, so an older 'Senior AI Engineer' under a current 'AI Engineer' is compared as
+                # the same role; then the titles of their time ('AI Engineer' ending in 2022 -> 'Machine Learning
+                # Engineer', or 'Machine Learning Engineer II' after a 'Machine Learning Engineer' job and a stay of 2+
+                # years), and the level fix again for a renamed title that now meets the same role at a higher level
+                # ('Machine Learning Engineer' after 'Machine Learning Engineer II'): it changes nothing when no title
+                # was renamed
+                notes = validate.fix_title_regressions(resume)
+                notes += validate.era_title_fixes(resume)
+                notes += validate.fix_title_regressions(resume)
+                notes += validate.role_level_fixes(resume, out.jd_analysis)
+                validate.same_title(resume)  # 'Senior AI Platform Engineer' under the name, in the summary and job
             notes += rules.official_names(resume, out.jd_analysis, jd)  # PostgreSQL, pytest; the posting's form wins
             notes += validate.tense_bullets(resume, out.jd_analysis)  # every job in the past tense, the current one too
             notes += validate.trim_teamwork_tails(resume, out.jd_analysis)  # no bullet ends on who it was done with
@@ -741,6 +776,8 @@ async def run_tailor(
             # 3 rows, each one line as printed, the Languages row first: the posting's terms, what the bullets show,
             # then related tools; a phrase from the post that a bullet shows leaves (the bullets hold it)
             notes += rules.shape_skills(resume, out.jd_analysis, design_style(paper))
+            if plan_b:  # word for word, whatever the spelling style or a tool's official name
+                validate.keep_titles(resume)
             return out, resume, notes
 
         def parse(data: dict):
@@ -935,14 +972,14 @@ async def run_tailor(
                     "must-have phrases they show and the number of bullets. Replace a vague result ('improved "
                     "operational efficiency') with what specifically changed and for whom."
                 )
-            era = validate.era_problems(value[1])
+            era = validate.era_problems(value[1], plan)
             if era:
                 feedback.append(
                     "Some bullets mention tools that job could not really have used: " + " ".join(era)
                     + " Move each one to a later job where it was common (AI tools only to the one or two most recent "
                     "jobs), or replace it with a tool of that time; keep the same number of bullets per employer."
                 )
-            special = validate.specialty_problems(value[1], value[0].jd_analysis)
+            special = validate.specialty_problems(value[1], value[0].jd_analysis, plan)
             if special:
                 common = validate.common_title(value[0].jd_analysis)
                 feedback.append(
@@ -962,7 +999,7 @@ async def run_tailor(
                     "one out of the text. Keep the skill itself and the work it describes (for example 'AWS', not "
                     "'AWS Certified Solutions Architect'), and keep each sentence's length."
                 )
-            titles = validate.title_growth_problems(value[1])
+            titles = [] if plan_b else validate.title_growth_problems(value[1])  # Plan B: the person's own
             if titles:
                 feedback.append(
                     "The job titles do not read as a believable career path: " + " ".join(titles) + " Choose the "
@@ -970,7 +1007,8 @@ async def run_tailor(
                 )
             # older titles outside the target's field: on its own only when none of them is in it, or (prompt v50) when
             # an older job has a plain title over work in that field
-            path, path_strong = validate.title_path_problems(value[1], value[0].jd_analysis)
+            path, path_strong = (([], False) if plan_b
+                                 else validate.title_path_problems(value[1], value[0].jd_analysis))
             earlier = ("; the jobs before it stay in that field at lower levels or in its nearest common titles, a "
                        "plain title only for a job whose bullets show no work in that field"
                        if len(validate.jobs_before_current(value[1])) > 1 else "")  # one older job: it is in the field
@@ -1012,16 +1050,16 @@ async def run_tailor(
                                  analysis=without_certifications(output), plan=output.career_plan,
                                  draft=draft_text(resume), problems=" ".join(feedback),
                                  certifications=profile.certifications, certifications_section=certifications_on,
-                                 pages=target),
+                                 pages=target, plan_mode=plan),
                 schema=revision_schema, schema_name="tailor_revision",
                 parse=revised,
                 context={**context, "draft": resume.model_dump(exclude={"profile"})},  # read only by the demo models
             )
 
-        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=certifications_on)
+        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=certifications_on, plan=plan)
         user_prompt = tailor_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
                                   certifications=profile.certifications, certifications_section=certifications_on,
-                                  pages=target)
+                                  pages=target, plan=plan)
         steps.mark("prompts")
         deadline = time.perf_counter() + ai_seconds if ai_seconds is not None else None  # the draft is asked now
         await generate_validated(
@@ -1055,7 +1093,7 @@ async def run_tailor(
                     router, final, out.jd_analysis, jd=jd, hints=hints, facts=facts, spelling=spelling,
                     company_name=company_name or out.jd_analysis.company, hiring_manager=hiring_manager,
                     model_id=letter_model, allow_fallback=allow_fallback, wait=LETTER_WAIT_SECONDS,
-                    outcome=letter_outcome, pending_cost=pending, sending=letter_sending,
+                    outcome=letter_outcome, pending_cost=pending, sending=letter_sending, plan=plan,
                 ), LETTER_WAIT_SECONDS)
             except TimeoutError:  # the call on its way was billed and recorded as stopped (_write_letter)
                 letter, calls = None, letter_outcome.calls
@@ -1105,10 +1143,11 @@ async def run_tailor(
             smaller = [0] * len(profile.companies)
             for exp in fitted.resume.experience:
                 smaller[exp.company_index] = len(exp.bullets)
-            shorter_system = tailor_system(metrics_mode, spelling, certifications_section=certifications_on)
+            shorter_system = tailor_system(metrics_mode, spelling, certifications_section=certifications_on,
+                                           plan=plan)
             shorter_user = tailor_user(jd, profile.companies, hints, facts, shorten=True, bullets=smaller, today=today,
                                        certifications=profile.certifications, certifications_section=certifications_on,
-                                       pages=target)
+                                       pages=target, plan=plan)
             try:
                 await generate_validated(
                     router, [outcome.final_model_id], system=shorter_system, user=shorter_user,
@@ -1243,7 +1282,7 @@ async def _write_letter(
     router: Router, resume: Resume, analysis: JDAnalysis, *, jd: str, hints: str, facts: str, spelling: str,
     company_name: str, hiring_manager: str, model_id: str, allow_fallback: bool, outcome: Outcome,
     wait: float | None = None,
-    pending_cost: float = 0.0, steps: Steps | None = None, sending: asyncio.Event | None = None,
+    pending_cost: float = 0.0, steps: Steps | None = None, sending: asyncio.Event | None = None, plan: str = "A",
 ) -> tuple[CoverLetter | None, str | None]:
     """The cover letter for a final resume: (letter, None), or (None, why no letter was written). It is written in one
     call from the job post, the job's needs (`analysis`), the computed `facts` and every bullet of the resume
@@ -1255,13 +1294,14 @@ async def _write_letter(
     `pending_cost`: spent on the draft, not saved yet, so the daily cost cap counts it. `steps` (the Add/Rewrite
     cover letter job's) gets a mark after each step. `sending` (a letter written inside a tailoring job) is set just
     before the model is asked, so the job starts its layout then.
-    Cancelled while its call is on its way, it counts that call's prompt (the provider bills it), then stops."""
+    Cancelled while its call is on its way, it counts that call's prompt (the provider bills it), then stops.
+    `plan`: the run's (Plan B: the original bullets' figures are the person's own too, validate.project_notes)."""
     style = spelling or "us"
     keep = validate.known_names(resume, analysis, company_name, hiring_manager)
     terms, roles = validate.skill_terms(resume, analysis), validate.role_terms(resume, analysis)
     exact = validate.posting_terms(analysis)
     posting = " ".join(sorted(validate.posting_figures(jd)))  # the post's own figures: a quote keeps its '38.0%'
-    notes = validate.project_notes(resume.profile)  # the person's project notes: their figures are their own
+    notes = validate.project_notes(resume.profile, plan)  # the person's project notes: their figures are their own
     employers = resume.profile.companies
 
     def mark(name: str) -> None:
@@ -1354,7 +1394,7 @@ async def write_cover_letter(
     letter, error = await _write_letter(
         router, base.resume, base.analysis, jd=jd, hints=base.hints, facts=base.facts, spelling=base.spelling,
         company_name=base.company_name or base.analysis.company, hiring_manager="",
-        model_id=model_id, allow_fallback=True, outcome=outcome, steps=steps,
+        model_id=model_id, allow_fallback=True, outcome=outcome, steps=steps, plan=base.plan,
     )
     if error:
         notes.append(error)

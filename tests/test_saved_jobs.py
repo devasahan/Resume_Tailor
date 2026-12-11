@@ -1,8 +1,8 @@
 """Each job's title and bullets, kept from the uploaded resume (Plan B needs them: it keeps the titles as written and
 builds each job's bullets from its own). Both readers keep them: the rules (several layouts, as TXT, Word and PDF) and
-the AI reader. The Profile page's Jobs box changes them. Old profiles, saved before, load with none. Tailoring does not
-use them yet: its prompt and its answers are the same with or without them. Every person and employer here is
-invented."""
+the AI reader. The Profile page's Jobs box changes them. Old profiles, saved before, load with none. Plan A does not use
+them: its prompt and its answers are the same with or without them (tests/test_plan_b.py has Plan B). Every person and
+employer here is invented."""
 import io
 import json
 from pathlib import Path
@@ -252,7 +252,7 @@ def test_the_ai_reader_keeps_titles_and_bullets_but_never_notes(client, monkeypa
 
 
 def test_tailoring_is_the_same_with_or_without_titles_and_bullets():
-    """Part 1 only keeps them: the prompt and the bullet plan do not change."""
+    """Plan A does not use them: the prompt and the bullet plan do not change."""
     kept = [Company(name=job[0], job_title=job[1], start=job[2], end=job[3], mode=job[4], bullets=job[5])
             for job in JOBS]
     plain = [c.model_copy(update={"job_title": "", "bullets": []}) for c in kept]

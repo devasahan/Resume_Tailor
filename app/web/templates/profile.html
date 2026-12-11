@@ -391,7 +391,8 @@ function jobsBox(r) {
     helpText("Each job's title and bullets, as read from your resume. Fix them here if they are wrong.",
       `Put one bullet per line: up to ${MAX_JOB_BULLETS} bullets a job, each up to ${MAX_JOB_BULLET} characters. A `
       + `title can have up to ${MAX_JOB_TITLE} characters. A new upload of this resume keeps them for a job its file `
-      + 'has none for.'),
+      + 'has none for. Plan B on the Tailor page keeps these titles and builds the new bullets from these. It needs a '
+      + 'title and bullets for every job.'),
     jobs.map((job, i) => el('div', { class: 'job-row' },
       el('span', { class: 'small' }, el('strong', { text: job.name }),
         ` · ${job.start || '?'} - ${job.end || 'Present'}`),

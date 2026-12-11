@@ -249,7 +249,8 @@ _PLANNED_LOCK = threading.Lock()
 
 
 def _plan_key(profile: Profile, paper: str, today: date | None, relevance: tuple[float, ...] | list[float]) -> tuple:
-    # notes, and the title and bullets the upload kept, take no room: the plan measures a placeholder resume
+    # notes, and the title and bullets the upload kept, take no room: the plan measures a placeholder resume (Plan B
+    # prints the kept titles, yet both plans get the same bullets and pages: the owner's choice)
     notes_out = profile.model_dump_json(exclude={"companies": {"__all__": {"projects", "job_title", "bullets"}}})
     return notes_out, paper, today or date.today(), tuple(relevance)
 

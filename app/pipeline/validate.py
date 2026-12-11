@@ -17,6 +17,8 @@
   resolve_certifications  the model's certification picks: only the person's own are printed, the rest are ideas
   certification_mentions  certification names in the text (they belong only in their own section)
   vary_figures            figures and their bases in varied shapes, a base in brackets at most once (the AI's drafts)
+  added_tool_flags        Plan B: post tools a job's bullets name that its original bullets and notes do not
+  keep_titles             Plan B: every job's title as the uploaded resume writes it
 """
 from __future__ import annotations
 
@@ -1839,13 +1841,14 @@ _LEVEL_NAMES = r"I{1,3}|IV|V|L[1-9]|Level\s+[1-9]"
 _ROLE_LEVEL = re.compile(rf"^(?P<role>.*?\S)\s+(?P<level>{_LEVEL_NAMES}|[1-5])$", re.IGNORECASE)
 
 
-def role_level_fixes(resume: Resume, analysis: JDAnalysis) -> list[str]:
+def role_level_fixes(resume: Resume, analysis: JDAnalysis, plan: str = "A") -> list[str]:
     """The headline and summary name the posting's role without the hiring company's level number (II, L5) when
     the candidate's current title (current_job) does not have that level: "Senior Software Engineer II with 7+ years"
     claims a level the candidate never held. The role is the posting's or its usual title (usual_title: 'AI Engineer II'
     for an 'AI Developer II' post, as general_role_fixes writes it). Changes the resume in place and returns a note per
     changed field, which quotes what the field reads once same_title, next in build(), has put the current title under
-    the name and at the start of a summary that opens with its words, else the form of the role it held."""
+    the name and at the start of a summary that opens with its words, else the form of the role it held. In Plan B
+    (`plan`) the headline is the post's role, never the person's title (same_headline): the note quotes that role."""
     match = _ROLE_LEVEL.match(analysis.target_role.strip())
     job = current_job(resume)
     if not match or job is None:
@@ -1871,7 +1874,8 @@ def role_level_fixes(resume: Resume, analysis: JDAnalysis) -> list[str]:
             held = next((form for form, words in zip(forms, patterns)
                          if re.fullmatch(words, first.group(1), re.IGNORECASE)), role)
             # the headline becomes the title, and so does an opening that holds the first level taken out
-            said = title if title and (field == "headline" or (opening and first.start() < opening.end())) else held
+            opens = field == "headline" or (opening and first.start() < opening.end())
+            said = title if plan != "B" and title and opens else held
             notes.append(f"{field.title()}: wrote '{said}' instead of the posting's level '{analysis.target_role}', "
                          "which is not your title.")
     return notes
@@ -1947,17 +1951,21 @@ def end_year(end: str) -> int | None:
     return point[0] if point else None
 
 
-def era_problems(resume: Resume) -> list[str]:
+def era_problems(resume: Resume, plan: str = "A") -> list[str]:
     """Tools a job could not really have used: an AI tool outside the most recent one or two jobs, or any tool in a
     job that ended before it became common (e.g. OpenTofu at a job that ended in 2021). The current job, and jobs
-    whose end date cannot be read, are never flagged for dates."""
+    whose end date cannot be read, are never flagged for dates. Plan B (`plan`) names the post's tools freely (the
+    owner's choice; added_tool_flags marks them): an AI tool at an older job is fine there, but never a tool before it
+    became common; its job title (the person's own) and its original bullets count as its notes."""
     problems: list[str] = []
     for index, exp in enumerate(resume.experience):  # most recent first
         company = resume.profile.companies[exp.company_index]
         text = "\n".join([exp.job_title, *exp.bullets])
         when = f"{company.name} ({company.start or '?'} - {company.end or 'Present'})"
         notes = clean_notes(company.projects)  # the person's own notes: a tool they name for this job is theirs there
-        if index >= AI_RECENT_JOBS:
+        if plan == "B":
+            notes = "\n".join([notes, company.job_title, *company.bullets])
+        if index >= AI_RECENT_JOBS and plan != "B":
             for term in AI_TOOLS:
                 if _mentions_tool(text, term) and not _mentions_tool(notes, term):
                     problems.append(f"{when} mentions {term}: AI tools belong only to the most recent one or two jobs.")
@@ -2230,12 +2238,13 @@ def summary_aim(prompt_version: str | None = None) -> tuple[int, int, int]:
     return (*SUMMARY_WORDS_V38, MIN_SUMMARY_WORDS_V38)
 
 
-def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = None) -> list[str]:
+def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = None, plan: str = "A") -> list[str]:
     """Format and length warnings, by the limits of the prompt the run was made with (`prompt_version`; None: the
     current one): the one-page rules (prompt v38), with about 24 skills in 3 full rows since prompt v43 and 12-18
     before it, and a summary of 45-60 words in at most 4 lines since prompt v45 and of 30-40 words in 2-3 lines before
     it (summary_aim; over 60 words is long for both), or, for a run saved before them (`page_target` 0, prompt v36),
-    that prompt's own, so its notes stay as they were."""
+    that prompt's own, so its notes stay as they were. Plan B (`plan`) keeps the person's own titles: no note on how
+    they grow."""
     old = page_target == 0
     if old:
         short, long, aim, lines = 55, 95, "60-85", ""
@@ -2265,7 +2274,8 @@ def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = 
         warnings.append(f"{total_skills} skills listed (aim for {skills_aim}).")
     if not old and len(resume.skills) > 3:
         warnings.append(f"{len(resume.skills)} skills rows (aim for at most 3, the most relevant first).")
-    warnings += title_growth_problems(resume)
+    if plan != "B":
+        warnings += title_growth_problems(resume)
     for exp in resume.experience:
         company = resume.profile.companies[exp.company_index].name
         if old and not 2 <= len(exp.bullets) <= 8:
@@ -3864,15 +3874,18 @@ def _keep_posting_headline(resume: Resume, analysis: JDAnalysis | None) -> None:
         resume.headline = posting
 
 
-def specialty_problems(resume: Resume, analysis: JDAnalysis | None) -> list[str]:
+def specialty_problems(resume: Resume, analysis: JDAnalysis | None, plan: str = "A") -> list[str]:
     """Where the headline, the summary or a job title names what makes the posting's title special ('voice' for a
-    'Voice AI Engineer' post): it belongs only in the bullets."""
+    'Voice AI Engineer' post): it belongs only in the bullets. In Plan B (`plan`) the job titles are the person's own,
+    so only the headline and the summary are read."""
     words = specialty(analysis)
     if not words:
         return []
     pattern = _specialty_pattern(words)
-    places = [("headline", resume.headline), ("summary", resume.summary)] + [
-        (f"job title at {resume.profile.companies[exp.company_index].name}", exp.job_title) for exp in resume.experience]
+    places = [("headline", resume.headline), ("summary", resume.summary)]
+    if plan != "B":
+        places += [(f"job title at {resume.profile.companies[exp.company_index].name}", exp.job_title)
+                   for exp in resume.experience]
     return [where for where, text in places if pattern.search(text)]
 
 
@@ -3882,11 +3895,12 @@ def _quoted(items: list[str]) -> str:
     return " and ".join(quoted) if len(quoted) <= 2 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
 
 
-def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "") -> list[Flag]:
+def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str = "A") -> list[Flag]:
     """Things the user did not provide and should confirm before sending the resume. A figure is theirs when their
     hints (with the computed facts) give it whole, however the resume writes it (_persons_figures). `notes`: the
     person's project notes as the model reads them (project_notes): the skills they name are the person's own, and so
-    are the figures they give whole (note_figures; the digits of a year or a date are not one)."""
+    are the figures they give whole (note_figures; the digits of a year or a date are not one). In Plan B (`plan`) the
+    job titles are the person's own: no 'Suggested job title' note (project_notes then holds the original bullets)."""
     flags: list[Flag] = []
     persons, own = _persons_figures(hints), note_figures(notes)  # their 'seven' is a '7', '40 percent' a '40%'
 
@@ -3907,10 +3921,11 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "") -> list[Fl
     check_numbers("summary", resume.summary)
     for exp in resume.experience:
         company = resume.profile.companies[exp.company_index].name
-        flags.append(
-            Flag(section=f"experience:{exp.company_index}", text=exp.job_title, level="info",
-                 reason=f"Suggested job title at {company}. Use a title you can honestly claim.")
-        )
+        if plan != "B":
+            flags.append(
+                Flag(section=f"experience:{exp.company_index}", text=exp.job_title, level="info",
+                     reason=f"Suggested job title at {company}. Use a title you can honestly claim.")
+            )
         for bullet in exp.bullets:
             check_numbers(f"experience:{exp.company_index}", bullet)
     for group in resume.skills:
@@ -3991,11 +4006,65 @@ def _name_forms(name: str) -> list[str]:
 _PERSON_TITLES = frozenset({"mr", "mrs", "ms", "mx", "dr", "prof", "sir", "dame"})
 
 
-def project_notes(profile: Profile) -> str:
+def project_notes(profile: Profile, plan: str = "A") -> str:
     """The person's own project notes, every employer's (Profile page), as the model reads them (clean_notes: no links
     or source lists): the tools and names in them are the person's own, and so are the figures they give whole
-    (note_figures)."""
-    return "\n".join(notes for notes in (clean_notes(c.projects) for c in profile.companies) if notes)
+    (note_figures). In Plan B (`plan`) each job's title and original bullets too: the model builds the bullets from
+    them, so their figures and tools are the person's own as well."""
+    notes = [clean_notes(c.projects) for c in profile.companies]
+    if plan == "B":
+        notes += [line for c in profile.companies for line in (c.job_title, *c.bullets)]
+    return "\n".join(text for text in notes if text)
+
+
+def keep_titles(resume: Resume) -> None:
+    """Plan B: every job's title is the one the uploaded resume writes (or the Jobs box saved), whatever the model
+    wrote or a fix changed. Changes the resume in place."""
+    for exp in resume.experience:
+        exp.job_title = resume.profile.companies[exp.company_index].job_title
+
+
+def same_headline(resume: Resume, written: str = "") -> None:
+    """Plan B: the summary's first words read as the line under the name (the post's role, HEADLINE): a summary that
+    opens with the headline's words, in any letter case, with or without a level, opens with the headline as written.
+    `written`: the headline as the model wrote it, whose level comes back when general_role_fixes left only the common
+    title ('Senior Voice AI Engineer' -> 'AI Engineer' -> 'Senior AI Engineer'). The job titles stay the person's own.
+    Changes the resume in place."""
+    title = _title_core(resume.headline)
+    lead = _LEADING_LEVEL.match(_title_core(written))
+    if title and lead and not _LEADING_LEVEL.match(title):
+        title = lead.group(0) + title
+    if title:
+        resume.headline = title
+        resume.summary = _title_opening(title).sub(lambda match: match.group(1) + title, resume.summary, count=1)
+
+
+MAX_ADDED_TOOL_FLAGS = 12
+
+
+def added_tool_flags(resume: Resume, analysis: JDAnalysis, hints: str, language: str | None = None) -> list[Flag]:
+    """Plan B: one flag for each bullet that names a term of the job post (its must-haves, nice-to-haves and keywords,
+    and the language the current job names by the owner's rule, `language`) that its job's own original bullets and
+    project notes do not name, nor the person's hints: the post's tools may be named freely (the owner's choice), and
+    the person checks each one. The most recent jobs first, at most MAX_ADDED_TOOL_FLAGS."""
+    terms = _unique([*analysis.must_have_skills, *analysis.nice_to_have_skills, *analysis.keywords])
+    if language and not any(languages.names(term, language) for term in terms):
+        terms.append(language)
+    flags: list[Flag] = []
+    for exp in resume.experience:
+        company = resume.profile.companies[exp.company_index]
+        own = "\n".join([hints, clean_notes(company.projects), company.job_title, *company.bullets])
+        for bullet in exp.bullets:
+            added = [term for term in terms if mentions(bullet, term) and not mentions(own, term)
+                     and not (language and languages.names(term, language) and languages.names(own, language))]
+            if added:
+                one = len(added) == 1
+                flags.append(Flag(
+                    section=f"experience:{exp.company_index}", text=bullet, level="verify",
+                    reason=f"Added for this job post: {_quoted(added)} {'is' if one else 'are'} not in your original "
+                           f"bullets for {company.name}. Keep {'it' if one else 'them'} only if you used "
+                           f"{'it' if one else 'them'} there."))
+    return flags[:MAX_ADDED_TOOL_FLAGS]
 
 
 def figure_key(token: str) -> str:

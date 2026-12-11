@@ -41,6 +41,13 @@
         </div>
         <p class="small muted" id="spell-hint">American spelling (optimization, behavior).</p>
       </div>
+      <div class="spelling plan">
+        <div class="tabs" role="group" aria-label="Plan">
+          <button id="plan-a" type="button" class="on" aria-pressed="true">Plan A</button>
+          <button id="plan-b" type="button" aria-pressed="false">Plan B</button>
+        </div>
+        <p class="small muted" id="plan-hint">New job titles and bullets, written for this job.</p>
+      </div>
       <div class="create">
         <button class="primary btn-lg" id="create" type="button" disabled><span class="icon i-spark" aria-hidden="true"></span>Create resume &amp; cover letter</button>
         <button class="link-btn" id="resume-only" type="button" disabled>Resume only</button>
@@ -97,6 +104,15 @@ let working = false, letterComing = false, ticking = null;
 let timed = null;  // { runId, pageMs }: the run this page just tailored, and how long the page waited for it
 const NO_LETTER = 'Your resume is ready. The cover letter could not be written this time; press Add cover letter to try again.';
 let spelling = 'us';  // the US style / EU style buttons: US each time the page opens
+// The Plan A / Plan B buttons: A each time the page opens. Plan B keeps your job titles and projects as your resume
+// has them; it needs a resume whose titles and bullets were kept (every job: planBReady), else its button is greyed.
+let plan = 'A';
+const PLAN_HINT = {
+  A: 'New job titles and bullets, written for this job.',
+  B: 'Your own job titles and projects. The bullets are reworded for this job.',
+};
+const PLAN_B_NOTE = 'Upload this resume again to use Plan B, or type each job\'s title and bullets in the Jobs box '
+  + 'on the Profile page.';  // as app/schemas.py PLAN_B_NOTE
 const SPELLING_HINT = {
   us: 'American spelling (optimization, behavior).',
   eu: 'British spelling (optimisation, behaviour), "Kind regards," and "CV".',
@@ -105,12 +121,29 @@ const SPELLING_HINT = {
 function recall() { return recallValue('resumeId'); }  // per account, cleared at logout
 function remember(id) { rememberValue('resumeId', id); }
 function chosenId() { return Number($('#resume').value) || null; }
+// As app/schemas.py plan_b_ready: every job has its title and at least one bullet saved
+function planBReady(r) {
+  const jobs = (r && r.profile.companies) || [];
+  return jobs.length > 0 && jobs.every(c => (c.job_title || '').trim() && (c.bullets || []).length > 0);
+}
+function choosePlan(value) {  // Plan B only for a resume that has what it needs
+  const ready = planBReady(resumes.find(x => x.id === chosenId()));
+  plan = value === 'B' && ready ? 'B' : 'A';
+  for (const [id, name] of [['#plan-a', 'A'], ['#plan-b', 'B']]) {
+    $(id).classList.toggle('on', name === plan);
+    $(id).setAttribute('aria-pressed', String(name === plan));
+  }
+  $('#plan-b').disabled = working || !ready;
+  $('#plan-b').title = ready ? '' : PLAN_B_NOTE;
+  $('#plan-hint').textContent = ready || !resumes.length ? PLAN_HINT[plan] : PLAN_B_NOTE;
+}
 function busy(on, text = '') {
   working = on;
   for (const button of [$('#create'), $('#resume-only'), $('#add-cover'), $('#rewrite-cover'), $('#spell-us'),
-    $('#spell-eu'), ...$$('#cert-rows input'), ...$$('#link-rows input')]) {
+    $('#spell-eu'), $('#plan-a'), $('#plan-b'), ...$$('#cert-rows input'), ...$$('#link-rows input')]) {
     if (button) button.disabled = on || !resumes.length;
   }
+  if (!planBReady(resumes.find(x => x.id === chosenId()))) $('#plan-b').disabled = true;
   if ($('#status').textContent !== text) $('#status').textContent = text;  // a live region: only real changes are read out
 }
 function say(text) { $('#announce').textContent = text; }  // for screen readers: each new step, never the clock
@@ -234,6 +267,7 @@ function showResult(run, view = 'resume') {
     chip(run.pages === 1 ? '1 page' : `${run.pages} pages`, run.fits ? 'ok' : 'bad'),
     chip(`${Math.round(run.coverage.score * 100)}% keywords`, run.coverage.score >= 0.8 ? 'ok' : 'warn'),
     chip(run.spelling === 'eu' ? 'EU style' : 'US style'),
+    run.plan === 'B' ? chip('Plan B') : null,
     ME.admin ? [chip(run.served_model || run.requested_model), chip(money(run.cost_usd + (run.cover_cost_usd || 0)))] : null);
   $('#downloads').replaceChildren(
     download(`/api/runs/${id}/resume.pdf?download=1`, run.spelling === 'eu' ? 'Download CV PDF' : 'Download resume PDF'),
@@ -248,9 +282,9 @@ function showResult(run, view = 'resume') {
 }
 
 // The page's address names the run on screen ('/tailor?run=7'), and its history entry keeps the preview shown and
-// what the run was made from (the job, the base resume, the style, the company and the links ticked), so the result
-// comes back as it was after a reload or Back (restoreShown). Chrome opens a web link clicked in the preview
-// (LinkedIn, GitHub, the website) in this tab, and the page then loads afresh.
+// what the run was made from (the job, the base resume, the style, the company and the links ticked; the plan is the
+// run's own), so the result comes back as it was after a reload or Back (restoreShown). Chrome opens a web link
+// clicked in the preview (LinkedIn, GitHub, the website) in this tab, and the page then loads afresh.
 function keepShown(view) {
   const { run, jd, profileId, spelling: style, company, links } = current;
   history.replaceState({ run: run.run_id, view, jd, profileId, spelling: style, company, links }, '',
@@ -271,8 +305,9 @@ async function restoreShown() {
   if (!run || run.status !== 'ok') { history.replaceState(null, '', '/tailor'); return; }
   const kept = history.state && history.state.run === id ? history.state : {};
   chooseSpelling(run.spelling === 'eu' ? 'eu' : 'us');
+  choosePlan(run.plan === 'B' ? 'B' : 'A');
   current = { run, jd: kept.jd ?? null, profileId: kept.profileId ?? null, spelling, company: kept.company ?? null,
-    links: kept.links ?? null };
+    links: kept.links ?? null, plan: run.plan === 'B' ? 'B' : 'A' };
   showResult(run, kept.view === 'resume' ? 'resume' : 'cover');
 }
 
@@ -376,8 +411,10 @@ function clearResult() {  // no usable result: do not leave the previous one's d
 async function tailorNow(jd, withLetter, company, link) {
   const profileId = chosenId(), links = chosenLinks();
   const began = Date.now();
+  const chosenPlan = plan;
   const body = { jd, profile_id: profileId, spelling, company_name: company, job_link: link,
-    ...(withLetter ? { cover_letter: true } : {}), ...(links ? { links } : {}) };
+    ...(withLetter ? { cover_letter: true } : {}), ...(links ? { links } : {}),
+    ...(chosenPlan === 'B' ? { plan: 'B' } : {}) };  // Plan A as before: nothing more sent
   let run;
   try {
     run = await finished(await api('/api/tailor', { method: 'POST', body }),
@@ -388,7 +425,7 @@ async function tailorNow(jd, withLetter, company, link) {
     throw new Error(run.error || 'Tailoring failed.');
   }
   timed = { runId: run.run_id, pageMs: Date.now() - began };
-  current = { run, jd, profileId, spelling, company, links };
+  current = { run, jd, profileId, spelling, company, links, plan: chosenPlan };
   $('#cert-note').replaceChildren();  // a note about the previous resume's ticks
   return run;
 }
@@ -410,6 +447,7 @@ async function create(withLetter, keepResume = false) {
   let company = $('#company').value.trim();
   const reuse = keepResume && current && current.jd === jd && current.profileId === chosenId()
     && current.spelling === spelling && current.company === company  // a new style or company: made again
+    && (current.plan || 'A') === plan  // the other plan: made again
     && sameLinks(current.links, chosenLinks());  // other links ticked: made again too
   if (!reuse) {
     const found = await companyFor(jd);
@@ -697,8 +735,10 @@ $('#create').addEventListener('click', () => create(true));
 $('#resume-only').addEventListener('click', () => create(false));
 $('#spell-us').addEventListener('click', () => chooseSpelling('us'));
 $('#spell-eu').addEventListener('click', () => chooseSpelling('eu'));
+$('#plan-a').addEventListener('click', () => choosePlan('A'));
+$('#plan-b').addEventListener('click', () => choosePlan('B'));
 $('#rewrite-cover').addEventListener('click', () => create(true, true));  // a new letter for the same resume
-$('#resume').addEventListener('change', () => { remember(chosenId()); resumeNote(); showLinks(); });
+$('#resume').addEventListener('change', () => { remember(chosenId()); resumeNote(); showLinks(); choosePlan(plan); });
 $('#show-resume').addEventListener('click', () => preview('resume'));
 $('#show-cover').addEventListener('click', () => preview('cover'));
 
@@ -730,6 +770,7 @@ async function init() {
   resumeNote();
   showLinks();  // from the resumes just read: nothing more is asked
   busy(false);
+  choosePlan('A');
   await restoreShown();
   if (ME.admin) await modelsNote();
 }

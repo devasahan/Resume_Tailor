@@ -20,6 +20,10 @@ the posting's own title for the cover letter and History. Its middle jobs fit th
 of its time (v42): a senior AI post's five jobs read Junior Data Scientist, Data Scientist, AI Engineer, AI Engineer
 II, Senior AI Engineer (v50), and a job that ended before 2023 is a "Machine Learning Engineer", not an "AI Engineer",
 unless its notes name that title.
+Plan B (the Tailor page's switch, `plan` in the context) keeps each job's title as the profile holds it and builds
+each job's bullets from its own original bullets (plan_b_bullets): the most recent job's say each project with the
+post's terms, jobs 2-3 work one of the post's terms into the project's own words, and older jobs keep their bullets as
+written; its headline is the post's role at its level, which the summary opens with.
 Its cover letter has the shape the letter prompt asks for (v48): 4 paragraphs of 280-360 words in plain, confident
 sentences: why the person fits the role, the post's next needs one by one (each named as the post names it, then the
 resume's own result for it), two first steps on the work the post describes ("I will ..."), and a short close.
@@ -217,6 +221,7 @@ SUMMARY_RESULTS = [
     "moved {k1} order processing{size} to a tested setup, cutting missing-order tickets from {was} to {now} a week",
 ]
 SUMMARY_LINES = 4  # the most the prompt asks for (v45)
+SUMMARY_MOST_WORDS = 60  # ... and its words (45-60)
 # the current job's scale and results beyond its first bullet (estimate mode): one figure each in two more bullets
 CURRENT_COUNTS = ("23", "17")
 # The current job names the post's language where the work used it: in its second bullet (its first is its biggest
@@ -464,6 +469,63 @@ def _title_ladder(prefix: str, base: str, count: int, current: int = 0) -> list[
     if room > len(ladder) and f"Associate {nearest}" not in ladder:  # then an 'Associate' title before the junior one
         ladder.insert(len(ladder) - 1, f"Associate {nearest}")
     return _spread(ladder, count, current)
+
+
+# Plan B: how the most recent job's bullets say a project in the post's terms (fully tailored), and how jobs 2-3 work
+# one of the post's terms into the project's own words. Each ends the bullet; the project is the original's words.
+PLAN_B_FULL = [
+    "{verb} {project} with {k1} and {k2}, cutting manual follow-up for {size}.",
+    "{verb} {project} in {k1}, adding {k2} checks so releases stopped breaking reports.",
+    "{verb} {project} on {k1}, with {k2} reviews that kept the team's work consistent.",
+]
+PLAN_B_TAILORED = "{verb} {project}, using {k1} for the parts that needed it."
+# A project that carries a second bullet (a job given more bullets than its original has) opens with another verb, and
+# an older job's says the same project once more in other words
+PLAN_B_AGAIN = ("Extended", "Tested", "Documented", "Monitored", "Hardened", "Reviewed")
+PLAN_B_OLDER_AGAIN = "{verb} {project} with a checklist the team reused."
+PLAN_B_TAILORED_JOBS = 3  # the most recent job fully, then jobs 2 and 3 (the owner's choice)
+PROJECT_WORDS = 10  # the original bullet's words a tailored bullet keeps after its verb, up to its first clause
+
+
+def _project(bullet: str) -> tuple[str, str]:
+    """(its verb, what follows it up to its first clause) of an original bullet: 'Built streaming pipelines in Python
+    for the finance team.' -> ('Built', 'streaming pipelines in Python for the finance team'); 'Rebuilt the billing
+    jobs so finance closed sooner.' -> ('Rebuilt', 'the billing jobs'), at most PROJECT_WORDS words after the verb."""
+    words = bullet.strip().rstrip(".").split()
+    if not words:
+        return "Delivered", "the team's work"
+    rest = re.split(r",| so | and | which | to cut | cutting ", " ".join(words[1:]), maxsplit=1)[0]
+    return words[0][0].upper() + words[0][1:], " ".join(rest.split()[:PROJECT_WORDS]) or "the team's work"
+
+
+def plan_b_bullets(company: dict, index: int, n: int, mine: list[str], language: str | None,
+                   current: bool) -> list[str]:
+    """Plan B's bullets for one job (the index-th most recent), `n` of them, from its own original bullets in order (a
+    project carries a second bullet when there are fewer): the most recent job says each project with the post's
+    terms (`mine`, what the job could use; the current job names `language` in its second bullet), jobs 2-3 work one
+    term into the project's own words, and older jobs keep each original bullet as written."""
+    originals = [str(b) for b in company.get("bullets") or []] or ["Delivered the team's planned work."]
+    bullets = []
+    for j in range(n):
+        original = originals[j % len(originals)]
+        verb, project = _project(original)
+        again = j >= len(originals)  # a second bullet for the same project: another verb
+        if again:
+            verb = PLAN_B_AGAIN[(j - len(originals)) % len(PLAN_B_AGAIN)]
+        fresh = [term for term in mine if count(project, term) == 0] or mine  # a term the project does not name
+        k1, k2 = fresh[j % len(fresh)], fresh[(j + 1) % len(fresh)]
+        if current and language and j == 1 and not count(project, language):
+            k1 = language
+        if index == 0:
+            bullets.append(PLAN_B_FULL[j % len(PLAN_B_FULL)].format(
+                verb=verb, project=project, k1=k1, k2=k2, size=LEAD_SIZES[j % len(LEAD_SIZES)]))
+        elif index < PLAN_B_TAILORED_JOBS:
+            bullets.append(PLAN_B_TAILORED.format(verb=verb, project=project, k1=k1))
+        elif again:
+            bullets.append(PLAN_B_OLDER_AGAIN.format(verb=verb, project=project))
+        else:  # the same project, in the person's own words
+            bullets.append(original if original.endswith(".") else original + ".")
+    return bullets
 
 
 def _spread(ladder: list[str], count: int, current: int) -> list[str]:
@@ -727,6 +789,8 @@ class FakeClient(LLMClient):
         language = languages.wanted_language(posting, jd) or languages.usual_language(posting)
         current = next((i for i, c in enumerate(companies) if is_current(Company.model_validate(c), i)), 0)
         titles = _title_ladder(prefix, general, len(companies), current)  # the current job's: the post's, usual noun
+        plan_b = ctx.get("plan") == "B"
+        role = titles[current] if titles else general  # Plan B's headline: the post's role at its level
         bank = DETAILED if self.style == "detailed" else CONCISE
         if self.style == "detailed":  # deliberately too long, to exercise the fit-to-one-page steps; asked to
             # shorten, it follows the smaller budget it is given, as a real model would
@@ -744,6 +808,12 @@ class FakeClient(LLMClient):
             n = counts[min(index, len(counts) - 1)]
             if len(companies) == 1:  # one job cannot overflow its page without repeating the whole bank
                 n = min(n, len(bank))
+            if plan_b:  # the person's own title, the bullets from the job's own; the post's tools by their dates only
+                mine = [term for term in k if fits_era(term, 0, end)] or GENERIC
+                held = is_current(Company.model_validate(company), index)
+                experience.append({"company_index": index, "job_title": str(company.get("job_title", "")),
+                                   "bullets": plan_b_bullets(company, index, n, mine, language, held)})
+                continue
             mine = [term for term in k if fits_era(term, index, end)] or GENERIC  # only what this job could use
             lead = first_project(str(company.get("projects", "")))  # the person's own work, from their notes
             bullets = []
@@ -779,8 +849,11 @@ class FakeClient(LLMClient):
             experience.append({"company_index": index, "job_title": title, "bullets": bullets})
 
         industry = post_industry(jd)
-        summary = self._summary(titles[0] if titles else target, k, companies, current, made, estimate, industry,
-                                ctx.get("paper") or "Letter")
+        if plan_b:
+            summary = self._summary_b(role, k, companies, current, experience, industry, ctx.get("paper") or "Letter")
+        else:
+            summary = self._summary(titles[0] if titles else target, k, companies, current, made, estimate, industry,
+                                    ctx.get("paper") or "Letter")
         shown = " ".join([summary] + [b for exp in experience for b in exp["bullets"]])
         # its must-haves: the keywords it shows at least twice (a real model writes the posting's must-haves in), so a
         # test that swaps one bullet never takes away a must-have's only mention; and the language the post wants most,
@@ -824,8 +897,9 @@ class FakeClient(LLMClient):
                 for i in range(len(companies))
             ],
             "sections": {
-                "headline": titles[0] if titles else general,  # the most recent title, word for word
-                "specialties": demo_specialties(must, industry, titles[0] if titles else general),
+                # the most recent title, word for word (Plan B: the post's role)
+                "headline": role if plan_b else titles[0] if titles else general,
+                "specialties": demo_specialties(must, industry, role if plan_b else titles[0] if titles else general),
                 "summary": summary,
                 "skills": groups,
                 "experience": experience,
@@ -872,6 +946,29 @@ class FakeClient(LLMClient):
         if summary_lines(summary, paper) > SUMMARY_LINES:
             summary = " ".join(part for part in (opening, result(current, False),
                                                  result(older, False) if older is not None else last) if part)
+        return summary
+
+    @staticmethod
+    def _summary_b(role: str, k: list[str], companies: list[dict], current: int, experience: list[dict],
+                   industry: str, paper: str) -> str:
+        """Plan B's summary: the post's role (the headline) with the years and the post's first two terms, then 'At
+        <current job>, <its first bullet>' and 'At <the job before>, <its first bullet>', each cut to its first words
+        while the summary takes more than 4 lines."""
+        years = years_phrase(experience_months([Company.model_validate(c) for c in companies]))
+        stay = f"{years} of experience" if years else "hands-on experience"
+        who = industry.lower() if industry else "product and operations"
+        opening = f"{role} with {stay} building systems with {k[0]} and {k[1]} for {who} organizations."
+        jobs = [index for index in (current, current + 1) if index < len(experience) and experience[index]["bullets"]]
+
+        def said(index: int, words: int) -> str:
+            text = experience[index]["bullets"][0].rstrip(".")
+            text = " ".join(text.split()[:words]).rstrip(",")
+            return f"At {companies[index].get('name', '')}, {text[0].lower()}{text[1:]}."
+
+        for words in (40, 16, 12, 9):
+            summary = " ".join([opening, *(said(index, words) for index in jobs)])
+            if summary_lines(summary, paper) <= SUMMARY_LINES and len(summary.split()) <= SUMMARY_MOST_WORDS:
+                break
         return summary
 
     def _cover_letter(self, ctx: dict) -> dict:

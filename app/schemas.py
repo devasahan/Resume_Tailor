@@ -70,8 +70,9 @@ def job_bullets(lines: list[str]) -> list[str]:
 class Company(BaseModel):
     name: str
     # The job's title exactly as the uploaded resume writes it ("" when it does not say), and its bullets, each copied
-    # as written without its mark: Plan B keeps the title and builds the bullets from these. Both are "" and [] in
-    # profiles saved before; the Profile page's Jobs box changes them. Tailoring does not use them yet.
+    # as written without its mark: Plan B (TailorResult.plan) prints the title as it is and builds the job's bullets
+    # from these; Plan A does not use them. Both are "" and [] in profiles saved before; the Profile page's Jobs box
+    # changes them.
     job_title: str = Field("", description="this job's title, exactly as written; \"\" when not stated")
     start: str = ""  # e.g. "Jan 2021"
     end: str = ""  # e.g. "Mar 2023" or "Present"
@@ -152,6 +153,18 @@ class Profile(BaseModel):
     companies: list[Company] = Field(default_factory=list)  # most recent first
     education: list[Education] = Field(default_factory=list)
     certifications: list[Certification] = Field(default_factory=list)  # what the person has ([] in older profiles)
+
+
+PLANS = ("A", "B")  # the Tailor page's Plan A / Plan B switch (app/prompts/__init__.py says what each one does)
+# Why Plan B cannot be chosen for a resume (plan_b_ready): an upload made before the titles and bullets were kept
+PLAN_B_NOTE = ("Upload this resume again to use Plan B, or type each job's title and bullets in the Jobs box on the "
+               "Profile page.")
+
+
+def plan_b_ready(profile: Profile) -> bool:
+    """Whether Plan B can tailor this resume: every job has its title and at least one bullet saved (the Jobs box's
+    'n of m' is then 'm of m'). Plan B prints each title as it is and builds each job's bullets from its own."""
+    return bool(profile.companies) and all(c.job_title.strip() and c.bullets for c in profile.companies)
 
 
 # ---------------------------------------------------------------- what the model returns
@@ -461,6 +474,10 @@ class TailorResult(BaseModel):
     jd: str = ""  # the job description this run was made for (a cover letter can be written later from it)
     metrics_mode: str = ""  # the "Numbers in bullets" setting the run was made with ("" for older runs)
     spelling: Literal["", "us", "eu"] = ""  # the Tailor page's US/EU style button ("" for older runs: US)
+    # The Tailor page's Plan A / Plan B switch ("A" for older runs). Plan B keeps each job's title as the uploaded
+    # resume writes it and builds its bullets from the job's own; an edit, a certification tick and a new cover letter
+    # keep it.
+    plan: Literal["A", "B"] = "A"
     career_plan: list[CareerStep] = Field(default_factory=list)  # how the model spread the JD across the jobs
     # The model's picks, the rows the Tailor page shows. [] while the Certifications section is off, and in older runs.
     certifications: list[CertificationChoice] = Field(default_factory=list)

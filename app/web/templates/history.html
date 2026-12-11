@@ -96,7 +96,8 @@ function row(d) {
     el('td', { text: d.role || '-' }), el('td', { class: 'link-cell' }, postLink(d.job_link)),
     el('td', {}, chip(`${FILES[d.kind] || d.kind} ${d.format.toUpperCase()}`, d.kind === 'cover_letter' ? 'ok' : ''),
       el('div', { class: 'small muted', text: d.filename })),
-    el('td', { text: d.model || '-' }), el('td', { text: money(d.cost_usd) }),
+    el('td', { text: `Plan ${d.plan || 'A'}` }), el('td', { text: d.model || '-' }),
+    el('td', { text: money(d.cost_usd) }),
     el('td', { class: 'nowrap' }, d.run_kept
       ? [opener(d, 'resume.pdf', 'Resume'), d.has_cover ? opener(d, 'cover.pdf', 'Cover letter') : null,
          opener(d, 'jd.txt', 'Job description')]
@@ -113,7 +114,8 @@ function day(group, open, today, partial) {  // partial: older downloads of this
         text: `${counted(count.resume, 'resume', more)} · ${counted(count.cover_letter, 'cover letter', more)} · ${money(dayCost(group.items))}`
           + (partial ? ' (older ones not shown)' : '') })),
     el('div', { class: 'table-wrap' }, el('table', { class: 'wide zebra' },
-      el('thead', {}, el('tr', {}, ['Time', 'Account', 'Resume of', 'Company', 'Job title', 'Job link', 'File', 'Model', 'Cost', 'Open'].map(h => el('th', { text: h })))),
+      el('thead', {}, el('tr', {}, ['Time', 'Account', 'Resume of', 'Company', 'Job title', 'Job link', 'File',
+        'Plan', 'Model', 'Cost', 'Open'].map(h => el('th', { text: h })))),
       el('tbody', {}, group.items.map(row)))));
 }
 
