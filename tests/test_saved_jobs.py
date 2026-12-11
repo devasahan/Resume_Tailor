@@ -122,7 +122,8 @@ def test_a_sentence_under_a_company_line_is_a_bullet_not_its_title():
     Paraprofessional', in a section where the lines under companies read as titles); a sentence, even one ending in a
     role word, is a bullet without its mark."""
     text = "\n".join([*HEAD, "Northwind Labs | Remote   Mar 2022 - Present",
-                      "Mentored two new hires as their team lead", "Contoso | Hybrid   Jul 2016 - May 2019", "Special Education Paraprofessional",
+                      "Mentored two new hires as their team lead", "Contoso | Hybrid   Jul 2016 - May 2019",
+                      "Special Education Paraprofessional",
                       "- Helped 12 students each day.", *TAIL])
     assert [(c.name, c.job_title, c.bullets) for c in parse_resume_text(text).companies] == [
         ("Northwind Labs", "", ["Mentored two new hires as their team lead"]),

@@ -14,8 +14,8 @@ from typing import NamedTuple
 from ..pipeline.facts import parse_point
 from ..pipeline.validate import same_certification
 from ..schemas import (
-    CODE_SITE,
     BULLET_MARK,
+    CODE_SITE,
     EMAIL_RE,
     Certification,
     Company,
