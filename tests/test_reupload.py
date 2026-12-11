@@ -4,8 +4,8 @@ The lines are what pdfplumber extracts from the app's PDFs (extract_text in app/
 read). Since the restyle a job line starts with the title and joins its parts with ' · ', with en-dash dates on the
 right; a line too long for the page breaks before the company or a place. Resumes made before put the company first,
 with ' | ' and hyphens, and some stacked the title on its own line. Every fact the profile holds comes back: the name,
-the contact details, each employer (name, dates, work mode, place), each school and each certification. The profile
-keeps no job titles (each run writes its own), so a title must never come back as an employer or a place.
+the contact details, each employer (name, dates, work mode, place) with its job's title and bullets, each school and
+each certification. A title must never come back as an employer or a place.
 """
 import io
 import re
@@ -63,6 +63,16 @@ BULLETS = ["• Built streaming pipelines in Python and Kafka for the finance te
            "• Moved 120 reports to Snowflake and retired the old warehouse.",
            "• Wrote the order services in Java.",
            "• Cleaned the sales data in Excel every week."]
+# The employers as read back: each with its job's title and bullet (the bullet without its mark)
+READ_BACK = [company.model_copy(update={"job_title": title, "bullets": [bullet.removeprefix("• ")]})
+             for company, title, bullet in zip(COMPANIES, TITLES, BULLETS)]
+
+
+def as_read(resume: Resume) -> list[dict]:
+    """The employers of a resume the app made, as the reader should give them back: each with the title and the
+    bullets printed for it, within the limits a job keeps (a title of 80 characters at most)."""
+    return [Company.model_validate({**company.model_dump(), "job_title": exp.job_title, "bullets": exp.bullets})
+            .model_dump() for company, exp in zip(resume.profile.companies, resume.experience)]
 
 
 def new_design(gap: str = "   ", wrapped_contact: bool = False, long_break: str = "company") -> str:
@@ -124,7 +134,7 @@ def assert_reads_back(text: str) -> None:
     profile = parse_resume_text(text)
     assert profile.name == NAME
     assert profile.contact.model_dump() == CONTACT.model_dump()  # GitHub and the website too, each in its own field
-    assert [c.model_dump() for c in profile.companies] == [c.model_dump() for c in COMPANIES]
+    assert [c.model_dump() for c in profile.companies] == [c.model_dump() for c in READ_BACK]
     places = {value for company in profile.companies for value in (company.name, company.location)}
     assert not places & set(TITLES)  # a job title is never read as an employer or a place
     assert [(e.school, e.degree, e.field, e.start, e.end) for e in profile.education] == [
@@ -178,7 +188,7 @@ def assert_file_reads_back(text: str, resume: Resume) -> None:
     profile = parse_resume_text(text)
     assert profile.name == NAME
     assert profile.contact.model_dump() == resume.profile.contact.model_dump()  # with all three links
-    assert [c.model_dump() for c in profile.companies] == [c.model_dump() for c in COMPANIES]
+    assert [c.model_dump() for c in profile.companies] == as_read(resume)
     titles = {e.job_title for e in resume.experience}
     assert not {value for c in profile.companies for value in (c.name, c.location)} & titles
     assert [(e.school, e.degree, e.field, e.start, e.end) for e in profile.education] == [
@@ -243,8 +253,7 @@ def test_job_titles_the_rules_do_not_know_read_back_from_the_apps_files(jobs):
         assert "\nAustin, TX · Remote\n" in texts["Letter step 0"]
         assert "\nRivera, Quinn · New York, NY · Hybrid\n" in texts["A4 step 0"]
     for label, text in texts.items():
-        assert [c.model_dump() for c in parse_resume_text(text).companies] == [
-            company.model_dump() for _title, company in jobs], label
+        assert [c.model_dump() for c in parse_resume_text(text).companies] == as_read(resume), label
 
 
 # ---------------------------------------------------------------- the reader's second review
@@ -260,8 +269,7 @@ def test_a_bullet_holding_a_range_is_no_employer_in_the_apps_files():
     word = extract_text(resume_docx(resume, styles("Letter")[0]), "resume.docx")
     for label, text in (("PDF", pdf), ("Word", word)):
         assert "\n• Led the 2019 – 2021 move of 40 services to AWS.\n" in text, label
-        assert [c.model_dump() for c in parse_resume_text(text).companies] == [
-            c.model_dump() for c in COMPANIES], label
+        assert [c.model_dump() for c in parse_resume_text(text).companies] == as_read(resume), label
 
 
 def test_a_job_title_that_wraps_reads_back():
@@ -279,8 +287,7 @@ def test_a_job_title_that_wraps_reads_back():
     texts["Word"] = extract_text(resume_docx(resume, styles("Letter")[0]), "resume.docx")
     assert "\nSystems\nFourth Coffee · Seattle, WA · Onsite\n" in texts["A4 step 0"]
     for label, text in texts.items():
-        assert [c.model_dump() for c in parse_resume_text(text).companies] == [
-            c.model_dump() for c in profile.companies], label
+        assert [c.model_dump() for c in parse_resume_text(text).companies] == as_read(resume), label
 
 
 def test_a_certification_with_a_year_and_no_issuer_reads_back_from_the_word_copy():
@@ -429,7 +436,7 @@ def test_a_company_with_no_place_under_a_broken_line_keeps_its_name():
          Company(name="Fourth Coffee", start="Feb 2020", end="Sep 2022", location="Seattle, WA", mode="Onsite"))])
     for label, text in every_render(resume).items():
         if " step 0" not in label:
-            assert parse_resume_text(text).companies[0].model_dump() == northwind.model_dump(), label
+            assert parse_resume_text(text).companies[0].model_dump() == as_read(resume)[0], label
 
 
 def test_a_word_file_whose_styles_link_points_at_the_document_is_still_read():

@@ -195,7 +195,7 @@ async def read_resume(
             )
             profile, method = outcome.value, f"model:{model_id}"  # type: ignore[assignment]
             for company in profile.companies:  # type: ignore[union-attr]
-                company.projects = ""  # only the person types these, on the Profile page
+                company.projects = ""  # only the person types these (the title and bullets stay)
         except GenerationFailed as exc:
             outcome = exc.outcome
             notes.append(f"The model could not parse the resume ({str(exc)[:160]}). Used the rule-based parser instead.")

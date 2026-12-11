@@ -2,9 +2,17 @@
   "name": "Jordan Rivera",
   "contact": {"email": "jordan.rivera@example.com", "phone": "(555) 010-2030", "linkedin": "linkedin.com/in/jordanrivera", "location": "Austin, TX", "website": ""},
   "companies": [
-    {"name": "Northwind Labs", "start": "Mar 2022", "end": "Present", "mode": "Remote", "location": ""},
-    {"name": "Contoso Systems", "start": "Jun 2019", "end": "Feb 2022", "mode": "Onsite", "location": "Dallas, TX"},
-    {"name": "Fabrikam Inc.", "start": "Jul 2016", "end": "May 2019", "mode": "Hybrid", "location": ""}
+    {"name": "Northwind Labs", "job_title": "Senior Data Engineer", "start": "Mar 2022", "end": "Present",
+     "mode": "Remote", "location": "",
+     "bullets": ["Built streaming pipelines in Python and Kafka for the finance team.",
+                 "Moved 120 reports to Snowflake and retired the old warehouse."]},
+    {"name": "Contoso Systems", "job_title": "Data Engineer", "start": "Jun 2019", "end": "Feb 2022",
+     "mode": "Onsite", "location": "Dallas, TX",
+     "bullets": ["Wrote nightly ETL jobs in Airflow and SQL for the sales data.",
+                 "Cut the report run time from 6 hours to 40 minutes."]},
+    {"name": "Fabrikam Inc.", "job_title": "Data Analyst", "start": "Jul 2016", "end": "May 2019",
+     "mode": "Hybrid", "location": "",
+     "bullets": ["Cleaned the store sales data in Excel and SQL every week."]}
   ],
   "education": [
     {"school": "University of Texas at Austin", "degree": "B.S.", "field": "Computer Science", "start": "", "end": "2016", "details": ""}

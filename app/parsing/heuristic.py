@@ -16,11 +16,13 @@ from ..pipeline.validate import same_certification
 from ..schemas import (
     CODE_SITE,
     EMAIL_RE,
+    LIST_MARK,
     Certification,
     Company,
     Contact,
     Education,
     Profile,
+    job_bullets,
 )
 
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)")
@@ -475,9 +477,34 @@ def _section_layout(lines: list[str]) -> _Layout:
     return _Layout(dots, dotted, stacks, own)
 
 
+class _JobLine(NamedTuple):
+    """What _parse_company_line read on a dated experience line."""
+    company: Company | None  # the employer, with its title when the lines say which part it is; None for no job line
+    taken: int = 0  # how many of the lines under it were read as the rest of it
+    above: bool = False  # True when the line above it was read as part of it (its company, or its text over its dates)
+    title_under: bool = False  # True when the line under it is its title (a company over its title), not a bullet
+    lone_title: bool = False  # True when it holds a title alone and no line around it named the company
+
+
+def _title_under(line: str | None, stacks: int) -> str:
+    """The title on the line under a dated line holding a company alone ('Northwind Labs | Remote   2019 – 2021' over
+    'Senior Data Engineer'), or "": a part that reads as a title, or (in a section whose lines like it hold a company
+    over its title, `stacks` < 0) as a name ('Special Education Paraprofessional'), each word capitalized. Never a
+    bullet, a dated line, a sub-heading, a sentence ('Mentored the new lead.'), or a place or work mode alone."""
+    if (not line or line.endswith(":") or _LIST_MARK.match(line) or _JOB_SUB_HEADING.fullmatch(line)
+            or DATE_RANGE_RE.search(line) or POINT_RE.search(line)):
+        return ""
+    part = SEPARATOR_RE.split(line, maxsplit=1)[0].strip(" ,")
+    if (not part or part.endswith(".") or not _capitalized(part) or LOCATION_RE.fullmatch(part)
+            or MODE_RE.fullmatch(part) or COMPANY_MARK_RE.search(part)):
+        return ""
+    return part if _reads_as_title(part) or (stacks < 0 and _reads_as_name(part)) else ""
+
+
 def _parse_company_line(line: str, previous: str | None, below: list[str], company_above: bool,
-                        layout: _Layout) -> tuple[Company | None, int]:
-    """(the employer on a dated experience line or None, how many of the lines under it were read as the rest of it).
+                        layout: _Layout) -> _JobLine:
+    """The employer on a dated experience line, if any, with its title where the lines say which part is the title,
+    and which lines around it were read as part of it (see _JobLine).
 
     The company comes first in older layouts ('Northwind Labs | Data Engineer | Remote   Mar 2022 - Present') and
     second after a title in an upload's 'Title | Company'. The app's own line joins its parts with ' · ', the title
@@ -490,14 +517,14 @@ def _parse_company_line(line: str, previous: str | None, below: list[str], compa
     titles), see _company_of_title."""
     dates = _job_dates(line)
     if dates is None:
-        return None, 0
+        return _JobLine(None)
     remainder, start, end = dates
     own_line = not remainder and bool(previous)
     if own_line:  # the date sits on its own line under the company name
         remainder, previous = previous.strip(" ,|-–—•·"), None
     kept, location, mode = _job_parts(remainder)
     if not kept:
-        return None, 0
+        return _JobLine(None)
     following = below[0] if below else None
     dotted = bool(_DOT.search(remainder))
     if dotted and len(kept) == 1 and location:
@@ -514,23 +541,25 @@ def _parse_company_line(line: str, previous: str | None, below: list[str], compa
             title_first = order > 0 if order else layout.dots > 0
         else:
             title_first = layout.dots >= 0
-        name = kept[1] if title_first else kept[0]
+        at = 1 if title_first else 0
     else:
         title_first = _reads_as_title(kept[0])
-        name = kept[1] if title_first and len(kept) > 1 and not _reads_as_title(kept[1]) else kept[0]
-    company = Company(name=name, start=start, end=end, mode=mode, location=location)
+        at = 1 if title_first and len(kept) > 1 and not _reads_as_title(kept[1]) else 0
+    company = Company(name=kept[at], start=start, end=end, mode=mode, location=location)
     if len(kept) > 1:
+        company.job_title = kept[1 - at]  # the other of the first two parts
         rest = _rest_of_job_line(following, need_company=False) if title_first else None
-        return company, int(rest is not None and _take_rest(company, rest))
+        return _JobLine(company, int(rest is not None and _take_rest(company, rest)), own_line)
     taken, rest = 1, _rest_of_job_line(following, need_company=True)
     # A title too long for a line of its own wraps by words where the app draws it, before the rest of its job line (a
     # company and its place or work mode): 'Senior Software Engineer, Payments Infrastructure and Fraud Detection   Jan
     # 2020 – 11/2021' over 'Systems' over 'Fourth Coffee · Seattle, WA · Onsite'. The two lines are read as its rest.
     tail = following if len(below) > 1 and not (location or mode or company_above) else None
+    title = kept[0]
     if tail and len(kept[0]) >= 45 and _reads_as_name(tail) and not _job_dates(tail) and _DOT.search(below[1]):
         wrapped = _rest_of_job_line(below[1], need_company=True)
         if wrapped and wrapped[0] and (wrapped[1] or wrapped[2]):
-            taken, rest = 2, wrapped
+            taken, rest, title = 2, wrapped, f"{kept[0]} {tail}"
     # A part the rules do not know as a title ('Scrum Master') alone on the line is a title over its company in a
     # section whose lines like it hold a title over its company (`layout.stacks`). With none, only where the app breaks
     # a line too long for the page before the company, whatever the title says ('Principal Agile Delivery and Release
@@ -548,15 +577,19 @@ def _parse_company_line(line: str, previous: str | None, below: list[str], compa
     if not title_first and not (
             title_over and layout.dots >= 0 and rest and rest[0] and not (location or mode) and _capitalized(kept[0])
             and not COMPANY_MARK_RE.search(kept[0])):
-        return company, 0
-    return company, taken if _company_of_title(
-        company, rest, dotted, previous if company_above else None, below) else 0
+        company.job_title = _title_under(following, layout.stacks)  # a company over its title
+        return _JobLine(company, 0, own_line, bool(company.job_title))
+    under, above = _company_of_title(company, rest, dotted, previous if company_above else None, below)
+    if company.name != kept[0]:  # the company was found, so the part on the line is the title
+        company.job_title = title
+    return _JobLine(company, taken if under else 0, own_line or above, lone_title=company.name == kept[0])
 
 
 def _company_of_title(company: Company, rest: tuple[str, str, str] | None, dotted: bool, previous: str | None,
-                      below: list[str]) -> bool:
+                      below: list[str]) -> tuple[bool, bool]:
     """Find the company of a dated line holding a job title alone (in `company.name`, maybe with a place and work
-    mode); True when the line under it (`rest`, as read by _rest_of_job_line) was read as the rest of it.
+    mode); (True when the line under it (`rest`, as read by _rest_of_job_line) was read as the rest of it, True when
+    the line above it was).
 
     The company is on the line under it, where the app puts what did not fit beside the dates ('Bluefin Commerce ·
     Dallas, TX · Onsite'). It is on the line above it (`previous`, given only in a layout with each company over its
@@ -567,34 +600,85 @@ def _company_of_title(company: Company, rest: tuple[str, str, str] | None, dotte
     next_job = len(below) > 1 and _job_dates(below[1]) is not None
     if above and above[0] and (not rest or not rest[0] or next_job):
         _take_rest(company, above)
-        return bool(rest and not rest[0]) and _take_rest(company, rest)
+        return bool(rest and not rest[0]) and _take_rest(company, rest), True
     if (not rest or not rest[0]) and dotted and company.location and not _TOWN_AND_STATE.search(company.location):
         company.name, company.location = company.location, ""
-    return rest is not None and _take_rest(company, rest)
+    return rest is not None and _take_rest(company, rest), False
 
 
 def _read_companies(lines: list[str]) -> list[Company]:
-    """The employers in the Experience section, each from its dated line, in the resume's order. A layout with each
-    company on the line over its titles shows at the first job: a company's name over the first dated line. The app's
-    own resumes start with a job line. Which part of a line is the title, where the line does not say, the section's
-    other lines tell (see _section_layout)."""
+    """The employers in the Experience section, each from its dated line, in the resume's order, with its title and
+    its bullets (the lines from its job line to the next one's, see _job_bullets). A layout with each company on the
+    line over its titles shows at the first job: a company's name over the first dated line. The app's own resumes
+    start with a job line. Which part of a line is the title, where the line does not say, the section's other lines
+    tell (see _section_layout)."""
     first = next((index for index, line in enumerate(lines) if _job_dates(line)), 0)
     above = _rest_of_job_line(lines[first - 1], need_company=True) if first else None
     company_above = bool(above and above[0])
     layout = _section_layout(lines)
-    companies: list[Company] = []
+    jobs: list[tuple[Company, int, int]] = []  # each employer, where its lines start and where its bullets start
     previous: str | None = None  # the line above, unless it belongs to a job line read already
     index = 0
     while index < len(lines):
         line = lines[index]
-        company, taken = _parse_company_line(line, previous, lines[index + 1 : index + 3], company_above, layout)
-        index += 1 + taken
-        if company:
-            companies.append(company)
+        read = _parse_company_line(line, previous, lines[index + 1 : index + 3], company_above, layout)
+        if read.company and read.lone_title and company_above and jobs and _reads_as_title(read.company.name):
+            # a second title under the company over the first one (a promotion): that company's next job
+            read.company.job_title, read.company.name = read.company.name, jobs[-1][0].name
+        if read.company:
+            jobs.append((read.company, index - read.above, index + 1 + read.taken + read.title_under))
             previous = None
         elif not MODE_RE.fullmatch(line.strip()):
             previous = line
-    return companies
+        index += 1 + read.taken
+    for number, (company, _start, body) in enumerate(jobs):
+        end = jobs[number + 1][1] if number + 1 < len(jobs) else len(lines)
+        company.bullets = _job_bullets(lines[body:end])
+    return [company for company, _start, _body in jobs]
+
+
+# The end of a sentence, where a bullet without a mark ends
+_SENTENCE_END = re.compile(r"[.!?][\"')\]”’]*$")
+
+
+def _not_a_bullet(line: str) -> bool:
+    """True for a line under a job that is no bullet: a sub-heading ('Key Achievements:', 'Projects'), a short label
+    ending with ':', or a place or work mode alone ('Austin, TX', 'Remote', 'Dallas, TX | Onsite')."""
+    bare = line.strip(" :")
+    if not bare or _JOB_SUB_HEADING.fullmatch(bare) or (line.endswith(":") and len(bare.split()) <= 5):
+        return True
+    rest = _rest_of_job_line(line, need_company=False)
+    return bool(rest and (rest[1] or rest[2]))
+
+
+def _job_bullets(lines: list[str]) -> list[str]:
+    """A job's bullets from the lines under its job line, each without its list mark. A line without a mark goes on
+    the bullet before it (a long bullet wraps onto it in a PDF), unless that bullet ends a sentence: then it starts
+    one, as each bullet does in a Word file without list styles. In lines with no marks at all, a line that starts
+    with a capital letter or a digit after a short line starts one too (a bullet that ends without a full stop).
+    Sub-headings, and a place or work mode alone, are left out (_not_a_bullet)."""
+    marked = any(_LIST_MARK.match(line) for line in lines)
+    widest = max((len(line) for line in lines), default=0)
+    bullets: list[str] = []
+    open_end = False  # the last bullet may go on in the next line
+    last = ""  # the last line read into it
+    for line in lines:
+        mark = _LIST_MARK.match(line)
+        text = " ".join(_LIST_MARK.sub("", line).split())
+        if not text:
+            continue
+        if not mark and _not_a_bullet(text):
+            open_end = False
+            continue
+        new = (mark or not open_end or _SENTENCE_END.search(last)
+               or (not marked and (text[0].isupper() or text[0].isdigit()) and len(last) < 0.7 * widest))
+        if new:
+            bullets.append(text)
+        else:
+            glue = "" if re.search(r"[^\W\d_]-$", bullets[-1]) else " "
+            bullets[-1] += glue + text
+        open_end, last = True, line
+    return job_bullets(bullets)
 
 
 def _take_dates(line: str) -> tuple[str, str, str]:
@@ -800,7 +884,7 @@ def _parse_education(lines: list[str]) -> list[Education]:
 
 
 # '• AWS', '●AWS', '- AWS' (and Word's own bullet, U+F0B7); never the '-' of a name
-_LIST_MARK = re.compile("^(?:[•·▪◦‣*>●○■□◆◇♦❖➢➤►▸✓✔\uf0b7\uf0a7]+|[-–—]+(?=\\s))\\s*")
+_LIST_MARK = LIST_MARK
 
 
 def _balanced(part: str) -> str:

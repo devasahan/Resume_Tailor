@@ -15,6 +15,7 @@ import secrets
 import time
 import unicodedata
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -78,7 +79,11 @@ from .render.pdf import (
 )
 from .schemas import (
     EMAIL_RE,
+    LIST_MARK,
+    MAX_BULLET_CHARS,
     MAX_CERTIFICATIONS,
+    MAX_JOB_BULLETS,
+    MAX_JOB_TITLE_CHARS,
     MAX_PROJECT_CHARS,
     Certification,
     Company,
@@ -174,6 +179,16 @@ class ProjectNotes(BaseModel):
     # one text per employer, in the order the Profile page showed them, and their names then: a changed list (the
     # resume uploaded again in another tab) is refused, never saved against the wrong employer
     projects: list[Annotated[str, Field(max_length=MAX_PROJECT_CHARS)]] = Field(max_length=100)
+    names: list[str] = Field(max_length=100)
+
+
+class JobList(BaseModel):
+    # each employer's title and bullets (one text per employer, a bullet per line), in the order the Profile page's
+    # Jobs box showed them, and their names then: a changed list (the resume uploaded again in another tab) is
+    # refused, never saved against the wrong employer. The limits (MAX_JOB_TITLE_CHARS, ...) are checked by the route,
+    # with a plain message; these only stop a huge body.
+    titles: list[Annotated[str, Field(max_length=4 * MAX_JOB_TITLE_CHARS)]] = Field(max_length=100)
+    bullets: list[Annotated[str, Field(max_length=4 * MAX_JOB_BULLETS * MAX_BULLET_CHARS)]] = Field(max_length=100)
     names: list[str] = Field(max_length=100)
 
 
@@ -483,11 +498,11 @@ def _paired(new: list[Company], old: list[Company]) -> list[tuple[Company, Compa
     return pairs + list(zip(rest, left))
 
 
-def carry_project_notes(profile: Profile, earlier: list[Profile]) -> list[str]:
-    """A resume uploaded again keeps the project notes typed on the Profile page. For each employer (the name,
-    whatever its case and spacing), they come from the newest earlier upload of the same person (the same name) that
-    lists it, so notes cleared there stay cleared, and another person's resume never gets them. Returns the names of
-    the employers given notes."""
+def _carry(profile: Profile, earlier: list[Profile], take: Callable[[Company, Company], bool]) -> list[str]:
+    """For each employer of a resume uploaded again (the name, whatever its case and spacing), `take(new, old)` moves
+    what the person kept from the newest earlier upload of the same person (the same name) that lists it, so what
+    was cleared there stays cleared, and another person's resume never gets it. Returns the names of the employers
+    `take` gave something."""
     person = _same_name(profile.name)
     mine = [old for old in earlier if _same_name(old.name) == person]  # newest first
     kept: list[str] = []
@@ -497,10 +512,39 @@ def carry_project_notes(profile: Profile, earlier: list[Profile]) -> list[str]:
             continue
         for company, old in _paired([c for c in profile.companies if _same_name(c.name) == name],
                                     [c for c in source.companies if _same_name(c.name) == name]):
-            if old.projects.strip() and not company.projects.strip():
-                company.projects = old.projects
+            if take(company, old):
                 kept.append(company.name)
     return list(dict.fromkeys(kept))
+
+
+def carry_project_notes(profile: Profile, earlier: list[Profile]) -> list[str]:
+    """A resume uploaded again keeps the project notes typed on the Profile page (see _carry). Returns the names of
+    the employers given notes."""
+    def take(company: Company, old: Company) -> bool:
+        if old.projects.strip() and not company.projects.strip():
+            company.projects = old.projects
+            return True
+        return False
+
+    return _carry(profile, earlier, take)
+
+
+KEPT_JOBS = "Job titles and bullets kept from your earlier upload for: "  # an upload note every user sees
+
+
+def carry_jobs(profile: Profile, earlier: list[Profile]) -> list[str]:
+    """A resume uploaded again keeps each job's title and bullets from the earlier upload (typed in the Jobs box, or
+    read then) only where the new file has none: the new file's own win, the title and the bullets each on its own
+    (see _carry). Returns the names of the employers given any."""
+    def take(company: Company, old: Company) -> bool:
+        took = False
+        if old.job_title and not company.job_title:
+            company.job_title, took = old.job_title, True
+        if old.bullets and not company.bullets:
+            company.bullets, took = list(old.bullets), True
+        return took
+
+    return _carry(profile, earlier, take)
 
 
 def _school_name(name: str) -> str:
@@ -655,7 +699,7 @@ def resume_entry(entry: dict, registry: Registry, admin: bool) -> dict:
     profile: Profile = entry["profile"]
     expired = [cert.name for cert in profile.certifications if is_expired(cert.expires)]
     if not admin:  # of the upload notes, only which project notes were kept: the others name the models
-        kept = [note for note in entry["notes"] if note.startswith((KEPT_NOTES, KEPT_CONTACT))]
+        kept = [note for note in entry["notes"] if note.startswith((KEPT_NOTES, KEPT_JOBS, KEPT_CONTACT))]
         return {
             "id": entry["id"], "created_at": entry["created_at"], "filename": entry["filename"], "method": "",
             "read_with": "", "profile": profile.model_dump(), "warnings": kept + profile_warnings(profile),
@@ -1403,12 +1447,15 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             raise PlainError(422, f"Could not find {missing} in {filename}, so it was not saved.{tip}")
         earlier = [entry["profile"] for entry in db.list_profiles(user_id=user.id)]
         kept = carry_project_notes(profile, earlier)
+        jobs = carry_jobs(profile, earlier)
         profile.education = profile.education[:MAX_EDUCATION]  # as many as the Education box saves
         carry_education(profile, earlier)
         links = carry_links(profile, earlier) if user.is_admin else []  # the Links box is the admin's only, for now
         contact = carry_contact(profile, earlier)  # the Contact box is every account's
         if kept:
             notes.append(KEPT_NOTES + ", ".join(kept) + ".")
+        if jobs:
+            notes.append(KEPT_JOBS + ", ".join(jobs) + ".")
         if contact:
             notes.append(KEPT_CONTACT + ", ".join(contact) + ".")
         if links:
@@ -1484,6 +1531,44 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
                 raise StaleList
             for company, text in zip(profile.companies, body.projects):
                 company.projects = text.strip()
+
+        try:
+            changed = db.change_profile(profile_id, user_id=user.id, change=replace)
+        except StaleList:
+            raise HTTPException(409, "The employers of this resume changed in another tab. Reload this page and "
+                                     "save again.") from None
+        if changed is None:
+            raise HTTPException(404, "Resume not found.")
+        entry = db.profile_entry(profile_id, user_id=user.id)
+        assert entry is not None
+        return {"resume": resume_entry(entry, registry, user.is_admin)}
+
+    @app.put("/api/resumes/{profile_id}/jobs")
+    def api_resume_jobs(profile_id: int, body: JobList, user: Annotated[auth.User, Depends(current_user)]):
+        """Each job's title and bullets, as the Profile page's Jobs box shows them (a bullet per line; "" clears).
+        The upload reads them from the file; Plan B keeps the titles and builds the bullets from these."""
+        titles = [" ".join(title.split()) for title in body.titles]
+        bullets = [[" ".join(LIST_MARK.sub("", line.strip()).split()) for line in text.splitlines()]
+                   for text in body.bullets]
+        bullets = [[line for line in lines if line] for lines in bullets]
+        for index, (title, lines) in enumerate(zip(titles, bullets)):
+            name = body.names[index] if index < len(body.names) else f"Job {index + 1}"
+            if len(title) > MAX_JOB_TITLE_CHARS:
+                raise PlainError(422, f"{name}: the title has {len(title)} characters. A title can have up to "
+                                      f"{MAX_JOB_TITLE_CHARS}.")
+            if len(lines) > MAX_JOB_BULLETS:
+                raise PlainError(422, f"{name}: {len(lines)} bullets. A job can have up to {MAX_JOB_BULLETS}.")
+            longest = max((len(line) for line in lines), default=0)
+            if longest > MAX_BULLET_CHARS:
+                raise PlainError(422, f"{name}: a bullet has {longest} characters. A bullet can have up to "
+                                      f"{MAX_BULLET_CHARS}.")
+
+        def replace(profile: Profile) -> None:
+            names = [c.name for c in profile.companies]
+            if names != body.names or len(titles) != len(names) or len(bullets) != len(names):
+                raise StaleList
+            for company, title, lines in zip(profile.companies, titles, bullets):
+                company.job_title, company.bullets = title, lines
 
         try:
             changed = db.change_profile(profile_id, user_id=user.id, change=replace)

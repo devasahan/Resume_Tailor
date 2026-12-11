@@ -145,7 +145,8 @@ def bullet_budget(profile: Profile, paper: str = "Letter", today: date | None = 
     how the bullets look, never how many the model is asked for.
     Cached per profile, paper, page limit and day, because compare mode asks once per model for the same profile.
     """
-    key = profile.model_dump_json(exclude={"companies": {"__all__": {"projects"}}})  # notes take no room
+    # notes, and the title and bullets the upload kept, take no room: the plan measures a placeholder resume
+    key = profile.model_dump_json(exclude={"companies": {"__all__": {"projects", "job_title", "bullets"}}})
     return list(_budget(key, paper, today or date.today(), max_pages))
 
 

@@ -44,18 +44,63 @@ class Contact(BaseModel):
 
 
 MAX_PROJECT_CHARS = 4000  # one employer's project notes (Profile page), sources included: the model reads fewer
+# The most a job keeps of the uploaded resume (and the Profile page's Jobs box saves): its title's characters, its
+# bullets and each bullet's characters
+MAX_JOB_TITLE_CHARS, MAX_JOB_BULLETS, MAX_BULLET_CHARS = 80, 12, 400
+# A list mark before a bullet: '• ', '●', '- ', '* ' (and Word's own bullet, U+F0B7); never the '-' of a name. The
+# rules reader (app/parsing/heuristic.py) knows a bullet by it.
+LIST_MARK = re.compile("^(?:[•·▪◦‣*>●○■□◆◇♦❖➢➤►▸✓✔\uf0b7\uf0a7]+|[-–—]+(?=\\s))\\s*")
+
+
+def _cut(text: str, most: int) -> str:
+    """Text of at most `most` characters, cut after its last whole word that fits."""
+    if len(text) <= most:
+        return text
+    cut = text[: most + 1].rsplit(" ", 1)[0] if " " in text[: most + 1] else text[:most]
+    return cut[:most].rstrip(" ,;:-–—")
+
+
+def job_bullets(lines: list[str]) -> list[str]:
+    """A job's bullets as kept: each without its list mark and with single spaces, the empty ones left out; at most
+    MAX_JOB_BULLETS of at most MAX_BULLET_CHARS characters."""
+    kept = (" ".join(LIST_MARK.sub("", str(line).strip()).split()) for line in lines)
+    return [_cut(line, MAX_BULLET_CHARS) for line in kept if line][:MAX_JOB_BULLETS]
 
 
 class Company(BaseModel):
     name: str
+    # The job's title exactly as the uploaded resume writes it ("" when it does not say), and its bullets, each copied
+    # as written without its mark: Plan B keeps the title and builds the bullets from these. Both are "" and [] in
+    # profiles saved before; the Profile page's Jobs box changes them. Tailoring does not use them yet.
+    job_title: str = Field("", description="this job's title, exactly as written; \"\" when not stated")
     start: str = ""  # e.g. "Jan 2021"
     end: str = ""  # e.g. "Mar 2023" or "Present"
     mode: str = ""  # "Remote" | "Onsite" | "Hybrid" (blank when the base resume does not say)
     location: str = ""
+    bullets: list[str] = Field(default_factory=list, description="this job's bullet lines, each copied exactly as "
+                                                                 "written without its bullet mark; [] when none")
     # The person's own notes on the products and projects they worked on there, typed on the Profile page: that
     # employer's bullets are written about this work. Never printed. SkipJsonSchema keeps it out of the resume
     # reader's schema (strict_json_schema makes every property it sees required); "" in profiles saved before.
     projects: SkipJsonSchema[str] = ""
+
+    @field_validator("job_title", mode="before")
+    @classmethod
+    def _title_text(cls, value):
+        return " ".join(str(value or "").split()) if isinstance(value, (str, int, float)) or value is None else value
+
+    @field_validator("bullets", mode="before")
+    @classmethod
+    def _bullet_list(cls, value):
+        return [] if value is None else value
+
+    @model_validator(mode="after")
+    def _job_limits(self) -> Company:
+        """The title and bullets as kept, within the limits (a reader's answer may hold more): MAX_JOB_TITLE_CHARS,
+        MAX_JOB_BULLETS of MAX_BULLET_CHARS, each cut after a whole word."""
+        self.job_title = _cut(self.job_title, MAX_JOB_TITLE_CHARS)
+        self.bullets = job_bullets(self.bullets)
+        return self
 
 
 def _as_text(value):

@@ -277,7 +277,7 @@ table.zebra tbody tr:hover td { background: var(--row-hover); }
 .resume-name { font-weight: 700; font-size: 17px; }
 table.jobs { margin: 10px 0; font-size: 13.5px; width: auto; max-width: 100%; }
 table.jobs td { padding: 6px 16px 6px 0; }
-table.jobs td:nth-child(2) { white-space: nowrap; }
+table.jobs td:nth-child(3) { white-space: nowrap; }  /* the dates */
 table.jobs tr:hover td { background: none; }
 
 /* ------------------------------------------------------------------ tailor */
@@ -330,6 +330,12 @@ table.jobs tr:hover td { background: none; }
 .cert-list p { margin: 6px 0; }
 .cert-list textarea { min-height: 0; font-size: 13px; margin-bottom: 6px; }
 .cert-list .cert-notes { margin: 6px 0 0 18px; padding: 0; color: var(--warn); }
+.job-list { margin-top: 10px; }  /* the Profile page's Jobs box: each job's title and bullets */
+.job-list summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.job-list p { margin: 6px 0; }
+.job-row { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.job-row input, .job-row textarea { font-size: 13px; min-width: 0; }
+.job-row textarea { min-height: 0; }
 .project-list { margin-top: 10px; }
 .project-list summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .project-list p { margin: 6px 0; }

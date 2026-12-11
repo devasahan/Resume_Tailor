@@ -5,8 +5,8 @@
   <h1>Base resumes</h1>
   <p class="sub">Upload a resume and it is saved.</p>
   <details class="more"><summary>More</summary>
-    <p>The app keeps only its fixed facts (name, contact details, employers with dates and work mode, education,
-      certifications) and writes everything else for each job.</p>
+    <p>The app keeps its fixed facts (name, contact details, employers with dates and work mode, education,
+      certifications) and each job's title and bullets. It writes everything else for each job.</p>
   </details>
 </div>
 
@@ -80,14 +80,15 @@ function resumeCard(r) {
     line,
     el('table', { class: 'jobs' }, el('tbody', {}, p.companies.map(job => el('tr', {},
       el('td', { text: job.name }),
+      el('td', { text: job.job_title || '' }),
       el('td', { class: 'muted', text: `${job.start || '?'} - ${job.end || 'Present'}` }),
       el('td', { class: 'muted', text: [job.mode, job.location].filter(Boolean).join(', ') }))))),
     p.education.length ? el('div', { class: 'small' }, el('strong', { text: 'Education: ' }),
       p.education.map(e => [degreeText(e), e.school, e.location, [e.start, e.end].filter(Boolean).join(' - ')]
         .filter(Boolean).join(' | ')).join('; ')) : null,
     checks,
-    el('div', { class: 'resume-boxes' }, contactBox(r, line, showChecks), linksBox(r, line), projectsBox(r),
-      educationBox(r), certificationsBox(r)));
+    el('div', { class: 'resume-boxes' }, contactBox(r, line, showChecks), linksBox(r, line), jobsBox(r),
+      projectsBox(r), educationBox(r), certificationsBox(r)));
 }
 
 // The person's phone, email and town, as new resumes and cover letters print them at the top (every account). What
@@ -330,6 +331,74 @@ async function readCertificates(id, files) {
   }
 }
 
+// Each job's title and bullets, as the upload read them: a title box and the bullets (one per line) per employer. The
+// person fixes or types them here. Plan B keeps the titles and builds each job's bullets from these.
+const MAX_JOB_TITLE = 80, MAX_JOB_BULLETS = 12, MAX_JOB_BULLET = 400;  // as app/schemas.py; checked on Save
+const bulletLines = text => text.split('\n').map(line => line.trim()).filter(Boolean);
+function jobsBox(r) {
+  const jobs = r.profile.companies || [];
+  if (!jobs.length) return null;
+  let names = jobs.map(job => job.name);  // as shown: the save is refused if the employers changed since (another tab)
+  const rows = jobs.map(job => {
+    const title = el('input', { type: 'text', placeholder: 'Job title, as on your resume',
+      'aria-label': `Job title at ${job.name}` });
+    const area = el('textarea', { rows: 4, 'aria-label': `Bullets at ${job.name}`,
+      placeholder: 'One bullet per line' });
+    title.value = title.dataset.saved = job.job_title || '';
+    area.value = area.dataset.saved = (job.bullets || []).join('\n');
+    return { title, area };
+  });
+  const summary = el('summary');
+  const label = () => {
+    const filled = rows.filter(row => row.title.dataset.saved.trim() && row.area.dataset.saved.trim()).length;
+    summary.textContent = `Jobs (${filled} of ${jobs.length})`;
+  };
+  label();
+  const status = el('span', { class: 'small muted' });
+  const save = el('button', { type: 'button', class: 'small primary', text: 'Save jobs' });
+  save.addEventListener('click', async () => {
+    const problems = jobs.flatMap((job, i) => {
+      const title = rows[i].title.value.trim().replace(/\s+/g, ' '), lines = bulletLines(rows[i].area.value);
+      const longest = Math.max(0, ...lines.map(line => line.length));
+      return [
+        title.length > MAX_JOB_TITLE ? `the title has ${title.length} characters (up to ${MAX_JOB_TITLE}).` : '',
+        lines.length > MAX_JOB_BULLETS ? `${lines.length} bullets (up to ${MAX_JOB_BULLETS}).` : '',
+        longest > MAX_JOB_BULLET ? `a bullet has ${longest} characters (up to ${MAX_JOB_BULLET}).` : '',
+      ].filter(Boolean).map(problem => `${job.name}: ${problem}`);
+    });
+    if (problems.length) {
+      status.textContent = `${problems.join(' ')} Make them shorter, then press Save jobs again.`;
+      return;
+    }
+    save.disabled = true;
+    status.textContent = 'Saving…';
+    try {
+      const body = { titles: rows.map(row => row.title.value.trim()), bullets: rows.map(row => row.area.value), names };
+      const data = await api(`/api/resumes/${r.id}/jobs`, { method: 'PUT', body });
+      const saved = data.resume.profile.companies;
+      names = saved.map(job => job.name);
+      saved.forEach((job, i) => {
+        if (!rows[i]) return;
+        rows[i].title.value = rows[i].title.dataset.saved = job.job_title || '';
+        rows[i].area.value = rows[i].area.dataset.saved = (job.bullets || []).join('\n');
+      });
+      label();
+      status.textContent = 'Saved.';
+    } catch (err) { status.textContent = err.message; }
+    finally { save.disabled = false; }
+  });
+  return el('details', { class: 'job-list', 'data-resume': r.id }, summary,
+    helpText("Each job's title and bullets, as read from your resume. Fix them here if they are wrong.",
+      `Put one bullet per line: up to ${MAX_JOB_BULLETS} bullets a job, each up to ${MAX_JOB_BULLET} characters. A `
+      + `title can have up to ${MAX_JOB_TITLE} characters. A new upload of this resume keeps them for a job its file `
+      + 'has none for.'),
+    jobs.map((job, i) => el('div', { class: 'job-row' },
+      el('span', { class: 'small' }, el('strong', { text: job.name }),
+        ` · ${job.start || '?'} - ${job.end || 'Present'}`),
+      rows[i].title, rows[i].area)),
+    el('div', { class: 'row actions' }, save, status));
+}
+
 // The person's own notes on the products and projects they worked on at each employer. Tailoring writes that
 // employer's bullets about this work; the notes themselves are never printed.
 const MAX_PROJECT_CHARS = 4000;  // as app/schemas.py; checked on Save, so a long paste is never cut off unseen
@@ -461,10 +530,15 @@ function educationBox(r) {
 }
 
 async function load() {
-  const unsaved = {};  // text typed in a box (certifications, projects, education, links, contact) and not saved stays
+  // text typed in a box (certifications, jobs, projects, education, links, contact) and not saved stays
+  const unsaved = {};
   for (const box of $$('.cert-list')) {
     const area = $('textarea', box);
     if (area.value !== area.dataset.saved) unsaved[box.dataset.resume] = { value: area.value, open: box.open };
+  }
+  for (const box of $$('.job-list')) {
+    const typed = $$('input, textarea', box).map(field => (field.value !== field.dataset.saved ? field.value : null));
+    if (typed.some(value => value !== null)) unsaved[`jobs ${box.dataset.resume}`] = { typed, open: box.open };
   }
   for (const box of $$('.project-list')) {
     const typed = $$('textarea', box).map(area => (area.value !== area.dataset.saved ? area.value : null));
@@ -489,6 +563,15 @@ async function load() {
   for (const box of $$('.cert-list')) {
     const kept = unsaved[box.dataset.resume];
     if (kept) { $('textarea', box).value = kept.value; box.open = kept.open; }
+  }
+  for (const box of $$('.job-list')) {
+    const kept = unsaved[`jobs ${box.dataset.resume}`];
+    if (!kept) continue;
+    const fields = $$('input, textarea', box);
+    if (fields.length === kept.typed.length) {
+      kept.typed.forEach((value, i) => { if (value !== null) fields[i].value = value; });
+    }
+    box.open = kept.open;
   }
   for (const box of $$('.project-list')) {
     const kept = unsaved[`projects ${box.dataset.resume}`];

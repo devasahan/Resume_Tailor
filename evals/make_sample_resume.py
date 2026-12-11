@@ -2,8 +2,8 @@
 
     python evals/make_sample_resume.py
 
-The sample holds only the fixed facts, like the base resume the app expects: name, contact details,
-employers with dates and work mode, and education. Everything in it is invented.
+The sample holds the facts the app keeps from a base resume: name, contact details, employers with each
+job's title, dates, work mode and bullets, and education. Everything in it is invented.
 """
 from __future__ import annotations
 
@@ -22,18 +22,27 @@ HERE = Path(__file__).resolve().parent
 
 NAME = "Jordan Rivera"
 CONTACT = "Austin, TX | jordan.rivera@example.com | (555) 010-2030 | linkedin.com/in/jordanrivera"
+# (the job line: employer, title, place and work mode; its dates; its bullets)
 EMPLOYERS = [
-    ("Northwind Labs | Remote", "Mar 2022 - Present"),
-    ("Contoso Systems | Dallas, TX | Onsite", "Jun 2019 - Feb 2022"),
-    ("Fabrikam Inc. | Hybrid", "Jul 2016 - May 2019"),
+    ("Northwind Labs | Senior Data Engineer | Remote", "Mar 2022 - Present", [
+        "Built streaming pipelines in Python and Kafka for the finance team.",
+        "Moved 120 reports to Snowflake and retired the old warehouse.",
+    ]),
+    ("Contoso Systems | Data Engineer | Dallas, TX | Onsite", "Jun 2019 - Feb 2022", [
+        "Wrote nightly ETL jobs in Airflow and SQL for the sales data.",
+        "Cut the report run time from 6 hours to 40 minutes.",
+    ]),
+    ("Fabrikam Inc. | Data Analyst | Hybrid", "Jul 2016 - May 2019", [
+        "Cleaned the store sales data in Excel and SQL every week.",
+    ]),
 ]
 EDUCATION = [("University of Texas at Austin", "B.S. in Computer Science, 2016")]
 
 
 def write_txt() -> None:
     lines = [NAME, CONTACT, "", "EXPERIENCE"]
-    for employer, dates in EMPLOYERS:
-        lines += [employer, dates]
+    for employer, dates, bullets in EMPLOYERS:
+        lines += [employer, dates, *(f"• {bullet}" for bullet in bullets)]
     lines += ["", "EDUCATION"]
     for school, degree in EDUCATION:
         lines += [school, degree]
@@ -47,9 +56,11 @@ def write_docx() -> None:
     doc.add_paragraph().add_run(NAME).bold = True
     doc.add_paragraph(CONTACT)
     doc.add_paragraph().add_run("EXPERIENCE").bold = True
-    for employer, dates in EMPLOYERS:
+    for employer, dates, bullets in EMPLOYERS:
         doc.add_paragraph().add_run(employer).bold = True
         doc.add_paragraph(dates)
+        for bullet in bullets:
+            doc.add_paragraph(bullet, style="List Bullet")
     doc.add_paragraph().add_run("EDUCATION").bold = True
     for school, degree in EDUCATION:
         doc.add_paragraph().add_run(school).bold = True
@@ -62,9 +73,12 @@ def write_pdf() -> None:
     sheet.para([Run(NAME, True)], size=16, after=2)
     sheet.para([Run(CONTACT)], after=10)
     sheet.para([Run("EXPERIENCE", True)], after=2)
-    for employer, dates in EMPLOYERS:
+    for employer, dates, bullets in EMPLOYERS:
         sheet.para([Run(employer, True)])
-        sheet.para([Run(dates)], after=4)
+        sheet.para([Run(dates)])
+        for bullet in bullets:
+            sheet.para([Run(f"• {bullet}")])
+        sheet.space(4)
     sheet.space(6)
     sheet.para([Run("EDUCATION", True)], after=2)
     for school, degree in EDUCATION:
