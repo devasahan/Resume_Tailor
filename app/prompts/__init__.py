@@ -282,12 +282,13 @@ def letter_experience(resume: Resume) -> str:
 
 
 def cover_user(jd: str, resume: Resume, analysis: JDAnalysis, company: str, manager: str, hints: str,
-               facts: str = "") -> str:
+               facts: str = "", headline: str | None = None) -> str:
     """What the cover letter is written from (prompt v48): the job post, the application (the company, the hiring
     manager and the post's own title), the job's needs as the analysis lists them, the computed facts (the years of
     experience; `facts` "" in a run saved without them: unknown, as in tailor_user) and the final resume: its headline,
     its summary and every bullet of every job, with the job's dates (letter_experience). Never the project notes, the
-    skills list, the certifications or the job post's link."""
+    skills list, the certifications or the job post's link. `headline`: the title the letter gives as the candidate's
+    current one, in place of the resume's headline (Plan B: the current job's own title, letter_title)."""
     return _fill(
         _read("cover.md"),
         jd=jd.strip(),
@@ -299,7 +300,7 @@ def cover_user(jd: str, resume: Resume, analysis: JDAnalysis, company: str, mana
         must_haves=", ".join(analysis.must_have_skills) or "(none)",
         nice_to_haves=", ".join(analysis.nice_to_have_skills) or "(none)",
         facts=facts.strip() or UNKNOWN_YEARS,
-        headline=resume.headline,
+        headline=resume.headline if headline is None else headline,
         summary=resume.summary,
         experience=letter_experience(resume),
         hints=hints.strip() or "(none given)",

@@ -26,6 +26,7 @@ import dataclasses
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Sequence
 from functools import lru_cache
 from itertools import pairwise
 from typing import NamedTuple
@@ -35,6 +36,7 @@ from ..schemas import (
     Certification,
     CertificationChoice,
     CertificationPick,
+    Company,
     Coverage,
     CoverLetter,
     ExperienceOut,
@@ -1215,13 +1217,23 @@ _WEAK_OPENER = re.compile(r"^\s*(?:" + "|".join(re.escape(opener) for opener in 
                           re.IGNORECASE)
 
 
-def thin_text_problems(resume: Resume) -> list[str]:
-    """Signs of a weak draft: a short summary, two or more thin bullets, bullets that open like a duty list."""
+PLAN_B_TAILORED_JOBS = 3  # Plan B tailors the most recent jobs; older ones keep their projects, lightly reworded
+
+
+def tailored_jobs(resume: Resume, plan: str = "A") -> list[ResumeExperience]:
+    """The jobs the checks on figures and wording read: all of them, or in Plan B (`plan`) the PLAN_B_TAILORED_JOBS
+    most recent, since older jobs keep their original bullets' projects and words, with little added."""
+    return resume.experience[:PLAN_B_TAILORED_JOBS] if plan == "B" else resume.experience
+
+
+def thin_text_problems(resume: Resume, plan: str = "A") -> list[str]:
+    """Signs of a weak draft: a short summary, two or more thin bullets, bullets that open like a duty list. In Plan B
+    (`plan`) only the most recent jobs' bullets count (tailored_jobs)."""
     problems: list[str] = []
     words = word_count(resume.summary)
     if words < MIN_SUMMARY_WORDS:
         problems.append(f"the summary has only {words} words")
-    bullets = [b for exp in resume.experience for b in exp.bullets]
+    bullets = [b for exp in tailored_jobs(resume, plan) for b in exp.bullets]
     thin = [b for b in bullets if word_count(b) < MIN_BULLET_WORDS]
     if len(thin) >= 2:
         problems.append(
@@ -1787,12 +1799,13 @@ def _names_result(bullet: str) -> bool:
                for found in _TO_VERB.finditer(bullet))
 
 
-def weak_bullets(resume: Resume) -> list[tuple[str, str, str]]:
+def weak_bullets(resume: Resume, plan: str = "A") -> list[tuple[str, str, str]]:
     """(company, bullet, why) for each bullet that does not say what changed: one still ending on who the work was
     done with (too short to cut, trim_teamwork_tails), or one that names no result (_names_result). The rewrite pass
-    is asked to fix them when there is time; the admin sees them."""
+    is asked to fix them when there is time; the admin sees them. In Plan B (`plan`) only the most recent jobs'
+    (tailored_jobs)."""
     weak = []
-    for exp in resume.experience:
+    for exp in tailored_jobs(resume, plan):
         company = resume.profile.companies[exp.company_index].name
         for bullet in exp.bullets:
             if _teamwork_cut(bullet) is not None:
@@ -3118,10 +3131,11 @@ def vary_letter_figures(letter: CoverLetter, allowed_text: str = "") -> list[str
     return [new for old, new in zip(paragraphs, letter.paragraphs) if new != old]
 
 
-def first_bullet_problems(resume: Resume) -> list[str]:
+def first_bullet_problems(resume: Resume, plan: str = "A") -> list[str]:
     """Jobs whose first bullet carries no figure, most recent first. A recruiter's six-second scan reads only that
-    bullet, so it should show the job's biggest win with its size and its result."""
-    return [resume.profile.companies[exp.company_index].name for exp in resume.experience
+    bullet, so it should show the job's biggest win with its size and its result. In Plan B (`plan`) only the most
+    recent jobs (tailored_jobs): an older job's first bullet is its own."""
+    return [resume.profile.companies[exp.company_index].name for exp in tailored_jobs(resume, plan)
             if exp.bullets and not has_figure(exp.bullets[0])]
 
 
@@ -3900,14 +3914,19 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
     hints (with the computed facts) give it whole, however the resume writes it (_persons_figures). `notes`: the
     person's project notes as the model reads them (project_notes): the skills they name are the person's own, and so
     are the figures they give whole (note_figures; the digits of a year or a date are not one). In Plan B (`plan`) the
-    job titles are the person's own: no 'Suggested job title' note (project_notes then holds the original bullets)."""
+    job titles are the person's own: no 'Suggested job title' note (project_notes then holds the original bullets);
+    a bullet's figures are the person's own only from the hints, the facts and its own job's notes, title and original
+    bullets (a figure is used only at its own job); and the line under the name, the post's role, is flagged when it
+    is not the current job's own title (headline_flag)."""
     flags: list[Flag] = []
     persons, own = _persons_figures(hints), note_figures(notes)  # their 'seven' is a '7', '40 percent' a '40%'
 
-    def check_numbers(section: str, text: str) -> None:
-        """One flag naming every estimate in the text (a job's first bullet gives its size and its result)."""
+    def check_numbers(section: str, text: str, theirs: frozenset[str] | None = None) -> None:
+        """One flag naming every estimate in the text (a job's first bullet gives its size and its result). `theirs`:
+        the figures of the person's own notes that count there (all of `notes`' when None)."""
+        mine = own if theirs is None else theirs
         tokens = list(dict.fromkeys(t for t, key in _figures_and_keys(text)
-                                    if t and key not in persons and key not in own))
+                                    if t and key not in persons and key not in mine))
         if not tokens:
             return
         if len(tokens) == 1:
@@ -3918,6 +3937,8 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
         flags.append(Flag(section=section, text=text, level="verify", reason=reason))
 
     check_numbers("headline", resume.headline)
+    if plan == "B":
+        flags += headline_flag(resume)
     check_numbers("summary", resume.summary)
     for exp in resume.experience:
         company = resume.profile.companies[exp.company_index].name
@@ -3926,8 +3947,9 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
                 Flag(section=f"experience:{exp.company_index}", text=exp.job_title, level="info",
                      reason=f"Suggested job title at {company}. Use a title you can honestly claim.")
             )
+        job = None if plan != "B" else note_figures(job_notes(resume.profile.companies[exp.company_index]))
         for bullet in exp.bullets:
-            check_numbers(f"experience:{exp.company_index}", bullet)
+            check_numbers(f"experience:{exp.company_index}", bullet, job)
     for group in resume.skills:
         for item in group.skills:
             if not _in_either_spelling(item, jd) and not _in_either_spelling(item, f"{hints}\n{notes}"):
@@ -4017,6 +4039,32 @@ def project_notes(profile: Profile, plan: str = "A") -> str:
     return "\n".join(text for text in notes if text)
 
 
+def job_notes(company: Company) -> str:
+    """Plan B: what one job's bullets may take as the person's own: that job's project notes (as the model reads them),
+    title and original bullets."""
+    return "\n".join(text for text in (clean_notes(company.projects), company.job_title, *company.bullets) if text)
+
+
+def letter_title(resume: Resume, plan: str = "A") -> str:
+    """The title a cover letter gives as the person's current one: the headline, or in Plan B (`plan`), where the
+    headline is the post's role, the current job's own title (current_job; the headline when it has none)."""
+    job = current_job(resume) if plan == "B" else None
+    return job.job_title if job is not None and job.job_title.strip() else resume.headline
+
+
+def headline_flag(resume: Resume) -> list[Flag]:
+    """Plan B: a flag on the line under the name when it says another role than the current job's own title (the
+    post's role at the post's level, same_headline): the person keeps it only if it fairly describes them."""
+    job = current_job(resume)
+    if job is None or not job.job_title.strip() or not resume.headline.strip():
+        return []
+    if _title_core(resume.headline).casefold() == _title_core(job.job_title).casefold():
+        return []
+    return [Flag(section="headline", text=resume.headline, level="verify",
+                 reason=f"The line under your name says '{resume.headline}', the post's role; your current title is "
+                        f"'{job.job_title}'. Keep it only if it fairly describes you.")]
+
+
 def keep_titles(resume: Resume) -> None:
     """Plan B: every job's title is the one the uploaded resume writes (or the Jobs box saved), whatever the model
     wrote or a fix changed. Changes the resume in place."""
@@ -4039,24 +4087,38 @@ def same_headline(resume: Resume, written: str = "") -> None:
         resume.summary = _title_opening(title).sub(lambda match: match.group(1) + title, resume.summary, count=1)
 
 
-MAX_ADDED_TOOL_FLAGS = 12
+# Tools a Plan B bullet often names for the work (the BULLETS rule's 'how'), also when the post does not: with the
+# official names (rules.OFFICIAL_NAMES), AI_TOOLS and COMMON_YEAR, what added_tool_flags reads besides the post's terms.
+# Never a tool named like an everyday word ('Excel', 'React', 'Spring', 'Go', 'Glue'): it would be read in a sentence.
+KNOWN_TOOLS = (
+    "Python", "SQL", "Java", "Scala", "Rust", "C#", "C++", "Kotlin", "Ruby", "PHP", "Bash", "Spark", "Kafka",
+    "Airflow", "Flink", "Hadoop", "Snowflake", "Databricks", "BigQuery", "Redshift", "Terraform", "Ansible", "Docker",
+    "Jenkins", "AWS", "Azure", "GCP", "S3", "EC2", "Redis", "Elasticsearch", "Cassandra", "DynamoDB", "Oracle",
+    "SQL Server", "Tableau", "Power BI", "Looker", "Angular", "Django", "Flask", "Prometheus", "Grafana", "Datadog",
+    "Splunk", "Jira", "GraphQL", "gRPC", "NumPy", "PyTorch", "TensorFlow", "scikit-learn", "MLflow",
+)
 
 
-def added_tool_flags(resume: Resume, analysis: JDAnalysis, hints: str, language: str | None = None) -> list[Flag]:
+def added_tool_flags(resume: Resume, analysis: JDAnalysis, hints: str, language: str | None = None,
+                     tools: Sequence[str] = ()) -> list[Flag]:
     """Plan B: one flag for each bullet that names a term of the job post (its must-haves, nice-to-haves and keywords,
-    and the language the current job names by the owner's rule, `language`) that its job's own original bullets and
-    project notes do not name, nor the person's hints: the post's tools may be named freely (the owner's choice), and
-    the person checks each one. The most recent jobs first, at most MAX_ADDED_TOOL_FLAGS."""
+    and the language the current job names by the owner's rule, `language`), or one of `tools` (the resume's skills
+    and the tools the app knows by name), that its job's own original bullets and project notes do not name, nor the
+    person's hints: the post's tools may be named freely (the owner's choice), and the person checks each one. Every
+    job's, the most recent first: an older job is where an added tool is least likely to be true."""
     terms = _unique([*analysis.must_have_skills, *analysis.nice_to_have_skills, *analysis.keywords])
     if language and not any(languages.names(term, language) for term in terms):
         terms.append(language)
+    terms = _unique([*terms, *tools])
     flags: list[Flag] = []
     for exp in resume.experience:
         company = resume.profile.companies[exp.company_index]
         own = "\n".join([hints, clean_notes(company.projects), company.job_title, *company.bullets])
         for bullet in exp.bullets:
-            added = [term for term in terms if mentions(bullet, term) and not mentions(own, term)
+            added = [term for term in terms if _mentions_tool(bullet, term) and not _mentions_tool(own, term)
                      and not (language and languages.names(term, language) and languages.names(own, language))]
+            # a tool named inside a longer one ('GitHub' in 'GitHub Actions') is that one
+            added = [term for term in added if not any(other != term and mentions(other, term) for other in added)]
             if added:
                 one = len(added) == 1
                 flags.append(Flag(
@@ -4064,7 +4126,7 @@ def added_tool_flags(resume: Resume, analysis: JDAnalysis, hints: str, language:
                     reason=f"Added for this job post: {_quoted(added)} {'is' if one else 'are'} not in your original "
                            f"bullets for {company.name}. Keep {'it' if one else 'them'} only if you used "
                            f"{'it' if one else 'them'} there."))
-    return flags[:MAX_ADDED_TOOL_FLAGS]
+    return flags
 
 
 def figure_key(token: str) -> str:
@@ -4215,16 +4277,18 @@ def spell_letter(letter: CoverLetter, style: str, keep: list[str], terms: list[s
 
 
 def spelling_problems(resume: Resume, letter: CoverLetter | None, style: str, analysis: JDAnalysis | None = None,
-                      names: tuple[str, ...] = ()) -> list[str]:
+                      names: tuple[str, ...] = (), plan: str = "A") -> list[str]:
     """Words in the other spelling style: the model's text is converted, so these come from the user's own edits.
     The job post's keywords keep the post's spelling on purpose and are not reported, in whatever case the post or
-    the text writes them ('Data Modeling' in the post, 'data modeling' in a sentence)."""
+    the text writes them ('Data Modeling' in the post, 'data modeling' in a sentence). In Plan B (`plan`) the job
+    titles are the person's own, word for word (keep_titles): never read."""
     keep, exact = known_names(resume, analysis, *names), posting_terms(analysis)
     terms, roles = skill_terms(resume, analysis), role_terms(resume, analysis)
     places = [(resume.headline, True, roles, False), *((item, True, [], False) for item in resume.specialties),
               *((skill, True, [], spelling.names_brand(group.category)) for group in resume.skills
                 for skill in group.skills),
-              *((exp.job_title, True, roles, False) for exp in resume.experience), (resume.summary, False, roles, False),
+              *((exp.job_title, True, roles, False) for exp in resume.experience if plan != "B"),
+              (resume.summary, False, roles, False),
               *((bullet, False, roles, False) for exp in resume.experience for bullet in exp.bullets)]
     if letter is not None:
         places += [(paragraph, False, roles, False) for paragraph in letter.paragraphs]

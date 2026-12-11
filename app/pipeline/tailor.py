@@ -381,11 +381,11 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
         "copied": validate.copied_posting_spans(resume, jd_text, analysis),
         "phrases": validate.skill_phrase_problems(resume),
         "plain": validate.plain_word_problems(resume, analysis),
-        "weak": validate.weak_bullets(resume),
+        "weak": validate.weak_bullets(resume, result.plan),
         "reviewer": (reviewer_warnings(resume, result.style, analysis, result.prompt_version)
                      if result.page_target else []),
         "missing": validate.missing_language(resume, analysis, jd_text) if result.page_target else None,
-        "openers": validate.first_bullet_problems(resume) if result.metrics_mode == "estimate" else [],
+        "openers": validate.first_bullet_problems(resume, result.plan) if result.metrics_mode == "estimate" else [],
         "unshown": validate.unshown_must_haves(resume, analysis),
         # a figure the notes give whole is theirs
         "flags": validate.claim_flags(resume, jd_text, allowed, own, result.plan),
@@ -406,7 +406,11 @@ def posting_flags(result: TailorResult, backing: str, language: str | None) -> l
     flags = validate.posting_match_flags(result.resume, result.analysis, backing, language)
     if result.plan != "B":
         return flags
-    return (validate.added_tool_flags(result.resume, result.analysis, result.hints, language)
+    # besides the post's terms: the resume's skills and the tools the app knows by name (Plan B's bullets name the
+    # 1-3 tools the work needed, also ones the post does not name)
+    tools = [*(skill for group in result.resume.skills for skill in group.skills), *rules.OFFICIAL_NAMES,
+             *validate.AI_TOOLS, *validate.COMMON_YEAR, *validate.KNOWN_TOOLS]
+    return (validate.added_tool_flags(result.resume, result.analysis, result.hints, language, tools)
             + [flag for flag in flags if not flag.section.startswith("experience:")])
 
 
@@ -476,7 +480,8 @@ def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) 
     if result.spelling:  # runs made before the US/EU style buttons get no spelling notes
         style = result.spelling
         names = (result.company_name, result.cover_letter.hiring_manager if result.cover_letter else "")
-        other = validate.spelling_problems(result.resume, result.cover_letter, style, result.analysis, names)
+        other = validate.spelling_problems(result.resume, result.cover_letter, style, result.analysis, names,
+                                           result.plan)
         if other:
             result.ats_warnings.append(
                 f"Words in {SPELLING_NAMES['eu' if style == 'us' else 'us']} spelling in this {style.upper()} style "
@@ -875,16 +880,19 @@ async def run_tailor(
                     "(older or short roles usually only their first); rewrite the other bullets to describe the impact "
                     "in words. Keep the candidate's own figures."
                 )
-            openers = validate.first_bullet_problems(value[1]) if metrics_mode == "estimate" else []
+            openers = validate.first_bullet_problems(value[1], plan) if metrics_mode == "estimate" else []
             first_job = value[1].profile.companies[value[1].experience[0].company_index].name if openers else ""
             if openers and (len(openers) >= validate.MIN_FIRST_BULLETS_FOR_RETRY or openers[0] == first_job):
                 feedback.append(
                     "These jobs open without a measured result: " + ", ".join(openers[:8]) + ". A recruiter reads "
                     "only the first bullet of each job in a six-second scan: rewrite it as that job's biggest win for "
-                    "this JD, with its size and its result as figures (for example 'for 83K concurrent players, "
-                    "cutting queue-to-lobby time from 41 to 32 seconds'). If a later bullet of the same job already "
-                    "has a figure, move that result into the first bullet and say the later one in words, keeping "
-                    f"{validate.FIGURE_BULLETS_RULE}."
+                    + ("this JD, from that job's own original bullets, with its size and its result: a figure from "
+                       "them exactly as written, or in words from what they say when they give none. Never a new "
+                       "project or a result they do not support. " if plan_b else
+                       "this JD, with its size and its result as figures (for example 'for 83K concurrent players, "
+                       "cutting queue-to-lobby time from 41 to 32 seconds'). ")
+                    + "If a later bullet of the same job already has a figure, move that result into the first bullet "
+                    f"and say the later one in words, keeping {validate.FIGURE_BULLETS_RULE}."
                 )
             unbased = validate.unbased_percentage_problems(value[1]) if metrics_mode == "estimate" else []
             mismatched = validate.base_mismatch_problems(value[1]) if metrics_mode == "estimate" else []
@@ -907,13 +915,14 @@ async def run_tailor(
                     "17.8%, 1.7TB, 38 analysts): no numbers ending in 0 or 5, no '~', no 'approximately'. Keep any "
                     "figure the candidate gave exactly as it is."
                 )
-            thin = validate.thin_text_problems(value[1])
+            thin = validate.thin_text_problems(value[1], plan)
             if thin:
                 feedback.append(
                     "The draft is too thin: " + "; ".join(thin) + ". Rewrite the summary as 3 flowing sentences "
                     f"of {validate.SUMMARY_AIM} words, and every weak bullet as 15-22 words that open with a strong "
                     "verb and say specifically what was done, how, and what changed, following the SUMMARY and "
-                    "BULLETS rules."
+                    "BULLETS rules" + (", from what that job's original bullets say: never new work or a result "
+                                       "they do not support." if plan_b else ".")
                 )
             coverage = coverage_feedback(value[1], value[0].jd_analysis)
             if coverage:
@@ -976,8 +985,11 @@ async def run_tailor(
             if era:
                 feedback.append(
                     "Some bullets mention tools that job could not really have used: " + " ".join(era)
-                    + " Move each one to a later job where it was common (AI tools only to the one or two most recent "
-                    "jobs), or replace it with a tool of that time; keep the same number of bullets per employer."
+                    + (" Replace each one with a tool of that time, or remove it; keep the same number of bullets per "
+                       "employer." if plan_b else
+                       " Move each one to a later job where it was common (AI tools only to the one or two most "
+                       "recent jobs), or replace it with a tool of that time; keep the same number of bullets per "
+                       "employer.")
                 )
             special = validate.specialty_problems(value[1], value[0].jd_analysis, plan)
             if special:
@@ -1022,13 +1034,14 @@ async def run_tailor(
             missing = validate.missing_language(value[1], value[0].jd_analysis, jd)  # the owner's rule: always asked
             if missing:
                 feedback.append(language_fix(*missing, value[0].jd_analysis))
-            weak = validate.weak_bullets(value[1])  # two or more, or along with a fix round asked anyway
+            weak = validate.weak_bullets(value[1], plan)  # two or more, or along with a fix round asked anyway
             if weak and (len(weak) >= validate.MIN_WEAK_BULLETS_FOR_RETRY or feedback):
                 feedback.append(
                     "These bullets do not say how the work was done or what changed: " + validate.weak_bullet_list(weak)
                     + ". Rewrite each one following the BULLETS rule: the tool or method used and what changed for "
                     "the business, its users or the team, in the past tense and 15-22 words; drop an ending that only "
                     "says who the work was done with. Keep the must-have phrases each one shows."
+                    + (" Say only what that job's original bullets support." if plan_b else "")
                 )
             feedback += reviewer_feedback(value[1], bool(feedback))
             if path and not path_strong and feedback:  # along with a fix round asked anyway
@@ -1303,6 +1316,7 @@ async def _write_letter(
     posting = " ".join(sorted(validate.posting_figures(jd)))  # the post's own figures: a quote keeps its '38.0%'
     notes = validate.project_notes(resume.profile, plan)  # the person's project notes: their figures are their own
     employers = resume.profile.companies
+    headline = validate.letter_title(resume, plan)  # the title the letter gives as the person's current one
 
     def mark(name: str) -> None:
         """A step of the Add/Rewrite job; a letter written inside a tailoring job marks none (it runs alongside)."""
@@ -1329,7 +1343,7 @@ async def _write_letter(
         schema = strict_json_schema(CoverLetterOut)
         mark("cover models")
         system_prompt = cover_system(style)
-        user_prompt = cover_user(jd, resume, analysis, company_name, hiring_manager, hints, facts)
+        user_prompt = cover_user(jd, resume, analysis, company_name, hiring_manager, hints, facts, headline)
         mark("cover prompts")
         if sending is not None:
             sending.set()
@@ -1341,7 +1355,7 @@ async def _write_letter(
             context={
                 "company_name": company_name, "hiring_manager": hiring_manager,
                 "target_role": analysis.target_role, "keywords": analysis.keywords,
-                "must_haves": analysis.must_have_skills, "facts": facts, "jd": jd, "headline": resume.headline,
+                "must_haves": analysis.must_have_skills, "facts": facts, "jd": jd, "headline": headline,
                 "jobs": [{"company": employers[exp.company_index].name,
                           "current": is_current(employers[exp.company_index], exp.company_index),
                           "bullets": list(exp.bullets)} for exp in resume.experience],

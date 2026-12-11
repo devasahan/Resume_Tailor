@@ -24,7 +24,7 @@ from ..llm.router import Router
 from ..llm.schema import strict_json_schema
 from ..pipeline.generate import GenerationFailed, Outcome, generate_validated
 from ..prompts import parse_system, parse_user
-from ..schemas import Profile, TailorResult
+from ..schemas import BULLET_MARK, Company, Profile, TailorResult
 from ..storage.db import Database
 from .heuristic import _is_header, parse_resume_text
 
@@ -82,17 +82,20 @@ def _list_styles(doc) -> tuple[dict[str, tuple[bool, bool] | None], tuple[bool, 
 
 def _paragraph_text(paragraph: Paragraph, styles: tuple[dict, tuple[bool, bool]]) -> str:
     """A Word paragraph's text, with '• ' before it when Word draws a bullet or number before it in a list style ('List
-    Bullet', 'List Paragraph' with numbering): the text has no mark, and the reader knows a bullet by its mark. A list
-    style without numbering (a bullet taken off) has none on the page, and a numbered section heading stays one."""
+    Bullet', 'List Paragraph' with numbering), or in any style with numbering of its own (Google Docs and LibreOffice
+    keep a list's paragraphs in the 'Normal' style): the text has no mark, and the reader knows a bullet by its mark. A
+    list style without numbering (a bullet taken off) has none on the page, and a numbered section heading stays
+    one."""
     pstyle = paragraph._p.find(qn("w:pPr") + "/" + qn("w:pStyle"))
     style_id = pstyle.get(qn("w:val")) if pstyle is not None else None
     listed = styles[0].get(style_id) if style_id else None
     if listed is None:  # no style, one not defined, or one of another type: the default paragraph style
         listed = styles[1]
     text = paragraph.text
-    if not (listed[0] and text.strip()):
-        return text
     own = paragraph._p.find(_NUM_ID)
+    own_drawn = own is not None and own.get(qn("w:val")) != "0"  # numbering of its own, whatever its style
+    if not ((listed[0] or own_drawn) and text.strip()):
+        return text
     drawn = own.get(qn("w:val")) != "0" if own is not None else listed[1]
     # a section heading Word numbers ("1. Experience"), the whole paragraph: not "Skills: Python, SQL"
     heading = len(text.split()) <= 3 and not re.search(r"[:,;]", text.strip(" :")) and _is_header(text) is not None
@@ -154,6 +157,70 @@ def extract_text(data: bytes, filename: str) -> str:
     return text[:MAX_CHARS]
 
 
+JOBS_BOX_CHECK = " Check the Jobs box."  # the end of the upload notes on job titles and bullets every user sees
+
+
+def bullet_cut_notes(profile: Profile) -> list[str]:
+    """An upload note for each job whose bullets did not all fit (schemas.MAX_JOB_BULLETS of MAX_BULLET_CHARS
+    characters): 'Northwind Labs: kept 12 of 15 bullets; 1 bullet was shortened. Check the Jobs box.'"""
+    notes = []
+    for company in profile.companies:
+        read, shortened = company._cuts
+        parts = [f"kept {len(company.bullets)} of {read} bullets"] if read > len(company.bullets) else []
+        if shortened:
+            parts.append(f"{shortened} bullet{' was' if shortened == 1 else 's were'} shortened")
+        if parts:
+            notes.append(f"{company.name}: {'; '.join(parts)}.{JOBS_BOX_CHECK}")
+    return notes
+
+
+# Text as the model's job titles and bullets are checked against the resume's: marks off, quotes and dashes alike,
+# no case and no white space (a bullet the file wraps, a word it breaks with a hyphen)
+_SAME_CHARS = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-"})
+
+
+def _bare(text: str) -> str:
+    lines = (BULLET_MARK.sub("", line.strip(), count=1) for line in text.translate(_SAME_CHARS).splitlines())
+    return "".join("".join(lines).split()).casefold()
+
+
+def _rules_job(rules: list[Company], profile: Profile, index: int) -> Company | None:
+    """The rules reader's job for the model's job at `index`: the same employer (its name in any case and spacing),
+    the same one of its jobs in order."""
+    def name(company: Company) -> str:
+        return " ".join(company.name.casefold().split())
+
+    company = profile.companies[index]
+    nth = sum(name(c) == name(company) for c in profile.companies[:index])
+    same = [c for c in rules if name(c) == name(company)]
+    return same[nth] if nth < len(same) else None
+
+
+def checked_jobs(profile: Profile, text: str) -> list[str]:
+    """The model reader's job titles and bullets, each as written in the resume text (marks off, _bare): a job whose
+    title or any bullet the text does not hold (a model tidied, merged or made one up) takes the rules reader's
+    title and bullets for that employer instead, or none. Changes the profile in place and returns the employers
+    changed."""
+    whole = _bare(text)
+    rules: list[Company] | None = None
+    changed = []
+    for index, company in enumerate(profile.companies):
+        title_ok = _bare(company.job_title) in whole
+        bullets_ok = all(_bare(bullet) in whole for bullet in company.bullets)
+        if title_ok and bullets_ok:
+            continue
+        if rules is None:
+            rules = parse_resume_text(text).companies
+        match = _rules_job(rules, profile, index)
+        if not title_ok:
+            company.job_title = match.job_title if match else ""
+        if not bullets_ok:
+            company.bullets = list(match.bullets) if match else []
+            company._cuts = match._cuts if match else (0, 0)
+        changed.append(company.name)
+    return list(dict.fromkeys(changed))
+
+
 def profile_warnings(profile: Profile) -> list[str]:
     warnings: list[str] = []
     if not profile.name.strip():
@@ -196,6 +263,12 @@ async def read_resume(
             profile, method = outcome.value, f"model:{model_id}"  # type: ignore[assignment]
             for company in profile.companies:  # type: ignore[union-attr]
                 company.projects = ""  # only the person types these (the title and bullets stay)
+                bullets = [" ".join(BULLET_MARK.sub("", b.strip(), count=1).split()) for b in company.bullets]
+                company.bullets = [bullet for bullet in bullets if bullet]  # the mark is taken off once, here
+            wrong = checked_jobs(profile, text)  # type: ignore[arg-type]
+            if wrong:
+                notes.append("The model's job titles or bullets were not in the resume text for: " + ", ".join(wrong)
+                             + ". Used the rule-based parser's for those jobs.")
         except GenerationFailed as exc:
             outcome = exc.outcome
             notes.append(f"The model could not parse the resume ({str(exc)[:160]}). Used the rule-based parser instead.")

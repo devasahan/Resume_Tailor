@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 # An email address as the app reads one from a resume (app/parsing/heuristic.py) and links one in its files
@@ -47,9 +47,13 @@ MAX_PROJECT_CHARS = 4000  # one employer's project notes (Profile page), sources
 # The most a job keeps of the uploaded resume (and the Profile page's Jobs box saves): its title's characters, its
 # bullets and each bullet's characters
 MAX_JOB_TITLE_CHARS, MAX_JOB_BULLETS, MAX_BULLET_CHARS = 80, 12, 400
-# A list mark before a bullet: '• ', '●', '- ', '* ' (and Word's own bullet, U+F0B7); never the '-' of a name. The
-# rules reader (app/parsing/heuristic.py) knows a bullet by it.
-LIST_MARK = re.compile("^(?:[•·▪◦‣*>●○■□◆◇♦❖➢➤►▸✓✔\uf0b7\uf0a7]+|[-–—]+(?=\\s))\\s*")
+# A list mark before a bullet: '• ', '●', '- ', '* ' (and Word's own bullet, U+F0B7); never the '-' of a name, nor
+# the '>' or '*' of a bullet's own text ('>99.9% uptime', '*Nix servers'): those need a space after them. The rules
+# reader (app/parsing/heuristic.py) knows a bullet by it, and the Jobs box route takes it off.
+LIST_MARK = re.compile("^(?:[•·▪◦‣●○■□◆◇♦❖➢➤►▸✓✔\uf0b7\uf0a7]+|[-–—*>]+(?=\\s))\\s*")
+# A bullet's mark as a job's bullets are read: a LIST_MARK, a number ('1.', '2)') or the lone 'o' Word draws before a
+# sub-bullet (a PDF gives it as the letter). Only for bullets: never a name's or a date's.
+BULLET_MARK = re.compile(f"{LIST_MARK.pattern}|^(?:\\d{{1,2}}[.)]|o)\\s+")
 
 
 def _cut(text: str, most: int) -> str:
@@ -61,10 +65,19 @@ def _cut(text: str, most: int) -> str:
 
 
 def job_bullets(lines: list[str]) -> list[str]:
-    """A job's bullets as kept: each without its list mark and with single spaces, the empty ones left out; at most
-    MAX_JOB_BULLETS of at most MAX_BULLET_CHARS characters."""
-    kept = (" ".join(LIST_MARK.sub("", str(line).strip()).split()) for line in lines)
+    """A job's bullets as kept: with single spaces, the empty ones left out; at most MAX_JOB_BULLETS of at most
+    MAX_BULLET_CHARS characters. The mark is taken off once, by the reader or the Jobs box route, never here: a
+    bullet's own '>99.9%' would lose a character each time a profile is loaded."""
+    kept = (" ".join(str(line).split()) for line in lines)
     return [_cut(line, MAX_BULLET_CHARS) for line in kept if line][:MAX_JOB_BULLETS]
+
+
+def bullet_cuts(lines: list[str]) -> tuple[int, int]:
+    """(how many bullets a reader gave, how many of those kept were shortened) before job_bullets' limits: the upload
+    says so (resume_parser.bullet_cut_notes)."""
+    read = [" ".join(str(line).split()) for line in lines]
+    read = [line for line in read if line]
+    return len(read), sum(len(line) > MAX_BULLET_CHARS for line in read[:MAX_JOB_BULLETS])
 
 
 class Company(BaseModel):
@@ -84,6 +97,13 @@ class Company(BaseModel):
     # employer's bullets are written about this work. Never printed. SkipJsonSchema keeps it out of the resume
     # reader's schema (strict_json_schema makes every property it sees required); "" in profiles saved before.
     projects: SkipJsonSchema[str] = ""
+    # The title and bullets as the upload read them, before any change in the Jobs box: a resume uploaded again whose
+    # file reads the same keeps what the person typed there (main.carry_jobs). Set by the upload only; "" and [] in
+    # profiles saved before. Out of the reader's schema, as `projects`.
+    read_title: SkipJsonSchema[str] = ""
+    read_bullets: SkipJsonSchema[list[str]] = Field(default_factory=list)
+    # (bullets read, bullets shortened) before the limits, for the upload's note (bullet_cuts); never saved
+    _cuts: tuple[int, int] = PrivateAttr(default=(0, 0))
 
     @field_validator("job_title", mode="before")
     @classmethod
@@ -100,6 +120,8 @@ class Company(BaseModel):
         """The title and bullets as kept, within the limits (a reader's answer may hold more): MAX_JOB_TITLE_CHARS,
         MAX_JOB_BULLETS of MAX_BULLET_CHARS, each cut after a whole word."""
         self.job_title = _cut(self.job_title, MAX_JOB_TITLE_CHARS)
+        # what the reader gave: kept when the model is checked again (a Profile runs this on the Company it is given)
+        self._cuts = max(self._cuts, bullet_cuts(self.bullets))
         self.bullets = job_bullets(self.bullets)
         return self
 

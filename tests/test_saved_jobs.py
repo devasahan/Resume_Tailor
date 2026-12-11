@@ -212,7 +212,7 @@ def test_old_profiles_load_with_no_titles_or_bullets():
 def test_a_reader_keeps_at_most_12_bullets_of_400_characters_and_a_title_of_80():
     long_title = "Senior Software Engineer and Team Lead for the Payments Platform and the Fraud Detection Systems"
     company = Company(name="Northwind Labs", job_title=long_title,
-                      bullets=["• Built it.", "  ", *[f"Bullet {n}." for n in range(1, 15)], "word " * 120])
+                      bullets=["Built it.", "  ", *[f"Bullet {n}." for n in range(1, 15)], "word " * 120])
     assert len(long_title) > MAX_JOB_TITLE_CHARS and len(company.job_title) <= MAX_JOB_TITLE_CHARS
     assert long_title.startswith(company.job_title) and not company.job_title.endswith(" ")
     assert len(company.bullets) == MAX_JOB_BULLETS and company.bullets[:2] == ["Built it.", "Bullet 1."]
@@ -305,8 +305,11 @@ def test_the_jobs_box_refuses_a_changed_list_too_much_and_another_account(client
     url = f"/api/resumes/{entry['id']}/jobs"
     body = jobs_body(entry, ["Senior Data Engineer", "Data Analyst"], ["Built it.", "Cleaned it."])
     assert client.put(url, json={**body, "names": ["Fabrikam", "Contoso"]}).status_code == 409  # another tab
-    assert client.put(url, json={**body, "titles": ["Senior Data Engineer"]}).status_code == 409  # one short
-    assert client.put(url, json={**body, "bullets": ["Built it."]}).status_code == 409
+    for short in ({"titles": ["Senior Data Engineer"]}, {"bullets": ["Built it."]},
+                  {"names": [], "titles": [], "bullets": []}):  # a body the page never sends
+        incomplete = client.put(url, json={**body, **short})
+        assert incomplete.status_code == 422, short
+        assert incomplete.json()["detail"] == "The jobs list is incomplete. Reload this page."
     too_long = client.put(url, json={**body, "titles": ["x" * (MAX_JOB_TITLE_CHARS + 1), ""]})
     assert too_long.status_code == 422 and "80" in too_long.json()["detail"]
     many = "\n".join(f"Bullet {n}." for n in range(MAX_JOB_BULLETS + 1))

@@ -41,7 +41,9 @@ from .parsing.certificates import (
 from .parsing.heuristic import MAX_OWN_CERTIFICATIONS, read_certification_list
 from .parsing.job_post import missing_fields, read_job_facts
 from .parsing.resume_parser import (
+    JOBS_BOX_CHECK,
     MAX_BYTES,
+    bullet_cut_notes,
     extract_text,
     parse_resume,
     profile_warnings,
@@ -535,18 +537,31 @@ def carry_project_notes(profile: Profile, earlier: list[Profile]) -> list[str]:
 
 
 KEPT_JOBS = "Job titles and bullets kept from your earlier upload for: "  # an upload note every user sees
+# an upload note every user sees: the new file reads differently, so its titles and bullets replace typed ones
+NEW_JOBS = "Your new file changed the job titles or bullets you typed for: "
 
 
-def carry_jobs(profile: Profile, earlier: list[Profile]) -> list[str]:
+def carry_jobs(profile: Profile, earlier: list[Profile], replaced: list[str] | None = None) -> list[str]:
     """A resume uploaded again keeps each job's title and bullets from the earlier upload (typed in the Jobs box, or
-    read then) only where the new file has none: the new file's own win, the title and the bullets each on its own
-    (see _carry). Returns the names of the employers given any."""
+    read then; see _carry). Where the new file reads them as the earlier upload did (Company.read_title and
+    read_bullets: the same file), what the person typed in the Jobs box stays, both of them. Otherwise the new file's
+    own win, and the earlier ones are kept only where it has none, the title and the bullets each on its own; an
+    employer whose typed title or bullets the new file replaces is added to `replaced`. Returns the names of the
+    employers given any."""
     def take(company: Company, old: Company) -> bool:
+        if (company.job_title, company.bullets) == (old.read_title, old.read_bullets):  # the same read
+            took = (old.job_title, old.bullets) != (company.job_title, company.bullets)
+            company.job_title, company.bullets = old.job_title, list(old.bullets)
+            return took
+        typed = (old.read_title or old.read_bullets) and (old.job_title, old.bullets) != (old.read_title,
+                                                                                            old.read_bullets)
         took = False
         if old.job_title and not company.job_title:
             company.job_title, took = old.job_title, True
         if old.bullets and not company.bullets:
             company.bullets, took = list(old.bullets), True
+        if typed and replaced is not None and (company.job_title, company.bullets) != (old.job_title, old.bullets):
+            replaced.append(company.name)
         return took
 
     return _carry(profile, earlier, take)
@@ -704,7 +719,8 @@ def resume_entry(entry: dict, registry: Registry, admin: bool) -> dict:
     profile: Profile = entry["profile"]
     expired = [cert.name for cert in profile.certifications if is_expired(cert.expires)]
     if not admin:  # of the upload notes, only which project notes were kept: the others name the models
-        kept = [note for note in entry["notes"] if note.startswith((KEPT_NOTES, KEPT_JOBS, KEPT_CONTACT))]
+        kept = [note for note in entry["notes"]
+                if note.startswith((KEPT_NOTES, KEPT_JOBS, KEPT_CONTACT)) or note.endswith(JOBS_BOX_CHECK)]
         return {
             "id": entry["id"], "created_at": entry["created_at"], "filename": entry["filename"], "method": "",
             "read_with": "", "profile": profile.model_dump(), "warnings": kept + profile_warnings(profile),
@@ -1450,9 +1466,13 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             tip = (" Try a PDF or DOCX with selectable text, or a different Base-resume reader in Settings."
                    if method == "rules" and user.is_admin else " Try a PDF or DOCX with selectable text.")
             raise PlainError(422, f"Could not find {missing} in {filename}, so it was not saved.{tip}")
+        for company in profile.companies:  # what the file reads, before the Jobs box of an earlier upload
+            company.read_title, company.read_bullets = company.job_title, list(company.bullets)
+        notes += bullet_cut_notes(profile)  # what did not fit
         earlier = [entry["profile"] for entry in db.list_profiles(user_id=user.id)]
         kept = carry_project_notes(profile, earlier)
-        jobs = carry_jobs(profile, earlier)
+        replaced: list[str] = []
+        jobs = carry_jobs(profile, earlier, replaced)
         profile.education = profile.education[:MAX_EDUCATION]  # as many as the Education box saves
         carry_education(profile, earlier)
         links = carry_links(profile, earlier) if user.is_admin else []  # the Links box is the admin's only, for now
@@ -1461,6 +1481,8 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             notes.append(KEPT_NOTES + ", ".join(kept) + ".")
         if jobs:
             notes.append(KEPT_JOBS + ", ".join(jobs) + ".")
+        if replaced:
+            notes.append(NEW_JOBS + ", ".join(dict.fromkeys(replaced)) + "." + JOBS_BOX_CHECK)
         if contact:
             notes.append(KEPT_CONTACT + ", ".join(contact) + ".")
         if links:
@@ -1552,6 +1574,8 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
     def api_resume_jobs(profile_id: int, body: JobList, user: Annotated[auth.User, Depends(current_user)]):
         """Each job's title and bullets, as the Profile page's Jobs box shows them (a bullet per line; "" clears).
         The upload reads them from the file; Plan B keeps the titles and builds the bullets from these."""
+        if not body.names or not len(body.titles) == len(body.bullets) == len(body.names):
+            raise PlainError(422, "The jobs list is incomplete. Reload this page.")
         titles = [" ".join(title.split()) for title in body.titles]
         bullets = [[" ".join(LIST_MARK.sub("", line.strip()).split()) for line in text.splitlines()]
                    for text in body.bullets]

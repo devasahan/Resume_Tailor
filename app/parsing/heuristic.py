@@ -15,13 +15,14 @@ from ..pipeline.facts import parse_point
 from ..pipeline.validate import same_certification
 from ..schemas import (
     CODE_SITE,
+    BULLET_MARK,
     EMAIL_RE,
-    LIST_MARK,
     Certification,
     Company,
     Contact,
     Education,
     Profile,
+    bullet_cuts,
     job_bullets,
 )
 
@@ -484,21 +485,41 @@ class _JobLine(NamedTuple):
     above: bool = False  # True when the line above it was read as part of it (its company, or its text over its dates)
     title_under: bool = False  # True when the line under it is its title (a company over its title), not a bullet
     lone_title: bool = False  # True when it holds a title alone and no line around it named the company
+    dates_alone: bool = False  # True when its dates sit on a line of their own, under the line naming the company
 
 
-def _title_under(line: str | None, stacks: int) -> str:
-    """The title on the line under a dated line holding a company alone ('Northwind Labs | Remote   2019 – 2021' over
-    'Senior Data Engineer'), or "": a part that reads as a title, or (in a section whose lines like it hold a company
-    over its title, `stacks` < 0) as a name ('Special Education Paraprofessional'), each word capitalized. Never a
-    bullet, a dated line, a sub-heading, a sentence ('Mentored the new lead.'), or a place or work mode alone."""
-    if (not line or line.endswith(":") or _LIST_MARK.match(line) or _JOB_SUB_HEADING.fullmatch(line)
-            or DATE_RANGE_RE.search(line) or POINT_RE.search(line)):
-        return ""
-    part = SEPARATOR_RE.split(line, maxsplit=1)[0].strip(" ,")
+# A title with its town after a comma ('Senior Data Engineer, Austin, TX'): the title, and the town
+_TITLE_AND_TOWN = re.compile(r"(?P<title>[^,]+?),\s*(?P<town>[^,]+,\s*[^,]+)$")
+
+
+def _title_under(line: str | None, stacks: int, after: str | None = None) -> tuple[str, str, str]:
+    """(title, place, work mode) on the line under a dated line holding a company alone ('Northwind Labs | Remote
+    2019 – 2021' over 'Senior Data Engineer'), or ("", "", ""): a part that reads as a title, or as a name ('Special
+    Education Paraprofessional', 'Scrum Master'), each word capitalized, in a section whose lines like it hold a company
+    over its title (`stacks` < 0), or of at most 6 words over a marked bullet (`after`) in a section whose lines do not
+    hold a title over its company. A place or work mode after it ('Senior Data Engineer, Austin, TX', '... | Remote')
+    is given apart. Never a bullet, a dated line, a sub-heading, a sentence ('Mentored the new lead.'), or a place or
+    work mode alone."""
+    if (not line or line.endswith(":") or _LIST_MARK.match(line) or BULLET_MARK.match(line)
+            or _JOB_SUB_HEADING.fullmatch(line) or DATE_RANGE_RE.search(line) or POINT_RE.search(line)):
+        return "", "", ""
+    parts = SEPARATOR_RE.split(line, maxsplit=1)
+    part, place, mode = parts[0].strip(" ,"), "", ""
+    if len(parts) > 1:  # 'Senior Data Engineer | Austin, TX | Remote'
+        _kept, place, mode = _job_parts(line)
+    town = _TITLE_AND_TOWN.fullmatch(part)
+    if town and LOCATION_RE.fullmatch(town.group("town").strip()):
+        part, place = town.group("title").strip(), place or town.group("town").strip()
+    found = MODE_RE.search(part)
+    if found and MODE_RE.sub("", part).strip(" ,()-"):  # 'Data Engineer (Remote)'
+        mode, part = mode or _normalize_mode(found.group(1)), _MODE_WORD.sub("", part).strip(" ,-()")
     if (not part or part.endswith(".") or not _capitalized(part) or LOCATION_RE.fullmatch(part)
             or MODE_RE.fullmatch(part) or COMPANY_MARK_RE.search(part)):
-        return ""
-    return part if _reads_as_title(part) or (stacks < 0 and _reads_as_name(part)) else ""
+        return "", "", ""
+    over_bullet = stacks <= 0 and len(part.split()) <= 6 and bool(after and BULLET_MARK.match(after))
+    if _reads_as_title(part) or (stacks < 0 and _reads_as_name(part)) or over_bullet:
+        return part, place, mode
+    return "", "", ""
 
 
 def _parse_company_line(line: str, previous: str | None, below: list[str], company_above: bool,
@@ -549,7 +570,7 @@ def _parse_company_line(line: str, previous: str | None, below: list[str], compa
     if len(kept) > 1:
         company.job_title = kept[1 - at]  # the other of the first two parts
         rest = _rest_of_job_line(following, need_company=False) if title_first else None
-        return _JobLine(company, int(rest is not None and _take_rest(company, rest)), own_line)
+        return _JobLine(company, int(rest is not None and _take_rest(company, rest)), own_line, dates_alone=own_line)
     taken, rest = 1, _rest_of_job_line(following, need_company=True)
     # A title too long for a line of its own wraps by words where the app draws it, before the rest of its job line (a
     # company and its place or work mode): 'Senior Software Engineer, Payments Infrastructure and Fraud Detection   Jan
@@ -577,12 +598,15 @@ def _parse_company_line(line: str, previous: str | None, below: list[str], compa
     if not title_first and not (
             title_over and layout.dots >= 0 and rest and rest[0] and not (location or mode) and _capitalized(kept[0])
             and not COMPANY_MARK_RE.search(kept[0])):
-        company.job_title = _title_under(following, layout.stacks)  # a company over its title
-        return _JobLine(company, 0, own_line, bool(company.job_title))
+        # a company over its title, maybe with its place or work mode after it
+        company.job_title, place, work = _title_under(following, layout.stacks, below[1] if len(below) > 1 else None)
+        company.location, company.mode = company.location or place, company.mode or work
+        return _JobLine(company, 0, own_line, bool(company.job_title), dates_alone=own_line)
     under, above = _company_of_title(company, rest, dotted, previous if company_above else None, below)
     if company.name != kept[0]:  # the company was found, so the part on the line is the title
         company.job_title = title
-    return _JobLine(company, taken if under else 0, own_line or above, lone_title=company.name == kept[0])
+    return _JobLine(company, taken if under else 0, own_line or above, lone_title=company.name == kept[0],
+                    dates_alone=own_line)
 
 
 def _company_of_title(company: Company, rest: tuple[str, str, str] | None, dotted: bool, previous: str | None,
@@ -626,59 +650,104 @@ def _read_companies(lines: list[str]) -> list[Company]:
             # a second title under the company over the first one (a promotion): that company's next job
             read.company.job_title, read.company.name = read.company.name, jobs[-1][0].name
         if read.company:
-            jobs.append((read.company, index - read.above, index + 1 + read.taken + read.title_under))
+            start = index - read.above
+            # title, company and dates each on a line of their own: the title is the line over the company, never a
+            # bullet of the job before
+            if (read.dates_alone and not read.company.job_title and start >= 1
+                    and start - 1 >= (jobs[-1][2] if jobs else 0) and _title_line(lines[start - 1])):
+                read.company.job_title, start = lines[start - 1].strip(), start - 1
+            jobs.append((read.company, start, index + 1 + read.taken + read.title_under))
             previous = None
         elif not MODE_RE.fullmatch(line.strip()):
             previous = line
         index += 1 + read.taken
     for number, (company, _start, body) in enumerate(jobs):
         end = jobs[number + 1][1] if number + 1 < len(jobs) else len(lines)
-        company.bullets = _job_bullets(lines[body:end])
+        read = _job_bullets(lines[body:end])
+        company.bullets, company._cuts = job_bullets(read), bullet_cuts(read)
     return [company for company, _start, _body in jobs]
+
+
+def _title_line(line: str) -> bool:
+    """True when a line alone reads as a job title: a known title, or a few capitalized words with no full stop, no
+    figure, no mark and no place."""
+    text = line.strip()
+    if (not text or text.endswith((".", ":")) or _LIST_MARK.match(text) or BULLET_MARK.match(text)
+            or _JOB_SUB_HEADING.fullmatch(text) or DATE_RANGE_RE.search(text) or POINT_RE.search(text)
+            or LOCATION_RE.fullmatch(text) or MODE_RE.fullmatch(text) or COMPANY_MARK_RE.search(text)):
+        return False
+    return _reads_as_title(text) or (len(text.split()) <= 6 and _capitalized(text)
+                                     and not any(ch.isdigit() for ch in text))
 
 
 # The end of a sentence, where a bullet without a mark ends
 _SENTENCE_END = re.compile(r"[.!?][\"')\]”’]*$")
+# ... but not a short form that ends with a full stop ('U.S.', 'Inc.', 'e.g.'): a bullet goes on after it
+_SHORT_FORM_END = re.compile(
+    r"(?:\b(?:[A-Za-z]\.){2,}|\b(?:Inc|Ltd|Co|Corp|Jr|Sr|St|Dr|Mr|Ms|Mrs|vs|approx|e\.g|i\.e)\.)[\"')\]”’]*$")
+# The end of a line a bullet goes on after, in lines with no marks: a hyphen, a comma or a linking word
+_GOES_ON = re.compile(r"(?:[-–—,&+/]|\b(?:and|or|nor|but|the|a|an|to|of|for|with|in|on|at|by|from|into|onto|via|as|"
+                      r"than|that|using|across|over|under|through|per|within|without|including|between|while)\b)$",
+                      re.IGNORECASE)
+# A note after a job's bullets, before its ':' ('Tools: Python, Kafka', 'Reason for leaving: company closed')
+_JOB_NOTE_LABELS = frozenset({"environment", "tools", "tech stack", "technologies", "technology", "stack",
+                              "reason for leaving", "reference", "references", "tools used", "key tools"})
 
 
 def _not_a_bullet(line: str) -> bool:
     """True for a line under a job that is no bullet: a sub-heading ('Key Achievements:', 'Projects'), a short label
-    ending with ':', or a place or work mode alone ('Austin, TX', 'Remote', 'Dallas, TX | Onsite')."""
+    ending with ':', a label of up to 3 words and what follows it ('Tools: Python, Kafka', 'Environment: Java, AWS',
+    'Reason for leaving: company closed'), or a place or work mode alone ('Austin, TX', 'Remote', 'Dallas, TX |
+    Onsite')."""
     bare = line.strip(" :")
     if not bare or _JOB_SUB_HEADING.fullmatch(bare) or (line.endswith(":") and len(bare.split()) <= 5):
+        return True
+    head = bare.split(":", 1)[0].strip() if ":" in bare else ""
+    if head and len(head.split()) <= 3 and (_JOB_SUB_HEADING.fullmatch(head) or head.lower() in _JOB_NOTE_LABELS):
         return True
     rest = _rest_of_job_line(line, need_company=False)
     return bool(rest and (rest[1] or rest[2]))
 
 
+def _sentence_ends(line: str) -> bool:
+    """True when a line ends a sentence: a full stop that is not a short form's ('U.S.', 'Inc.'), or ! or ?."""
+    return bool(_SENTENCE_END.search(line)) and not _SHORT_FORM_END.search(line)
+
+
 def _job_bullets(lines: list[str]) -> list[str]:
-    """A job's bullets from the lines under its job line, each without its list mark. A line without a mark goes on
-    the bullet before it (a long bullet wraps onto it in a PDF), unless that bullet ends a sentence: then it starts
-    one, as each bullet does in a Word file without list styles. In lines with no marks at all, a line that starts
-    with a capital letter or a digit after a short line starts one too (a bullet that ends without a full stop).
-    Sub-headings, and a place or work mode alone, are left out (_not_a_bullet)."""
-    marked = any(_LIST_MARK.match(line) for line in lines)
-    widest = max((len(line) for line in lines), default=0)
+    """A job's bullets from the lines under its job line, each without its mark (schemas.BULLET_MARK: a list mark, a
+    number or Word's 'o'), before the limits (schemas.job_bullets). Where the job's lines have marks, a line without
+    one goes on the bullet before it (a long bullet wraps onto it in a PDF), unless that bullet ends a sentence and
+    the line starts with a capital letter or a digit; the lines before the first mark are no bullets (a line about the
+    company). In lines with no marks at all (a Word file without list styles, a text file), a line starts a bullet
+    when the one before ends a sentence, or when it starts with a capital letter or a digit and the one before does
+    not end with a hyphen, a comma or a linking word ('and', 'the', 'with'): a bullet may end without a full stop. A
+    short form ('U.S.', 'Inc.') ends no sentence. Sub-headings, notes such as 'Tools: ...', and a place or work mode
+    alone are left out (_not_a_bullet)."""
+    marked = any(BULLET_MARK.match(line) for line in lines)
     bullets: list[str] = []
     open_end = False  # the last bullet may go on in the next line
     last = ""  # the last line read into it
     for line in lines:
-        mark = _LIST_MARK.match(line)
-        text = " ".join(_LIST_MARK.sub("", line).split())
+        mark = BULLET_MARK.match(line)
+        text = " ".join(BULLET_MARK.sub("", line, count=1).split())
         if not text:
             continue
-        if not mark and _not_a_bullet(text):
+        if not mark and (_not_a_bullet(text) or (marked and not bullets)):
             open_end = False
             continue
-        new = (mark or not open_end or _SENTENCE_END.search(last)
-               or (not marked and (text[0].isupper() or text[0].isdigit()) and len(last) < 0.7 * widest))
+        capital = text[0].isupper() or text[0].isdigit()
+        if marked:
+            new = mark or not open_end or (_sentence_ends(last) and capital)
+        else:
+            new = not open_end or _sentence_ends(last) or (capital and not _GOES_ON.search(last))
         if new:
             bullets.append(text)
         else:
             glue = "" if re.search(r"[^\W\d_]-$", bullets[-1]) else " "
             bullets[-1] += glue + text
-        open_end, last = True, line
-    return job_bullets(bullets)
+        open_end, last = True, text
+    return bullets
 
 
 def _take_dates(line: str) -> tuple[str, str, str]:
@@ -883,8 +952,9 @@ def _parse_education(lines: list[str]) -> list[Education]:
     return [e for e in entries if e.school or e.degree]
 
 
-# '• AWS', '●AWS', '- AWS' (and Word's own bullet, U+F0B7); never the '-' of a name
-_LIST_MARK = LIST_MARK
+# '• AWS', '●AWS', '- AWS' (and Word's own bullet, U+F0B7); never the '-' of a name. A job's bullets are read with
+# schemas.BULLET_MARK instead, which needs a space after a '*' or '>' ('>99.9% uptime' is a bullet's own text).
+_LIST_MARK = re.compile("^(?:[•·▪◦‣*>●○■□◆◇♦❖➢➤►▸✓✔\uf0b7\uf0a7]+|[-–—]+(?=\\s))\\s*")
 
 
 def _balanced(part: str) -> str:

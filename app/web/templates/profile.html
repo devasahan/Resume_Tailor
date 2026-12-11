@@ -334,7 +334,10 @@ async function readCertificates(id, files) {
 // Each job's title and bullets, as the upload read them: a title box and the bullets (one per line) per employer. The
 // person fixes or types them here. Plan B keeps the titles and builds each job's bullets from these.
 const MAX_JOB_TITLE = 80, MAX_JOB_BULLETS = 12, MAX_JOB_BULLET = 400;  // as app/schemas.py; checked on Save
-const bulletLines = text => text.split('\n').map(line => line.trim()).filter(Boolean);
+// a bullet's own mark goes, as the server takes it off (LIST_MARK in app/schemas.py), before it is counted and measured
+const LIST_MARK = /^(?:[•·▪◦‣●○■□◆◇♦❖➢➤►▸✓✔\uf0b7\uf0a7]+|[-–—*>]+(?=\s))\s*/;
+const bulletLines = text => text.split('\n').map(line => line.trim().replace(LIST_MARK, '').replace(/\s+/g, ' ').trim())
+  .filter(Boolean);
 function jobsBox(r) {
   const jobs = r.profile.companies || [];
   if (!jobs.length) return null;
