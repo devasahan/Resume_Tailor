@@ -138,13 +138,13 @@ def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
     assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD" in text
     assert ('Write the work in the past tense ("Built ...", "Rolled out ..."), never as a bare verb ("Build ...") that '
             "reads like an instruction.") in text
-    assert ('Never a size alone ("for 4,812 patients a month"): say what got better. Never end on a phrase from the '
-            "JD.") in text
+    assert ('Never a size alone ("for 4,812 patients a month"): say what got better. Never end on a phrase copied '
+            "from the JD (a short list of its keywords ended by your own noun is fine).") in text
     assert "Rewrite the summary if it is over 3 sentences or 60 words" in text
     assert "Never praise the candidate" in text and "Never write a string of short fragments" in text  # they stay
     # the skills the summary may name: since v52 the post's must-have tools inside the work, 5 at most in a sentence
-    assert ("Name the JD's must-have tools inside what was built or done, at most 5 tools in one sentence and never as "
-            "a bare list") in text
+    assert ("Name the JD's must-have tools inside what was built or done, at most 5 tools in one sentence and 10 in "
+            "all, never as a bare list") in text
     assert "besides the two areas, name only the one or two tools each result needs" not in text
     assert "the two or three the result needs" not in text
     assert "30-40 words" not in text and "three lines at most" not in text
@@ -618,8 +618,8 @@ def test_the_rewrite_pass_names_a_skills_list_not_the_summary_the_prompt_asks_fo
     asked = client.fix_round()
     assert "open with a weak verb" in asked
     line = re.search(r"The summary lists the skills again \(([^)]*)\)\. Name the post's must-have tools only inside "
-                     r"what was built or done, at most 5 in one sentence and never as a bare list \(SUMMARY rule\); "
-                     r"the SKILLS section lists the rest\.", asked)
+                     r"what was built or done, at most 5 in one sentence and 10 in all, never as a bare list "
+                     r"\(SUMMARY rule\); the SKILLS section lists the rest\.", asked)
     assert (line and line.group(1)) == named and asked.count("lists the skills again") == (named is not None)
 
 

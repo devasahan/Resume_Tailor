@@ -133,7 +133,8 @@ def test_summary_rule_is_short_and_concrete():
     no praise."""
     text = tailor_system("estimate")
     assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD" in text
-    assert "(2) the JD's core must-haves as hands-on work" in text
+    assert ("(2) the JD's core must-haves (for a special title, never its specialty: see COMMON TITLE) as hands-on "
+            "work") in text
     assert ("(3) scale and reach: the strongest figure the bullets give for this JD (teams, users, releases or "
             "adoption), repeated exactly, with what changed") in text
     assert "Never praise the candidate" in text

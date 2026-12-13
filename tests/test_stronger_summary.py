@@ -19,7 +19,7 @@ from pypdf import PdfReader
 from app import prompts, schemas
 from app.llm import fake_client
 from app.llm.fake_client import FakeClient
-from app.pipeline import facts, page_fit, rules, tailor, validate
+from app.pipeline import facts, languages, page_fit, rules, tailor, validate
 from app.pipeline.page_fit import design_style
 from app.render import pdf as pdf_module
 from app.render.docx import resume_docx
@@ -103,31 +103,37 @@ def test_the_prompt_is_v52_and_both_plans_share_the_new_summary_and_specialties(
         "the total years of experience EXACTLY as given in <candidate_facts>",
         "only when the JD's main area started later in the career, the years in that area",
         'a figure from the "Years since" line of <candidate_facts>, exactly as written',
-        "only one whose job and every later job did that area's work",
+        ("only one whose job did that area's work from its start, as did every later job (never for work that began "
+         "partway through a job, such as LLM work, common only from 2023), and that is at least the years the JD asks "
+         "for in that area"),
         ("the settings or industries the candidate worked in that match the JD, with the JD's standards or "
          "regulations that the candidate's work met in brackets where the bullets show them, never a certification "
          "name"),
         "if the facts say the years are unknown, do not state a number of years",
         # (2) the post's must-haves as hands-on work
-        ("(2) the JD's core must-haves as hands-on work: the JD's main tools, platforms or methods that the "
-         "candidate used (every day, or in production, when the bullets show it) and what was built with them"),
+        ("(2) the JD's core must-haves (for a special title, never its specialty: see COMMON TITLE) as hands-on "
+         "work: the JD's main tools, platforms or methods that the candidate used (every day, or in production, when "
+         "the bullets show it) and what was built with them"),
         "with the must-have phrases word for word inside the sentence",
         "a figure a bullet gives where it fits (repeat it exactly; never a new figure)",
         # (3) scale and reach, then the other areas
         ("(3) scale and reach: the strongest figure the bullets give for this JD (teams, users, releases or "
          "adoption), repeated exactly, with what changed"),
         "leading or mentoring when a bullet shows it and the JD asks for it",
-        "then the JD's other areas that the bullets show, as a short list of 2-4",
+        ("then the JD's other areas that the bullets show (never a special title's specialty), as a short list of 2-4 "
+         "of their keywords in your own order, joined by your own words and ended by your own noun, never the JD's "
+         "list as it stands"),
         # kept from v45-v51
         'never as a bare verb ("Build ...") that reads like an instruction',
         'Never a size alone ("for 4,812 patients a month"): say what got better.',
-        "Never end on a phrase from the JD.", "The summary never names a special title's specialty (see COMMON TITLE).",
+        "Never end on a phrase copied from the JD (a short list of its keywords ended by your own noun is fine).",
+        "The summary never names a special title's specialty (see COMMON TITLE).",
         "Never praise the candidate or name qualities",
         'Never write a string of short fragments ("Builds X. Improves Y.")',
         "the PLAIN WORDS rule below applies to the summary too", "never reuse their wording",
         # replaced: the must-have tools inside the work, 5 at most in a sentence, never a bare list
-        ("Name the JD's must-have tools inside what was built or done, at most 5 tools in one sentence and never as "
-         'a bare list ("Skilled in Python, SQL, Airflow and Spark."): the SKILLS section lists the rest.'),
+        ("Name the JD's must-have tools inside what was built or done, at most 5 tools in one sentence and 10 in all, "
+         'never as a bare list ("Skilled in Python, SQL, Airflow and Spark."): the SKILLS section lists the rest.'),
         'Use the usual resume voice with no pronouns (never "I", "my" or "we")',
     ):
         assert phrase in summary, phrase
@@ -140,8 +146,9 @@ def test_the_prompt_is_v52_and_both_plans_share_the_new_summary_and_specialties(
         'title\'s specialty (see COMMON TITLE), a quality ("Leadership"), a certification, or a tool no bullet shows.')
     # step 4 checks the summary by the new rule
     assert ("Rewrite the summary if it is over 3 sentences or 60 words, praises the candidate, does not show the JD's "
-            "core must-haves as hands-on work and the strongest figure the bullets give, lists tools as a bare list or "
-            "more than 5 in one sentence, or reads as a string of short fragments.") in plan_a
+            "core must-haves (never a special title's specialty) as hands-on work and the strongest figure the "
+            "bullets give, lists tools as a bare list, more than 5 in one sentence or more than 10 in all, or reads "
+            "as a string of short fragments.") in plan_a
     assert plan_a.index("\nHEADLINE: ") < plan_a.index("\nSPECIALTIES: ") < plan_a.index("\nSUMMARY: ")
     assert "{{" not in plan_a and "{{" not in plan_b
 
@@ -185,7 +192,7 @@ def example_resume(summary: str, specialties: list[str] | None = None) -> Resume
                 ("Built the claims pipelines in Python and SQL on Airflow for logistics and healthcare clients, "
                  "cutting failed nightly loads from 41 to 6 a week."),
                 "Added dbt tests to every Snowflake load, catching 23 broken billing feeds before finance saw them.",
-                "Rolled out shared pipelines to 14 product teams, halving setup time for new streaming pipelines."]),
+                "Rolled out shared pipelines to 14 product teams, ending manual setup for new streaming pipelines."]),
             ResumeExperience(company_index=1, job_title="Data Engineer", bullets=[
                 "Moved the order data platforms to Snowflake, so reports stayed correct through the holiday peak."]),
             ResumeExperience(company_index=2, job_title="Data Analyst", bullets=[
@@ -202,6 +209,11 @@ def test_the_summary_example_keeps_its_own_rule():
     summary = " ".join(examples)
     assert examples[0] == ("Senior Data Engineer with 9+ years of experience and 5+ years building data platforms for "
                            "logistics and healthcare companies (HIPAA, SOC 2).")
+    # what changed is said in plain words, never as a round result with no base ('halving setup time') that no figure
+    # check can see
+    assert examples[2] == ("Rolled out shared pipelines to 14 product teams, ending manual setup, and troubleshot "
+                           "failures across ingestion, billing and reporting jobs.")
+    assert "halving" not in rule
     assert 45 <= validate.word_count(summary) <= 60 and len(sentences_of(summary)) == 3
     assert not PRONOUNS.search(summary) and rules.self_praise(summary) == []
     assert all(rules._past_verb_opens(sentence) for sentence in examples[1:])  # 'Built ...', 'Rolled out ...'
@@ -254,7 +266,9 @@ def test_the_facts_keep_their_first_line_and_add_the_years_since_each_job():
     assert second == since("3+ years since Northwind Labs (Mar 2023)", "6+ years since Bluefin Commerce (Jun 2020)")
     assert facts.SINCE_HEAD == "Years since a job started, counting that job and every later one"
     assert facts.SINCE_USE == ("Use one only as the years in the job post's main area, exactly as written, and only "
-                               "when every job from that one to now did that area's work.")
+                               "when that job did that area's work from its start and every later job did too, "
+                               "and the figure is at least the years the job post asks for in that area; otherwise "
+                               "give the total years alone.")
     assert facts.since_years(jobs_of(THREE).companies, TODAY) == [(0, "3+ years"), (1, "6+ years")]
     assert [facts.years_since(jobs_of(THREE).companies, index, TODAY) for index in range(3)] == [
         "3+ years", "6+ years", "8+ years"]
@@ -275,6 +289,16 @@ def test_overlapping_jobs_count_once_and_a_gap_never_counts():
     assert facts.candidate_facts(gap, TODAY).split("\n") == [
         TOTAL.format("14+ years"),
         since("6+ years since Northwind Labs (Jan 2021)", "9+ years since Bluefin Commerce (Jan 2017)")]
+
+
+def test_an_older_job_that_ends_later_never_counts_after_a_later_job_started():
+    """A contract at Bluefin Commerce inside a long analyst job at Contoso: the years since Bluefin Commerce count
+    Bluefin Commerce and Northwind Labs only (5+), never Contoso's months after Jan 2019 (8+), as the line says."""
+    inside = jobs_of([("Northwind Labs", "Jan 2023", "Present"), ("Bluefin Commerce", "Jan 2019", "Dec 2019"),
+                      ("Contoso", "Jan 2015", "Dec 2022")])
+    assert facts.candidate_facts(inside, TODAY).split("\n") == [
+        TOTAL.format("12+ years"),
+        since("4+ years since Northwind Labs (Jan 2023)", "5+ years since Bluefin Commerce (Jan 2019)")]
 
 
 @pytest.mark.parametrize("spans,total,listed", [
@@ -345,6 +369,70 @@ def test_a_listed_area_years_figure_is_accepted_and_an_unlisted_one_is_flagged()
     first_line = FACTS.split("\n")[0]
     assert summary_estimates(three_jobs_resume(LISTED), f"\n{first_line}") == [
         "'6+' is an estimate, not a number you gave. Replace it with your real figure or remove it."]
+
+
+def test_the_years_in_the_area_are_marked_for_the_person_to_confirm():
+    """The facts give '6+ years since Bluefin Commerce', but only the person knows whether that work began there, at
+    that job's start, and went on in every later job: the summary that gives it is marked for them (never as an
+    estimate); a summary with the total years alone is not."""
+    def notes(summary: str) -> list[tuple[str, str]]:
+        return [(f.level, f.reason) for f in validate.claim_flags(three_jobs_resume(summary), DATA_POST, f"\n{FACTS}")
+                if f.section == "summary"]
+
+    assert notes(LISTED) == [("info", ("'6+ years' counts your time at Bluefin Commerce (Jun 2020) and every job "
+                                       "after it. Keep it only if you did this work there from the start and in every "
+                                       "job since. If not, keep only your total years."))]
+    assert notes(LISTED.replace(" and 6+ years", "")) == []
+    assert validate.listed_years(f"\n{FACTS}") == {"3": "Northwind Labs (Mar 2023)", "6": "Bluefin Commerce (Jun 2020)"}
+    braces = facts.candidate_facts(jobs_of([("Northwind Labs", "Mar 2023", "Present"),
+                                            ("Bluefin (Europe)", "Jun 2020", "Feb 2023"), THREE[2]]), TODAY)
+    assert validate.listed_years(braces) == {"3": "Northwind Labs (Mar 2023)", "6": "Bluefin (Europe) (Jun 2020)"}
+
+
+def test_a_listed_figure_is_the_persons_own_only_as_the_years_it_names():
+    """'6+ years' and '3+ years' are listed, but a bullet's '6' and '3', a letter's '6 teams' and a round '10' are still
+    estimates: the 'Years since' line backs only the years it names, never a bullet's count, its start years or the
+    digits of an employer's name."""
+    resume = three_jobs_resume(LISTED)
+    resume.experience[0].bullets = [("Cut the release checklist from 6 to 3 steps for 10 squads with Airflow checks "
+                                     "on every Snowflake load.")]
+    flags = [(f.section, f.reason) for f in validate.claim_flags(resume, DATA_POST, f"\n{FACTS}")
+             if f.level == "verify"]
+    assert flags == [("experience:0", ("'6', '3' and '10' are estimates, not numbers you gave. Replace them with "
+                                       "your real figures or remove them."))]
+    assert validate.figure_style_problems(resume, f"\n{FACTS}") == ["10"]
+    letter = CoverLetter(greeting="Dear Hiring Manager,", closing="Sincerely,", paragraphs=[
+        "I have built data platforms for 6+ years.", "At Northwind Labs I led 6 teams."])
+    assert [flag.text for flag in validate.cover_flags(letter, f"\n{FACTS}")] == ["At Northwind Labs I led 6 teams."]
+    named = facts.candidate_facts(jobs_of([("Northwind 360", "Mar 2023", "Present"), *THREE[1:]]), TODAY)
+    assert "3+ years since Northwind 360 (Mar 2023)" in named
+    assert validate.figure_style_problems(three_jobs_resume("Built 360 dashboards."), f"\n{named}") == ["360"]
+    # a listed round '10+' is theirs only as the years: a bullet's round '10' is still a guess and an estimate
+    long = facts.candidate_facts(jobs_of([("Northwind Labs", "Jun 2016", "Present"),
+                                          ("Contoso", "Jan 2010", "May 2016")]), TODAY)
+    assert "10+ years since Northwind Labs (Jun 2016)" in long
+    resume = three_jobs_resume("Senior Data Engineer with 17+ years of experience and 10+ years building data "
+                               "platforms for logistics companies.")
+    resume.experience[0].bullets = ["Rolled out the Airflow checks to 10 squads, cutting failed loads from 41 to 7."]
+    assert validate.figure_style_problems(resume, f"\n{long}") == ["10"]
+    assert [(f.section, f.reason) for f in validate.claim_flags(resume, DATA_POST, f"\n{long}")
+            if f.level == "verify"] == [("experience:0", ("'10', '41' and '7' are estimates, not numbers you "
+                                                          "gave. Replace them with your real figures or remove them."))]
+
+
+def test_an_employers_name_in_the_years_since_line_never_backs_a_skill():
+    """The 'Years since' line names each employer: a related skill that is also in an employer's name ('Spark' of
+    'Northwind Spark') is still marked as added, as it is with the facts' first line alone."""
+    named = facts.candidate_facts(jobs_of([("Northwind Spark", "Mar 2023", "Present"), *THREE[1:]]), TODAY)
+    assert "3+ years since Northwind Spark (Mar 2023)" in named
+    resume = three_jobs_resume(LISTED)
+    resume.skills = [SkillGroup(category="Data", skills=["Airflow", "Spark", "Tableau"])]
+
+    def added(allowed: str) -> list[str]:
+        return [f.text for f in validate.claim_flags(resume, "Senior Data Engineer with Airflow.", allowed)
+                if f.section == "skills"]
+
+    assert added(f"\n{named}") == added(f"\n{named.splitlines()[0]}") == ["Spark", "Tableau"]
 
 
 def test_a_round_area_figure_the_facts_list_is_never_a_round_guess():
@@ -519,6 +607,17 @@ def test_the_soft_check_asks_for_3_must_haves_and_a_figure_since_v52():
     assert rules.summary_strength(example_resume(TWO), ANALYSIS, "v52") is not None
 
 
+def test_a_result_counted_in_years_is_a_figure():
+    """Only the years the facts give ('8+ years') are no result: a bullet's '15 years of billing records', repeated in
+    the summary, is the figure the soft check asks for."""
+    resume = example_resume(OPENING + " Built Python, SQL and Airflow checks on every Snowflake load in production. "
+                                      "Moved 15 years of billing records to Snowflake without a lost row.")
+    resume.experience[0].bullets[0] = ("Moved 15 years of billing records to Snowflake with Python, SQL and Airflow "
+                                       "checks, so finance kept every invoice.")
+    resume.experience[0].bullets[1:] = []
+    assert rules.summary_strength(resume, ANALYSIS) is None
+
+
 def test_the_soft_check_asks_for_every_must_have_the_bullets_show_when_fewer_than_3():
     resume = example_resume(TWO)
     for exp in resume.experience:  # the bullets show only Python and SQL of the must-haves, and no figure
@@ -626,8 +725,8 @@ def test_the_rewrite_pass_texts_describe_the_new_summary(router, db, registry):
                      r"with its years and industries, the post's must-haves as hands-on work, and the strongest figure "
                      r"with the post's other areas \(SUMMARY rule\)\.", asked), asked
     assert re.search(r"The summary lists the skills again \([^)]*\)\. Name the post's must-have tools only inside what "
-                     r"was built or done, at most 5 in one sentence and never as a bare list \(SUMMARY rule\); the "
-                     r"SKILLS section lists the rest\.", asked), asked
+                     r"was built or done, at most 5 in one sentence and 10 in all, never as a bare list \(SUMMARY "
+                     r"rule\); the SKILLS section lists the rest\.", asked), asked
     for old in ("the current job's strongest result and one more result", "Besides the JD's two areas"):
         assert old not in asked
 
@@ -678,8 +777,9 @@ def test_the_demo_writes_the_new_summary_and_four_areas(router, db, plan, jobs, 
 @pytest.mark.parametrize("jobs", [3, 6])
 def test_the_plan_b_demo_gives_the_years_in_the_area_its_own_titles_show(router, db, jobs):
     """Taylor's own titles: Senior Data Engineer and Data Engineer since Jun 2019, an analyst before. The Plan B demo
-    gives the years since Bluefin Commerce as the years in the area, a figure the facts list, so it is never marked;
-    Plan A's titles climb in the post's field from the oldest job, so it gives the total alone."""
+    gives the years since Bluefin Commerce as the years in the area, a figure the facts list, so it is never marked as
+    an estimate (the person is asked to confirm it); Plan A's titles climb in the post's field from the oldest job, so
+    it gives the total alone."""
     plan_b = demo_run(router, db, "B", jobs)
     area = facts.years_since(plan_b.resume.profile.companies, 1)
     total = facts.years_phrase(facts.experience_months(plan_b.resume.profile.companies))
@@ -687,8 +787,35 @@ def test_the_plan_b_demo_gives_the_years_in_the_area_its_own_titles_show(router,
     assert plan_b.resume.summary.startswith(f"Senior Data Engineer with {total} of experience and {area} building ")
     reasons = [f.reason for f in plan_b.flags if f.section == "summary" and f.level == "verify"]
     assert not any(f"'{area[:-6]}'" in reason or f"'{total[:-6]}'" in reason for reason in reasons), reasons
+    assert [f.reason for f in plan_b.flags if f.section == "summary" and f.level == "info"] == [(
+        f"'{area}' counts your time at Bluefin Commerce (Jun 2019) and every job after it. Keep it only if you did "
+        "this work there from the start and in every job since. If not, keep only your total years.")]
     plan_a = demo_run(router, db, "A", jobs)
     assert plan_a.resume.summary.startswith(f"Senior Data Engineer with {total} of experience building ")
+    assert not [f for f in plan_a.flags if f.section == "summary" and f.level == "info"]
+
+
+def test_the_plan_b_demo_gives_no_years_in_the_area_below_the_posts_ask(router, db):
+    """A post that asks for 8+ years: the 7+ years since Bluefin Commerce would point at a shortfall, so the demo gives
+    the total years alone, as the SUMMARY rule asks."""
+    asks = DATA_POST.replace("5+ years of experience required", "8+ years of experience building data platforms "
+                             "required")
+    result = demo_run(router, db, "B", 6, jd=asks)
+    total = facts.years_phrase(facts.experience_months(result.resume.profile.companies))
+    assert "7+ years since Bluefin Commerce" in result.facts
+    assert result.resume.summary.startswith(f"Senior Data Engineer with {total} of experience building ")
+
+
+@pytest.mark.parametrize("jobs", [3, 6])
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_demo_names_areas_and_claims_only_what_its_bullets_show(router, db, plan, jobs):
+    """The line under the name holds areas, platforms and an industry, never a programming language (the Languages
+    row lists those), and the summary's closing list says only that the work used the post's other terms, as the
+    bullets do, never work no bullet shows ('fixed failures across ...')."""
+    resume = demo_run(router, db, plan, jobs).resume
+    assert resume.specialties == ["ETL", "Airflow", "Spark", "Healthcare"]
+    assert not any(languages.only_language(term) for term in resume.specialties)
+    assert "fixed failures" not in resume.summary and "worked across" in resume.summary, resume.summary
 
 
 # ------------------------------------------------------------------ the pages stay as planned
@@ -731,9 +858,83 @@ def test_the_readme_says_the_new_summary_and_title_line():
         "The app keeps only short areas (one to four words) that your summary or a bullet shows, at most 4",
         "The summary is 3 sentences of 45-60 words (four lines at most), written for this post, with no \"I\".",
         "It also gives the years since each job started.",
+        ("It uses the second number only when you did that work from the start of that job and in every job since, "
+         "and when it is at least the years the post asks for. The app asks you to confirm it."),
         "The second shows the post's most important skills as work you did with your own hands",
         "The third gives your biggest number",
+        "it names at most 5 tools in one sentence and 10 in all, always inside what you did.",
+        # the soft check on the summary joins the rewrite only with other fixes, and no Format note names it
+        ("A summary that names fewer than 3 of the post's required skills that your bullets show, or no number from "
+         "them, is also named in that rewrite, but only along with other fixes, and the Format notes do not name it."),
     ):
         assert phrase in readme, phrase
-    for old in ("2-3 specialties", "at most 3: never a title", "The second gives your current job's strongest result"):
+    for old in ("2-3 specialties", "at most 3: never a title", "The second gives your current job's strongest result",
+                "a single bullet in the present tense, or a summary that names fewer than 3",
+                "It uses the second number only when every job since then did that work."):
         assert old not in readme, old
+
+
+# ------------------------------------------------------------------ the demo on a long post and under 'No figures'
+ML_POST = ("Senior Machine Learning Platform Engineer at Contoso Health. Build retrieval augmented generation "
+           "services, large language model evaluation pipelines and feature stores with Python, PyTorch, Kubernetes, "
+           "Terraform, Databricks, MLflow and Kafka for our healthcare and insurance clients. Experience with HIPAA, "
+           "model monitoring, distributed training and infrastructure as code required.")
+
+
+@pytest.mark.parametrize("jobs", [1, 3])
+def test_the_plan_b_demo_keeps_whole_sentences_and_its_figure_on_a_long_post(router, db, jobs):
+    """Long post terms make the Plan B demo's sentences long: it shortens its third sentence, never cuts a sentence in
+    the middle ('..., cutting manual.') nor drops the figure of its second."""
+    profile = taylor(jobs)
+    for company in profile.companies:
+        company.bullets = [f"Built models in Python for the {company.name} team."]
+    result = asyncio.run(tailor.run_tailor(router, db, profile=profile, profile_id=None, jd=ML_POST,
+                                           model_id="demo-concise", save=False, plan="B"))
+    assert result.status == "ok", result.error
+    summary = result.resume.summary
+    first = result.resume.experience[0].bullets[0].rstrip(".")
+    assert first in summary and validate.has_figure(first), summary  # sentence 2: the first bullet, whole
+    assert len(sentences_of(summary)) == 3 and 45 <= validate.word_count(summary) <= 60, summary
+    assert rules.summary_strength(result.resume, result.analysis) is None
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+@pytest.mark.parametrize("jobs", [2, 3, 6])
+@pytest.mark.parametrize("jd", [DATA_POST, SAMPLE_JD])
+def test_the_demo_under_no_figures_writes_the_new_summary_too(router, db, jd, jobs, paper):
+    """Under 'No figures' the demo's summary has the same shape, in words: the post's must-haves as hands-on work and
+    the post's other areas, with no figure."""
+    db.set_settings({"metrics_mode": "hints_only"})
+    result = demo_run(router, db, "A", jobs, paper, jd)
+    resume = result.resume
+    assert len(sentences_of(resume.summary)) == 3 and 45 <= validate.word_count(resume.summary) <= 60, resume.summary
+    assert rules.text_lines(resume, paper, result.style)[0] <= 4
+    assert rules.summary_strength(resume, result.analysis) is None, resume.summary
+    assert not validate.has_figure(" ".join(sentences_of(resume.summary)[1:]))
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+@pytest.mark.parametrize("jobs", [2, 3, 6])
+def test_the_demo_under_no_figures_shortens_its_third_sentence_on_a_long_post(router, db, jobs, paper):
+    """Long post terms leave no room for the job before's whole lead bullet: with no size to leave out under 'No
+    figures', its later clauses go, so the summary keeps 3 sentences in 4 lines with the post's must-haves."""
+    db.set_settings({"metrics_mode": "hints_only"})
+    result = demo_run(router, db, "A", jobs, paper, ML_POST)
+    resume = result.resume
+    assert len(sentences_of(resume.summary)) == 3 and 45 <= validate.word_count(resume.summary) <= 60, resume.summary
+    assert rules.text_lines(resume, paper, result.style)[0] <= 4, resume.summary
+    assert rules.summary_strength(resume, result.analysis) is None, resume.summary
+
+
+@pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
+def test_the_demo_under_no_figures_quotes_a_whole_clause_of_its_lead_bullet(router, db, model):
+    """The second sentence is the lead bullet's first clause with the post's must-haves: the clause ends where the
+    bullet's next clause starts ('..., running ...'), never inside a list ('to a versioned, documented setup')."""
+    db.set_settings({"metrics_mode": "hints_only"})
+    result = asyncio.run(tailor.run_tailor(router, db, profile=taylor(3), profile_id=None, jd=DATA_POST,
+                                           model_id=model, save=False))
+    assert result.status == "ok", result.error
+    second, lead = sentences_of(result.resume.summary)[1], result.resume.experience[0].bullets[0]
+    clause = second.split(" in Python with ")[0]
+    assert clause != second and lead.startswith(clause), (second, lead)
+    assert re.match(r", (?:[a-z]+ing|so|and|by)\b", lead[len(clause):]), (second, lead)

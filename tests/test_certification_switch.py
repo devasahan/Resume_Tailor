@@ -53,7 +53,9 @@ LISTED_RESUME = SAMPLE_RESUME_TEXT + (
 OFF_RULE = ("CERTIFICATIONS: this resume has no Certifications section. `certifications` lists only the certifications "
             "the job description itself names, at most 4 (an empty list when it names none), each with its official "
             "full name, its abbreviation in brackets when it has one (\"Project Management Professional (PMP)\"), its "
-            "issuer and `candidate_index` -1. They are never printed: they only keep those names out of the resume. "
+            "issuer and `candidate_index` -1. A standard or a company's compliance program (HIPAA, SOC 2, ISO 27001, "
+            "CMMC, FedRAMP) is not a certification, even when the job description calls it one: never list it. They "
+            "are never printed: they only keep those names out of the resume. "
             "Never name a certification or license anywhere in the resume: not in the headline, the summary, the "
             "skills or the bullets.")
 ON_RULE = "CERTIFICATIONS: `certifications` lists the 4 certifications that best support this application"
@@ -201,6 +203,9 @@ def test_off_the_prompts_carry_no_certifications():
     assert len(system_off) < len(system_on) - 700  # a shorter prompt: a little faster
     rule_on = next(line for line in system_on.split("\n") if line.startswith(ON_RULE))
     assert system_off == system_on.replace(rule_on, OFF_RULE)  # only the rule differs
+    # a standard the summary may name in brackets ('(HIPAA, SOC 2)') is never listed as a certification, in either mode
+    assert ("never a standard or a company's compliance program (HIPAA, SOC 2, ISO 27001, CMMC, FedRAMP), even when "
+            "the job description calls it one") in rule_on
     companies = [Company(name="Northwind Labs", start="Mar 2022", end="Present")]
     on = tailor_user(SAMPLE_JD, companies, "", "facts", certifications=[CKA])
     off = tailor_user(SAMPLE_JD, companies, "", "facts", certifications=[CKA], certifications_section=False)

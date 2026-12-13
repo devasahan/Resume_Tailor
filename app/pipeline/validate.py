@@ -51,7 +51,14 @@ from ..schemas import (
     TailorRevision,
 )
 from . import languages, spelling, tense
-from .facts import is_current, is_expired, months_phrase, parse_point, stay_months
+from .facts import (
+    SINCE_HEAD,
+    is_current,
+    is_expired,
+    months_phrase,
+    parse_point,
+    stay_months,
+)
 from .notes import clean_notes
 from .numerals import normal, numerals
 
@@ -2383,11 +2390,33 @@ def is_round_figure(token: str) -> bool:
     return (value >= 10 and value % 5 == 0) or (thousands > 0 and value < 10)
 
 
+# The facts' 'Years since' line (prompt v52, facts.since_line): a figure it lists is the person's own only as the years
+# it names ('7+ years building data platforms' in the summary or the letter), never as a bullet's '7 steps', and its
+# start years and the digits of an employer's name ('Northwind 360') are never theirs
+_SINCE_LINE = re.compile(rf"^{re.escape(SINCE_HEAD)}\b.*$", re.MULTILINE)
+_SINCE_LISTED = re.compile(r"(?<![\w.,])(\d{1,2})\+ years since (.+?) \(([^()]*)\)(?=, \d{1,2}\+ years since |\. )")
+_YEARS_SAID = re.compile(r"(?<![\w.,])(\d{1,2})\+\s+years?\b", re.IGNORECASE)
+
+
+def listed_years(text: str) -> dict[str, str]:
+    """The figures the facts' 'Years since' line in `text` lists, each with the job it counts from: '7' ->
+    'Bluefin Commerce (Jun 2019)' for '7+ years since Bluefin Commerce (Jun 2019)'."""
+    return {match.group(1): f"{match.group(2)} ({match.group(3)})"
+            for line in _SINCE_LINE.findall(text) for match in _SINCE_LISTED.finditer(line)}
+
+
+def without_listed_years(text: str, listed: dict[str, str]) -> str:
+    """The text without each 'N+ years' whose figure the facts list (listed_years): only said that way is it theirs."""
+    return _YEARS_SAID.sub(lambda m: " " if m.group(1) in listed else m.group(0), text) if listed else text
+
+
 def _persons_figures(text: str) -> frozenset[str]:
     """The figures the person's own text gives (their hints, the computed facts), each whole and read the way the
     resume writes it (figure_key, _short_units): their 'seven' is a '7', their '40 percent' a '40%', their '$5 million'
     or '5 million dollars' a '$5M' and their '3 times faster' a '3x'. A figure is compared whole, never by its digits:
-    their '$12 million' never makes a '2M' theirs, nor their '115 percent' a '15%'."""
+    their '$12 million' never makes a '2M' theirs, nor their '115 percent' a '15%'. The facts' 'Years since' line is
+    not read here: its figures count only as the years they name (listed_years, without_listed_years)."""
+    text = _SINCE_LINE.sub(" ", text)
     return frozenset(figure_key(match.group(0).strip(" ,.")) for form in (numerals(text, figures=True), normal(text))
                      for match in _NUMBER.finditer(_short_units(form)))
 
@@ -2396,11 +2425,13 @@ def figure_style_problems(resume: Resume, allowed_text: str, notes: str = "") ->
     """Estimated figures that look like round guesses or approximations ("35%", "40+", "~30%").
 
     Figures that `allowed_text` gives (the user's hints and the computed facts, see _persons_figures) are never
-    reported, nor those the person's project notes give whole (`notes`, see note_figures).
+    reported, nor those the person's project notes give whole (`notes`, see note_figures), nor the summary's years
+    that the facts' 'Years since' line lists ('10+ years building data platforms').
     """
     allowed, own = _persons_figures(allowed_text), note_figures(notes)
     problems: list[str] = []
-    texts = [resume.summary] + [bullet for exp in resume.experience for bullet in exp.bullets]
+    texts = ([without_listed_years(resume.summary, listed_years(allowed_text))]
+             + [bullet for exp in resume.experience for bullet in exp.bullets])
     for text in texts:
         for match in _APPROX.finditer(text):
             problems.append(match.group(0).strip())
@@ -3928,15 +3959,21 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
     job titles are the person's own: no 'Suggested job title' note (project_notes then holds the original bullets);
     a bullet's figures are the person's own only from the hints, the facts and its own job's notes, title and original
     bullets (a figure is used only at its own job); and the line under the name, the post's role, is flagged when it
-    is not the current job's own title (headline_flag)."""
+    is not the current job's own title (headline_flag). A figure of the facts' 'Years since' line is theirs only in the
+    summary, as the years it names ('7+ years building data platforms': listed_years), and the person is asked to
+    confirm it: it counts from that job's start, so it holds only when that job did this work from its start and every
+    later job did too (the model judges that from the job titles, in Plan A its own suggestions). The employers that
+    line names never make a skill theirs ('Spark' for a job at Northwind Spark)."""
     flags: list[Flag] = []
     persons, own = _persons_figures(hints), note_figures(notes)  # their 'seven' is a '7', '40 percent' a '40%'
+    listed = listed_years(hints)
 
-    def check_numbers(section: str, text: str, theirs: frozenset[str] | None = None) -> None:
+    def check_numbers(section: str, text: str, theirs: frozenset[str] | None = None, read: str | None = None) -> None:
         """One flag naming every estimate in the text (a job's first bullet gives its size and its result). `theirs`:
-        the figures of the person's own notes that count there (all of `notes`' when None)."""
+        the figures of the person's own notes that count there (all of `notes`' when None); `read`: the text whose
+        figures are checked, when not all of `text`'s are."""
         mine = own if theirs is None else theirs
-        tokens = list(dict.fromkeys(t for t, key in _figures_and_keys(text)
+        tokens = list(dict.fromkeys(t for t, key in _figures_and_keys(text if read is None else read)
                                     if t and key not in persons and key not in mine))
         if not tokens:
             return
@@ -3950,7 +3987,11 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
     check_numbers("headline", resume.headline)
     if plan == "B":
         flags += headline_flag(resume)
-    check_numbers("summary", resume.summary)
+    check_numbers("summary", resume.summary, read=without_listed_years(resume.summary, listed))
+    for figure in dict.fromkeys(m.group(1) for m in _YEARS_SAID.finditer(resume.summary) if m.group(1) in listed):
+        flags.append(Flag(section="summary", text=resume.summary, level="info", reason=(
+            f"'{figure}+ years' counts your time at {listed[figure]} and every job after it. Keep it only if you did "
+            "this work there from the start and in every job since. If not, keep only your total years.")))
     for exp in resume.experience:
         company = resume.profile.companies[exp.company_index].name
         if plan != "B":
@@ -3961,9 +4002,10 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
         job = None if plan != "B" else note_figures(job_notes(resume.profile.companies[exp.company_index]))
         for bullet in exp.bullets:
             check_numbers(f"experience:{exp.company_index}", bullet, job)
+    skills_text = _SINCE_LINE.sub(" ", hints)  # the hints and the total years, as before prompt v52
     for group in resume.skills:
         for item in group.skills:
-            if not _in_either_spelling(item, jd) and not _in_either_spelling(item, f"{hints}\n{notes}"):
+            if not _in_either_spelling(item, jd) and not _in_either_spelling(item, f"{skills_text}\n{notes}"):
                 flags.append(
                     Flag(section="skills", text=item, level="info",
                          reason="Related skill added (not in the job description). Keep it only if you have it.")
@@ -4009,11 +4051,12 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
 def cover_flags(letter: CoverLetter, hints: str, notes: str = "") -> list[Flag]:
     """A letter paragraph with a figure the person did not give: not whole in `hints` (the hints with the computed
     facts, as claim_flags reads them, so the letter's '8+ years' is theirs; see _persons_figures: the letter writes
-    their '40 percent' as '40%'), and not whole in their project notes (`notes`, see note_figures)."""
+    their '40 percent' as '40%'), and not whole in their project notes (`notes`, see note_figures); a figure of the
+    facts' 'Years since' line only as the years it names ('6+ years': listed_years)."""
     flags: list[Flag] = []
-    persons, own = _persons_figures(hints), note_figures(notes)
+    persons, own, listed = _persons_figures(hints), note_figures(notes), listed_years(hints)
     for paragraph in letter.paragraphs:
-        for token, key in _figures_and_keys(paragraph):
+        for token, key in _figures_and_keys(without_listed_years(paragraph, listed)):
             if key not in persons and key not in own:
                 flags.append(
                     Flag(section="cover_letter", text=paragraph, level="verify",

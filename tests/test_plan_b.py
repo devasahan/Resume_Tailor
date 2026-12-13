@@ -426,12 +426,13 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # SHA-256 (first 16 hex digits) of Plan A's prompts: Plan B must never change them. As commit c987d37 wrote them
 # (before Plan B), then with prompt v52's stronger summary, the only change since: the SPECIALTIES and SUMMARY rules and
 # step 4's summary check in the system prompt, and the specialties line of the fix round (the same in both plans:
-# tests/test_stronger_summary.py); the user prompt is unchanged.
+# tests/test_stronger_summary.py), with the review's fixes to the SUMMARY rule, step 4 and the CERTIFICATIONS rules;
+# the user prompt is unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "a9df5c50aae17735", ("estimate", "us", False): "5380f9319d26c7d3",
-    ("estimate", "eu", True): "a7e2c1c1739bfec0", ("estimate", "eu", False): "fec46c153d5787b0",
-    ("hints_only", "us", True): "381c40f2607a80ba", ("hints_only", "us", False): "4b30a358aceb3435",
-    ("hints_only", "eu", True): "f2ca9c9fca693356", ("hints_only", "eu", False): "425a7ceec85bca10",
+    ("estimate", "us", True): "601699d0fb497705", ("estimate", "us", False): "5d444a10ea7dea43",
+    ("estimate", "eu", True): "734add5ddc930070", ("estimate", "eu", False): "4dc34bde54f72ae2",
+    ("hints_only", "us", True): "777540049b73ecef", ("hints_only", "us", False): "2f14378f378afce6",
+    ("hints_only", "eu", True): "92acf997b8dec57c", ("hints_only", "eu", False): "716927a646690994",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "df5b12b9a46fba3c"
 SAMPLE_JOBS = [

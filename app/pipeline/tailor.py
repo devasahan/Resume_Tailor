@@ -873,8 +873,8 @@ async def run_tailor(
             if listed:
                 soft.append("The summary lists the skills again (" + ", ".join(listed[:8]) + "). Name the post's "
                             "must-have tools only inside what was built or done, at most "
-                            f"{rules.MAX_SENTENCE_SKILLS} in one sentence and never as a bare list (SUMMARY rule); the "
-                            "SKILLS section lists the rest.")
+                            f"{rules.MAX_SENTENCE_SKILLS} in one sentence and {rules.MAX_SUMMARY_SKILLS} in all, never "
+                            "as a bare list (SUMMARY rule); the SKILLS section lists the rest.")
             strength = rules.summary_strength(resume, analysis)
             if strength:
                 soft.append(summary_strength_fix(*strength))

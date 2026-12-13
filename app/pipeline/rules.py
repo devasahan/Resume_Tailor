@@ -451,9 +451,9 @@ def summary_skill_list(resume: Resume, prompt_version: str | None = None) -> lis
 # Prompt v52: the summary names at least this many of the post's must-haves that the bullets show (all of them when
 # the bullets show fewer), as hands-on work
 MIN_SUMMARY_MUST_HAVES = 3
-# The years of experience ('9+ years', '5+ years building data platforms', '8 yrs'): figures of the facts, never the
-# result the summary repeats from a bullet
-_YEARS_FIGURE = re.compile(r"(?<![\w.,])\d{1,2}\+?\s+(?:years?|yrs?)\b", re.IGNORECASE)
+# The years of experience as the facts write them ('9+ years', '5+ years building data platforms'), never the result
+# the summary repeats from a bullet ('Moved 15 years of billing records ...')
+_YEARS_FIGURE = re.compile(r"(?<![\w.,])\d{1,2}\+\s*(?:years?|yrs?)\b", re.IGNORECASE)
 
 
 def summary_strength(resume: Resume, analysis: JDAnalysis | None,

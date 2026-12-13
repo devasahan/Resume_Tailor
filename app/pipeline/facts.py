@@ -170,12 +170,21 @@ def years_phrase(months: int | None) -> str:
 UNKNOWN_YEARS = "Total professional experience: unknown (do not state a number of years)."
 
 
+def _months_since(companies: list[Company], index: int, today: date | None = None) -> int | None:
+    """Months worked at the job at `index` and at every job that started in its start month or later (overlaps once, a
+    gap never). An older job's months after that start never count, even when it ended later (a contract inside a long
+    job). None when that job's dates cannot be read."""
+    own = _span(companies[index], today)
+    if own is None:
+        return None
+    return _merged_months([span for span in (_span(company, today) for company in companies)
+                           if span and span[0] >= own[0]])
+
+
 def years_since(companies: list[Company], index: int, today: date | None = None) -> str:
-    """The years worked since the job at `index` started, counting that job and every later one (overlaps once, a gap
-    never): the total months less those worked before it started (experience_months, experience_before), as
-    years_phrase writes them ('5+ years'). '' when its dates or the total cannot be read, or under a year."""
-    total, before = experience_months(companies, today), experience_before(companies, index, today)
-    return years_phrase(total - before) if total is not None and before is not None else ""
+    """The years worked since the job at `index` started, counting that job and every later one (_months_since), as
+    years_phrase writes them ('5+ years'). '' when its dates cannot be read, or under a year."""
+    return years_phrase(_months_since(companies, index, today))
 
 
 def since_years(companies: list[Company], today: date | None = None) -> list[tuple[int, str]]:
@@ -188,9 +197,9 @@ def since_years(companies: list[Company], today: date | None = None) -> list[tup
         return []
     found = []  # (months since the job started, its index): the job that started last first
     for index in range(len(companies)):
-        before = experience_before(companies, index, today)
-        if before is not None:
-            found.append((total - before, index))
+        months = _months_since(companies, index, today)
+        if months is not None:
+            found.append((months, index))
     listed: dict[str, int] = {}
     for months, index in sorted(found):
         phrase = years_phrase(months)
@@ -200,11 +209,13 @@ def since_years(companies: list[Company], today: date | None = None) -> list[tup
 
 
 # The second line of <candidate_facts> (prompt v52), after the total: the years since each job started, and how the
-# model may use them (system.md, SUMMARY rule (1)). claim_flags reads the facts, so a figure listed here is the
-# person's own and any other is marked for them to check.
+# model may use them (system.md, SUMMARY rule (1)). claim_flags reads the facts: a figure listed here is the person's
+# own only as the years it names ('6+ years' in the summary or the letter, validate.listed_years), never as a bullet's
+# '6', and the summary that gives one is marked for the person to confirm; any other is marked as an estimate.
 SINCE_HEAD = "Years since a job started, counting that job and every later one"
-SINCE_USE = ("Use one only as the years in the job post's main area, exactly as written, and only when every job from "
-             "that one to now did that area's work.")
+SINCE_USE = ("Use one only as the years in the job post's main area, exactly as written, and only when that job did "
+             "that area's work from its start and every later job did too, and the figure is at least the years the "
+             "job post asks for in that area; otherwise give the total years alone.")
 
 
 def _plain(text: str) -> str:
