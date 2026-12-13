@@ -170,9 +170,65 @@ def years_phrase(months: int | None) -> str:
 UNKNOWN_YEARS = "Total professional experience: unknown (do not state a number of years)."
 
 
+def years_since(companies: list[Company], index: int, today: date | None = None) -> str:
+    """The years worked since the job at `index` started, counting that job and every later one (overlaps once, a gap
+    never): the total months less those worked before it started (experience_months, experience_before), as
+    years_phrase writes them ('5+ years'). '' when its dates or the total cannot be read, or under a year."""
+    total, before = experience_months(companies, today), experience_before(companies, index, today)
+    return years_phrase(total - before) if total is not None and before is not None else ""
+
+
+def since_years(companies: list[Company], today: date | None = None) -> list[tuple[int, str]]:
+    """(job index, '5+ years') for each figure of years_since that is 1 year or more and is not the total years
+    (prompt v52: the summary may give one as the years in the post's main area), the job that started last first. Each
+    figure once: of two jobs that give the same one, the one that started later (it asks the fewest jobs to have done
+    that area's work), or the one listed first when they started the same month. [] when the total is unknown."""
+    total = experience_months(companies, today)
+    if total is None or not years_phrase(total):
+        return []
+    found = []  # (months since the job started, its index): the job that started last first
+    for index in range(len(companies)):
+        before = experience_before(companies, index, today)
+        if before is not None:
+            found.append((total - before, index))
+    listed: dict[str, int] = {}
+    for months, index in sorted(found):
+        phrase = years_phrase(months)
+        if phrase and phrase != years_phrase(total):
+            listed.setdefault(phrase, index)
+    return [(index, phrase) for phrase, index in listed.items()]
+
+
+# The second line of <candidate_facts> (prompt v52), after the total: the years since each job started, and how the
+# model may use them (system.md, SUMMARY rule (1)). claim_flags reads the facts, so a figure listed here is the
+# person's own and any other is marked for them to check.
+SINCE_HEAD = "Years since a job started, counting that job and every later one"
+SINCE_USE = ("Use one only as the years in the job post's main area, exactly as written, and only when every job from "
+             "that one to now did that area's work.")
+
+
+def _plain(text: str) -> str:
+    """The person's text on one line, with angle brackets as their single-quote kin (as app/prompts/__init__.py writes
+    the person's text), so an employer's name never closes the block or opens another."""
+    return " ".join(text.split()).replace("<", "‹").replace(">", "›")
+
+
+def since_line(profile: Profile, today: date | None = None) -> str:
+    """'Years since a job started, ...: 3+ years since Northwind Labs (Mar 2023), 6+ years since Bluefin Commerce (Jun
+    2020). Use one only ...' (since_years, each job named with its start as <employers> gives it), or '' when no job
+    gives such a figure: a career of one job, unknown dates, or every figure the total."""
+    items = [f"{phrase} since {_plain(profile.companies[index].name)} ({_plain(profile.companies[index].start)})"
+             for index, phrase in since_years(profile.companies, today)]
+    return f"{SINCE_HEAD}: {', '.join(items)}. {SINCE_USE}" if items else ""
+
+
 def candidate_facts(profile: Profile, today: date | None = None) -> str:
-    """Text for the <candidate_facts> block of the prompt (also used to accept these figures in checks)."""
+    """Text for the <candidate_facts> block of the prompt (also used to accept these figures in checks): the total
+    years on the first line, exactly as before prompt v52 (the demo models read it: fake_client.FACTS_YEARS), then the
+    years since each job started when there are any (since_line)."""
     years = years_phrase(experience_months(profile.companies, today))
     if years:
-        return f"Total professional experience: {years} (computed from the employment dates; use exactly this figure)."
+        total = f"Total professional experience: {years} (computed from the employment dates; use exactly this figure)."
+        since = since_line(profile, today)
+        return f"{total}\n{since}" if since else total
     return UNKNOWN_YEARS

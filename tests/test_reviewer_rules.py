@@ -383,12 +383,18 @@ def test_the_note_cuts_a_long_removed_sentence_after_a_whole_word(profile):
          "(self-praise, or more than 3 sentences).")]
 
 
-def test_a_summary_naming_more_than_three_skills_is_found(profile):
+def test_a_summary_naming_more_skills_in_a_sentence_than_its_prompt_allows_is_found(profile):
+    """More than 3 in one sentence for a run made with prompts v45-v51; since v52, which names the post's must-have
+    tools inside the work, more than 5."""
     resume = resume_of(profile, [["Built the Go order API"]],
                        summary="Backend engineer using Python, SQL, Airflow and Spark for data teams.",
-                       skills=[SkillGroup(category="Core", skills=["Python", "SQL", "Airflow", "Spark", "Docker"])])
+                       skills=[SkillGroup(category="Core", skills=["Python", "SQL", "Airflow", "Spark", "Docker",
+                                                                   "Kafka"])])
     assert rules.summary_skill_items(resume) == ["Python", "SQL", "Airflow", "Spark"]
-    assert rules.summary_skill_list(resume) == ["Python", "SQL", "Airflow", "Spark"]  # in one sentence: a list
+    assert rules.summary_skill_list(resume, "v51") == ["Python", "SQL", "Airflow", "Spark"]  # in one sentence: a list
+    assert rules.summary_skill_list(resume) == []  # 4 of the 5 a sentence may name since v52
+    resume.summary = "Backend engineer using Python, SQL, Airflow, Spark, Docker and Kafka for data teams."
+    assert rules.summary_skill_list(resume) == ["Python", "SQL", "Airflow", "Spark", "Docker", "Kafka"]
 
 
 # ------------------------------------------------------------------ the skills

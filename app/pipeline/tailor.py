@@ -218,8 +218,9 @@ def reviewer_warnings(resume: Resume, style: FitStyle | None = None, analysis: J
     (validate.tense_slips). Lines are measured at the run's own `style` (the design's sizes on Letter when not given);
     a posting term in `analysis` keeps its number word, as fix_numbers keeps it. Each rule is the one of the prompt
     the run was made with (`prompt_version`, None: the current one), so a saved run's notes stay as they were: the
-    summary is 45-60 words in at most 4 lines since prompt v45 and 30-40 words in 2-3 lines before it, and every
-    bullet is in the past tense since prompt v46, while a run made before wrote its current job in the present."""
+    summary is 45-60 words in at most 4 lines since prompt v45 and 30-40 words in 2-3 lines before it (its 3 sentences
+    said as prompt v52 asks them since then, as v45 asked them before), and every bullet is in the past tense since
+    prompt v46, while a run made before wrote its current job in the present."""
     style = style or design_style("Letter")
     warnings = []
     weak = rules.weak_openers(resume)
@@ -240,7 +241,9 @@ def reviewer_warnings(resume: Resume, style: FitStyle | None = None, analysis: J
         warnings.append(f"{len(long)} bullet(s) run to 3 lines: aim for 15-22 words (1-2 lines) each.")
     if summary_lines:
         fewest, most, _thin = validate.summary_aim(prompt_version)
-        aim = ("at most 4 lines, {}-{} words (the role, the current job's result, one more result)"
+        aim = ("at most 4 lines, {}-{} words (the role and its years, the post's must-haves as hands-on work, the "
+               "strongest figure)" if validate.stronger_summary(prompt_version) else
+               "at most 4 lines, {}-{} words (the role, the current job's result, one more result)"
                if validate.fuller_summary(prompt_version) else
                "2-3 lines, {}-{} words (experience, current focus, one result)").format(fewest, most)
         warnings.append(f"The summary takes {summary_lines} lines ({validate.word_count(resume.summary)} words): aim "
@@ -342,6 +345,25 @@ def language_warning(company: str, language: str | None, analysis: JDAnalysis | 
                 "bullet where you used it.")
     return (f"{company}, the current job, names no programming language. Name the one you built this work in (for "
             f"example {languages.usual_language(analysis) or 'Python'}) in one of its bullets.")
+
+
+def summary_strength_fix(named: list[str], more: list[str], no_figure: bool) -> str:
+    """The rewrite pass's line for a summary that is weak for the post (rules.summary_strength, prompt v52): it names
+    fewer than 3 of the post's must-haves that the bullets show (`named`; `more`: the others the bullets show, the
+    first 3 named as examples), or no figure while the bullets give some (`no_figure`); then what the SUMMARY rule's
+    sentences 2 and 3 ask, in the summary's words and lines."""
+    few = len(named) < min(rules.MIN_SUMMARY_MUST_HAVES, len(named) + len(more))
+    lacks = []
+    if few:
+        lacks.append(f"names only {len(named)} of the job post's must-haves that the bullets show ({', '.join(named)})"
+                     if named else "names none of the job post's must-haves that the bullets show")
+    if no_figure:
+        lacks.append("gives no figure, though the bullets give some")
+    example = f" (for example {', '.join(more[:3])})" if few and more else ""
+    return (f"The summary {' and '.join(lacks)}. Rewrite it as the SUMMARY rule asks, in 3 sentences of "
+            f"{validate.SUMMARY_AIM} words ({rules.MAX_SUMMARY_LINES} lines at most): the second shows the post's "
+            f"must-haves word for word as hands-on work{example}; the third repeats the strongest figure a bullet "
+            "gives, exactly, with what changed.")
 
 
 def analysis_terms(analysis: JDAnalysis) -> str:
@@ -727,11 +749,11 @@ async def run_tailor(
             are in the past tense (rules.summary_tense: 'At Northwind Labs, built ...', prompt v45), and figures and
             their bases are written in varied shapes (a base in brackets at most once), on every draft, for free. Then
             every word follows the spelling style (after the title fixes, which match the posting's own spelling), the
-            same way in the three places. Then the specialties after the title keep 2-3 short areas the summary or a
-            bullet shows, read in their final words, never a special posting title's specialty ('Voice' for a 'Voice
-            AI Engineer' post: rules.clean_specialties). Last, the skills get their 3 rows of one line each, the
-            Languages row first, measured at the run's design style as they are printed, so in their final spelling
-            (rules.shape_skills).
+            same way in the three places. Then the specialties after the title keep 4 short areas the summary or a
+            bullet shows (prompt v52), read in their final words, never a special posting title's specialty ('Voice'
+            for a 'Voice AI Engineer' post: rules.clean_specialties). Last, the skills get their 3 rows of one line
+            each, the Languages row first, measured at the run's design style as they are printed, so in their final
+            spelling (rules.shape_skills).
             Plan B: every job keeps the title the profile holds (before the resume is built, so a title left out never
             fails the draft, and again at the end, after the spelling: word for word); the headline is the post's role
             (never a special title: general_role_fixes, which changes no title there) and the summary opens with it
@@ -776,8 +798,9 @@ async def run_tailor(
             notes += rules.summary_tense(resume)  # 'At Northwind Labs, build ...' -> 'built': a result, no instruction
             validate.vary_figures(resume, own_text)  # the candidate's own figures are never dropped
             validate.spell_resume(resume, spelling, out.jd_analysis, (company_name, hiring_manager))
-            # 2-3 short areas after the title that the summary or a bullet shows, in their final words
-            notes += rules.clean_specialties(resume, certification_names(out), validate.specialty(out.jd_analysis))
+            # 4 short areas after the title that the summary or a bullet shows, in their final words
+            notes += rules.clean_specialties(resume, certification_names(out), validate.specialty(out.jd_analysis),
+                                             result.prompt_version)
             # 3 rows, each one line as printed, the Languages row first: the posting's terms, what the bullets show,
             # then related tools; a phrase from the post that a bullet shows leaves (the bullets hold it)
             notes += rules.shape_skills(resume, out.jd_analysis, design_style(paper))
@@ -808,12 +831,14 @@ async def run_tailor(
         # in hints-only mode, a figure the person gave is theirs to use: it never counts toward the density
         own_figures = f"{hints}\n{own_notes}" if metrics_mode == "hints_only" else ""
 
-        def reviewer_feedback(resume: Resume, asked: bool) -> list[str]:
+        def reviewer_feedback(resume: Resume, asked: bool, analysis: JDAnalysis | None = None) -> list[str]:
             """The one-page rules' rewrite instructions (rules.py): each line when its problem is clear on its own
             (2 weak openings, 2 bullets left in the present tense or 3-line bullets, a summary of 5 lines or more,
             which is over its 4 since prompt v45, self-praise, 3 "so" endings in a job), else all of them only with a
             fix round asked anyway (`asked`): most rules are kept in code for free, and under the time limit the
-            rewrite pass is often skipped."""
+            rewrite pass is often skipped. A summary that names fewer than 3 of the post's must-haves the bullets show
+            (`analysis`), or no figure while the bullets give some, is one of the latter (prompt v52:
+            rules.summary_strength)."""
             strong, soft = [], []
             weak = rules.weak_openers(resume)
             if weak:
@@ -838,17 +863,21 @@ async def run_tailor(
                 target = most if words > most else max(fewest, words * rules.MAX_SUMMARY_LINES // summary_lines)
                 (strong if summary_lines >= STRONG_SUMMARY_LINES else soft).append(
                     f"The summary takes {summary_lines} lines: it has {words} words; cut it to {target} or fewer, in "
-                    "3 sentences: the role with its areas and industries, the current job's strongest result and one "
-                    "more result (SUMMARY rule).")
+                    "3 sentences: the role with its years and industries, the post's must-haves as hands-on work, and "
+                    "the strongest figure with the post's other areas (SUMMARY rule).")
             praise = rules.self_praise(resume.summary)
             if praise:
                 strong.append("The summary praises the candidate: " + "; ".join(f"'{s.strip()}'" for s in praise[:2])
                               + ". Remove the praise and show it as what the candidate did (SUMMARY rule).")
             listed = rules.summary_skill_list(resume)
             if listed:
-                soft.append("The summary lists the skills again (" + ", ".join(listed[:8]) + "). Besides the JD's two "
-                            "areas, name only the one or two tools each result needs (SUMMARY rule); the SKILLS "
-                            "section lists the rest.")
+                soft.append("The summary lists the skills again (" + ", ".join(listed[:8]) + "). Name the post's "
+                            "must-have tools only inside what was built or done, at most "
+                            f"{rules.MAX_SENTENCE_SKILLS} in one sentence and never as a bare list (SUMMARY rule); the "
+                            "SKILLS section lists the rest.")
+            strength = rules.summary_strength(resume, analysis)
+            if strength:
+                soft.append(summary_strength_fix(*strength))
             for company, bullets in rules.so_endings(resume):
                 (strong if len(bullets) > 2 else soft).append(
                     f"{company}: {len(bullets)} bullets end with a \"so ...\" clause: "
@@ -1043,7 +1072,7 @@ async def run_tailor(
                     "says who the work was done with. Keep the must-have phrases each one shows."
                     + (" Say only what that job's original bullets support." if plan_b else "")
                 )
-            feedback += reviewer_feedback(value[1], bool(feedback))
+            feedback += reviewer_feedback(value[1], bool(feedback), value[0].jd_analysis)
             if path and not path_strong and feedback:  # along with a fix round asked anyway
                 feedback.append(path_fix)
             if not feedback:
@@ -1202,7 +1231,7 @@ async def run_tailor(
             notes += rules.shape_skills(resume, output.jd_analysis, style)
         if fitted.removed:  # a specialty only a removed bullet showed leaves the line under the name too
             notes += rules.clean_specialties(resume, certification_names(output),
-                                             validate.specialty(output.jd_analysis))
+                                             validate.specialty(output.jd_analysis), result.prompt_version)
         tip = rules.notes_figure_tip(profile)
         if tip:
             notes.append(tip)

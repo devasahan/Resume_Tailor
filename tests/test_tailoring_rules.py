@@ -55,7 +55,7 @@ def test_system_prompt_rules_per_metrics_mode():
     for text in (estimate, strict):
         assert "{{" not in text
         assert "years of experience EXACTLY as given in <candidate_facts>" in text
-        assert "domains or industries" in text
+        assert "the settings or industries the candidate worked in that match the JD" in text  # prompt v52
         # the JD's most important skills, then the related tools the bullets' work needs (prompt v43), never filler
         assert ("then the related tools, platforms and methods that the work in the candidate's bullets needs"
                 in text)
@@ -128,11 +128,14 @@ def test_metrics_setting_is_validated(client):
 
 
 def test_summary_rule_is_short_and_concrete():
-    """The reviewer's rule (prompt v38), fuller since prompt v45 (the owner's choice): at most 4 lines, the role with
-    the post's areas, the current job's strongest result and one more; no praise."""
+    """The reviewer's rule (prompt v38), fuller since prompt v45 and stronger since v52 (the owner's choices): at most
+    4 lines, the role with its years, the post's must-haves as hands-on work, the strongest figure with what changed;
+    no praise."""
     text = tailor_system("estimate")
-    assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD:" in text
-    assert "the current job's strongest result for this JD: what was built and what changed" in text
+    assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD" in text
+    assert "(2) the JD's core must-haves as hands-on work" in text
+    assert ("(3) scale and reach: the strongest figure the bullets give for this JD (teams, users, releases or "
+            "adoption), repeated exactly, with what changed") in text
     assert "Never praise the candidate" in text
     assert "what the candidate brings to this particular role" not in text and "60-85 words" not in text
 

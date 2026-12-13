@@ -1,9 +1,9 @@
 """The line under the name and the summary, held to prompt v45 (the owner's choices): the line under the name is the
-title, then 2-3 short specialties from the post that the summary or a bullet shows ("AI Engineer | LLM Agents & RAG |
-Healthcare"), always on one line, on the resume and on its cover letter; the summary is 3 sentences of 45-60 words in
-at most 4 lines, its results in the past tense ("At Northwind Labs, built ..."), never a bare verb that reads like an
-instruction. Runs saved before keep their own limits and print as they did. Every person, employer and product here
-is invented."""
+title, then short specialties from the post that the summary or a bullet shows ("AI Engineer | LLM Agents & RAG |
+Healthcare"; 2-3 then, 4 since prompt v52: tests/test_stronger_summary.py), always on one line, on the resume and on its
+cover letter; the summary is 3 sentences of 45-60 words in at most 4 lines, its results in the past tense ("At Northwind
+Labs, built ..."), never a bare verb that reads like an instruction. Runs saved before keep their own limits and print
+as they did. Every person, employer and product here is invented."""
 import asyncio
 import io
 import re
@@ -116,35 +116,37 @@ CONTACT = "St. Louis, MO · (555) 010-4477 · taylor@example.com"
 LETTER = CoverLetter(greeting="Dear Hiring Manager,", paragraphs=["One.", "Two."], closing="Sincerely,")
 
 
-# ------------------------------------------------------------------ the prompt (v45)
+# ------------------------------------------------------------------ the prompt (v45, as v52 keeps it)
 def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
+    """The specialties and the fuller summary of v45, as prompt v52 words them (its own new rules are pinned in
+    tests/test_stronger_summary.py): the line's areas, the 45-60 words in at most 4 lines, the past tense, no size
+    alone, no praise or fragments, and a special title's specialty kept out of both."""
     text = tailor_system("estimate")
-    assert PROMPT_VERSION == "v51"
-    assert ('SPECIALTIES: `specialties` holds 2 or 3 short specialties printed after the headline on the line under '
-            'the name ("AI Engineer | LLM Agents & RAG | Healthcare"): the areas this JD asks for most that the '
-            "bullets show, in the JD's words, each one to four words") in text
+    assert PROMPT_VERSION == "v52"
+    assert ('SPECIALTIES: `specialties` holds 4 short areas printed after the headline on the line under the name '
+            '("Senior Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"): the areas this '
+            "JD asks for most that the bullets show, the most important first, in the JD's words, each one to three "
+            "words") in text
     assert ('Never the title or its level, a special title\'s specialty (see COMMON TITLE), a quality ("Leadership"), '
             'a certification, or a tool no bullet shows.') in text
     # a special title's specialty ('Voice' for a 'Voice AI Engineer' post) stays in the bullets: never asked for
     # in the specialties or the summary (the COMMON TITLE rule, older than v45)
     assert "never appears in the headline, its specialties, the summary or the job titles" in text
-    assert ("the JD's two most important areas that the bullets show (for a special title, never its specialty: "
-            "see COMMON TITLE), said as what the candidate builds") in text
-    assert "The results never name a special title's specialty either." in text
+    assert "The summary never names a special title's specialty (see COMMON TITLE)." in text
     assert text.index("\nHEADLINE: ") < text.index("\nSPECIALTIES: ") < text.index("\nSUMMARY: ")
     assert 'no " | "' in text  # the headline field itself stays the title alone
-    assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD:" in text
-    assert "the current job's strongest result for this JD: what was built and what changed" in text
-    assert "one more requirement of the JD that the bullets show (often an older job)" in text
-    assert ('Write the results in the past tense ("At Northwind, built ..., cutting ..."), never as a bare verb ("At '
-            'Northwind, build ...") that reads like an instruction.') in text
+    assert "SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD" in text
+    assert ('Write the work in the past tense ("Built ...", "Rolled out ..."), never as a bare verb ("Build ...") that '
+            "reads like an instruction.") in text
     assert ('Never a size alone ("for 4,812 patients a month"): say what got better. Never end on a phrase from the '
             "JD.") in text
     assert "Rewrite the summary if it is over 3 sentences or 60 words" in text
     assert "Never praise the candidate" in text and "Never write a string of short fragments" in text  # they stay
-    # the skills the summary may name: the two areas, then one or two tools for each of the two results
-    assert ("Never list the tools or skills that SKILLS lists: besides the two areas, name only the one or two tools "
-            "each result needs.") in text and "the two or three the result needs" not in text
+    # the skills the summary may name: since v52 the post's must-have tools inside the work, 5 at most in a sentence
+    assert ("Name the JD's must-have tools inside what was built or done, at most 5 tools in one sentence and never as "
+            "a bare list") in text
+    assert "besides the two areas, name only the one or two tools each result needs" not in text
+    assert "the two or three the result needs" not in text
     assert "30-40 words" not in text and "three lines at most" not in text
     assert "45-60 words" in SHORTEN_NOTE and "30-40" not in SHORTEN_NOTE
 
@@ -175,7 +177,7 @@ def test_the_rewrite_pass_sees_the_specialties_and_may_replace_them():
                                      f"Summary: {SUMMARY}"]
     asked = revise_user(SAMPLE_JD, resume.profile.companies, "", "facts", analysis=ANALYSIS, plan=[], draft=text,
                         problems="(none)")
-    assert '- specialties: the complete new list (2 or 3), or [] to keep the draft\'s.' in asked
+    assert '- specialties: the complete new list (4 short areas), or [] to keep the draft\'s.' in asked
     out = TailorOutput(jd_analysis=ANALYSIS, sections=TailoredSections(
         headline=resume.headline, specialties=resume.specialties, summary=resume.summary, skills=resume.skills,
         experience=[ExperienceOut(company_index=e.company_index, job_title=e.job_title, bullets=e.bullets)
@@ -401,19 +403,24 @@ def test_a_special_title_run_keeps_its_specialty_off_the_title_line(router, db, 
     assert line == " | ".join([resume.headline, *resume.specialties]) and "Voice" not in line
 
 
-def test_a_repeat_a_certification_of_the_run_and_a_fourth_specialty_go():
+@pytest.mark.parametrize("version,kept,over", [
+    (None, ["Healthcare", "LLM Agents & RAG", "Insurance", "Python"], "'Elasticsearch' (only 4 are kept)"),  # v52
+    ("v51", ["Healthcare", "LLM Agents & RAG", "Insurance"],
+     "'Python' (only 3 are kept), 'Elasticsearch' (only 3 are kept)"),  # a run made with v45-v51
+])
+def test_a_repeat_a_certification_of_the_run_and_one_over_the_limit_go(version, kept, over):
     names = ["Contoso Clinical Data Manager Certificate (CCDMC)"]  # one of the run's certification names
     resume = ai_resume(["Healthcare", "LLM Agents & RAG", "healthcare", "CCDMC", "Insurance", "Python",
                         "Elasticsearch"])
     resume.summary += " Also set up the CCDMC audit trail."  # shown, so only its name tells it apart
     unnamed = resume.model_copy(deep=True)
-    rules.clean_specialties(unnamed)
+    rules.clean_specialties(unnamed, (), "", version)
     assert "CCDMC" in unnamed.specialties
-    notes = rules.clean_specialties(resume, names)
-    assert resume.specialties == ["Healthcare", "LLM Agents & RAG", "Insurance"]  # at most 3, in the model's order
+    notes = rules.clean_specialties(resume, names, "", version)
+    assert resume.specialties == kept  # at most 4 (3 before v52), in the model's order
     assert notes == [("Specialties: left out 'healthcare' (a repeat), 'CCDMC' (a quality, soft skill, field or "
-                      "certification), 'Python' (only 3 are kept), 'Elasticsearch' (only 3 are kept).")]
-    assert rules.clean_specialties(resume, names) == []  # nothing more
+                      f"certification), {over}.")]
+    assert rules.clean_specialties(resume, names, "", version) == []  # nothing more
 
 
 def test_only_the_first_12_specialties_are_read():
@@ -569,28 +576,31 @@ LISTED = ("AI Engineer with 8+ years of experience in Python, RAG, AWS and Kuber
     (SUMMARY.replace("on Elasticsearch", "on Elasticsearch with Docker and Terraform"), 7,  # over 6 in all
      ["Python", "LangGraph", "LLM Agents", "RAG", "Elasticsearch", "Docker", "Terraform"]),
 ])
-def test_the_summary_lists_the_skills_again_only_in_a_list_or_over_six(summary, count, listed):
+def test_a_v45_summary_lists_the_skills_again_only_in_a_list_or_over_six(summary, count, listed):
+    """The rule of a run made with prompts v45-v51 (since v52: 5 in a sentence and 10 in all, see
+    tests/test_stronger_summary.py)."""
     resume = ai_resume(summary=summary)
     resume.skills = AI_ROWS
     assert len(rules.summary_skill_items(resume)) == count
-    assert rules.summary_skill_list(resume) == listed
+    assert rules.summary_skill_list(resume, "v51") == rules.summary_skill_list(resume, "v45") == listed
 
 
 DATA_V45 = ("Senior Data Engineer with 8+ years of experience building ETL pipelines and Airflow workflows for product "
             "and operations organizations. At Northwind Labs, rebuilt the ETL pipeline in Python for 38 internal "
             "teams, cutting failed nightly runs from 101 to 83 a month. At Bluefin Commerce, moved self-service "
             "reporting to Snowflake on AWS, cutting answer times from 62 to 49 hours.")
-DATA_LISTED = ("Senior Data Engineer with 8+ years of experience in Python, ETL, Airflow and Spark for product and "
-               "operations organizations. At Northwind Labs, rebuilt the nightly pipeline for 38 internal teams, "
-               "cutting failed nightly runs from 101 to 83 a month. At Bluefin Commerce, launched self-service "
+DATA_LISTED = ("Senior Data Engineer with 8+ years of experience in Python, SQL, ETL, Airflow, Spark and Snowflake for "
+               "product and operations organizations. At Northwind Labs, rebuilt the nightly pipeline for 38 internal "
+               "teams, cutting failed nightly runs from 101 to 83 a month. At Bluefin Commerce, launched self-service "
                "reporting for 12.4K active users, cutting answer times from 62 to 49 hours.")
 
 
 @pytest.mark.parametrize("summary,named", [
-    (DATA_V45, None),  # 5 skills in the shape v45 asks for: never named
-    (DATA_LISTED, "Python, ETL, Airflow, Spark"),  # 4 in one sentence, a list: named
+    (DATA_V45, None),  # 5 skills, in a shape the prompt asks for: never named
+    (DATA_LISTED, "Python, SQL, ETL, Airflow, Spark, Snowflake"),  # 6 in one sentence, a list (since v52): named
 ])
-def test_the_rewrite_pass_names_a_skills_list_not_the_summary_v45_asks_for(router, db, registry, summary, named):
+def test_the_rewrite_pass_names_a_skills_list_not_the_summary_the_prompt_asks_for(router, db, registry, summary,
+                                                                                    named):
     """The skills line is asked only along with other fixes: here two weak openings."""
     def change(sections):
         sections["summary"] = summary
@@ -607,8 +617,9 @@ def test_the_rewrite_pass_names_a_skills_list_not_the_summary_v45_asks_for(route
     assert result.status == "ok" and result.retries == 1, result.error
     asked = client.fix_round()
     assert "open with a weak verb" in asked
-    line = re.search(r"The summary lists the skills again \(([^)]*)\)\. Besides the JD's two areas, name only the one "
-                     r"or two tools each result needs \(SUMMARY rule\); the SKILLS section lists the rest\.", asked)
+    line = re.search(r"The summary lists the skills again \(([^)]*)\)\. Name the post's must-have tools only inside "
+                     r"what was built or done, at most 5 in one sentence and never as a bare list \(SUMMARY rule\); "
+                     r"the SKILLS section lists the rest\.", asked)
     assert (line and line.group(1)) == named and asked.count("lists the skills again") == (named is not None)
 
 
@@ -632,8 +643,10 @@ def test_a_v45_summary_may_take_four_lines_a_saved_one_three():
     words, more = validate.word_count(FOUR_LINES), validate.word_count(FIVE_LINES)
     assert (f"The summary takes 4 lines ({words} words): aim for 2-3 lines, 30-40 words (experience, current focus, "
             "one result).") in tailor.reviewer_warnings(resume, prompt_version="v44")  # a saved run: as before
+    assert (f"The summary takes 5 lines ({more} words): aim for at most 4 lines, 45-60 words (the role and its years, "
+            "the post's must-haves as hands-on work, the strongest figure).") in tailor.reviewer_warnings(longer)
     assert (f"The summary takes 5 lines ({more} words): aim for at most 4 lines, 45-60 words (the role, the current "
-            "job's result, one more result).") in tailor.reviewer_warnings(longer)
+            "job's result, one more result).") in tailor.reviewer_warnings(longer, prompt_version="v51")  # v45-v51
 
 
 def test_the_summary_aims_by_prompt_version():
@@ -677,8 +690,8 @@ def test_the_rewrite_pass_names_a_five_line_summary_on_its_own(router, db, regis
                                            model_id="demo-concise", save=False, time_limit=0))
     assert result.status == "ok" and result.retries == 1
     found = re.search(r"The summary takes (\d) lines: it has (\d+) words; cut it to (\d+) or fewer, in 3 sentences: "
-                      r"the role with its areas and industries, the current job's strongest result and one more "
-                      r"result \(SUMMARY rule\)\.", client.fix_round())
+                      r"the role with its years and industries, the post's must-haves as hands-on work, and the "
+                      r"strongest figure with the post's other areas \(SUMMARY rule\)\.", client.fix_round())
     assert found and found.group(1) == "5" and int(found.group(3)) <= 60
 
 
@@ -851,13 +864,14 @@ def test_a_demo_run_has_specialties_and_a_three_sentence_summary(router, db, jd)
                                            model_id="demo-concise", save=False))
     resume = result.resume
     assert result.status == "ok" and result.pages == 1 and result.retries == 0, result.notes
-    assert 2 <= len(resume.specialties) <= 3 and not any(n.startswith("Specialties:") for n in result.notes)
-    sentences = ["".join(parts) for parts in rules._summary_parts(resume.summary)]
+    assert len(resume.specialties) == 4 and not any(n.startswith("Specialties:") for n in result.notes)  # v52
+    sentences = ["".join(parts).strip() for parts in rules._summary_parts(resume.summary)]
     assert len(sentences) == 3 and 45 <= validate.word_count(resume.summary) <= 60, resume.summary
     assert rules.text_lines(resume, "Letter", result.style)[0] <= 4
     years = re.search(r"\d+\+ years", candidate_facts(profile)).group(0)
     assert sentences[0].startswith(f"{resume.headline} with {years} of experience building ")
-    assert sentences[1].startswith("At Northwind Labs, ") and sentences[2].startswith("At Bluefin Commerce, ")
+    # since v52: the current job's lead result with the post's must-haves, then the job before's, with its reach
+    assert sentences[1].startswith("Rebuilt the ") and sentences[2].startswith("Launched ")
     assert all(re.search(r"\bcutting\b.* from [\d.]+ to [\d.]+", sentence) for sentence in sentences[1:])  # results
     assert validate.ats_lint(resume, result.page_target, result.prompt_version) == []
     line = " | ".join([resume.headline, *resume.specialties])

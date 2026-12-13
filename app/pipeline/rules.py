@@ -10,9 +10,10 @@
     after the employer ("At Northwind Labs, build ...", "Most recently at Northwind Labs, a health insurer, build ...")
     reads like an instruction, so it becomes "built"; a name or a noun there stays ("At Northwind Labs, Go services
     cut ...", "At Northwind Labs, review time halved.")
-  * clean_specialties: the 2-3 specialties after the title on the line under the name (prompt v45) are short areas
-    the summary or a bullet shows, never a title, a level, a quality, a soft skill, a certification or a special
-    posting title's specialty ('Voice' for a 'Voice AI Engineer' post: the bullets hold it)
+  * clean_specialties: the specialties after the title on the line under the name (prompt v45; 4 short areas since
+    prompt v52, 3 at most before) are short areas the summary or a bullet shows, never a title, a level, a quality, a
+    soft skill, a certification or a special posting title's specialty ('Voice' for a 'Voice AI Engineer' post: the
+    bullets hold it)
   * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43), the Languages
     row first (prompt v44: the row whose label names languages, else, for work built in code, one made of the items
     that are only language names, which then takes their main frameworks from a row too long for its line while it
@@ -25,7 +26,8 @@
 
 and the checks that ask for the rewrite pass, or warn the admin, when the model broke one: weak opening verbs ("Used",
 "Supported", "Run"), bullets of 3 lines, a summary over 4 lines (over 3 in a run made before prompt v45), self-praise,
-a summary that lists the skills, more than one "so ..." ending in a job, a current job with too few figures.
+a summary that lists the skills, a summary that names too few of the post's must-haves or no figure (prompt v52), more
+than one "so ..." ending in a job, a current job with too few figures.
 
 The cover letter (prompt v48: plain, confident statements) gets the same care: letter_fixes writes its names and
 numbers as the resume does and takes the clearest hedges out ("I believe that my work ..." -> "My work ...",
@@ -52,6 +54,7 @@ from .validate import (
     _sentence_pieces,
     _specialty_pattern,
     _title_opening,
+    _unique,
     _without_level,
     evidence_text,
     fuller_summary,
@@ -59,6 +62,8 @@ from .validate import (
     mentions,
     names_certification,
     note_figures,
+    specialty,
+    stronger_summary,
     word_count,
 )
 
@@ -417,23 +422,62 @@ def summary_skill_items(resume: Resume) -> list[str]:
     return [item for group in resume.skills for item in group.skills if mentions(resume.summary, item)]
 
 
-MAX_SUMMARY_SKILLS = 6  # prompt v45: the post's two areas, then one or two tools for each of its two results
-MAX_SENTENCE_SKILLS = 3  # more in one sentence is a list ('with 9+ years in Python, SQL, Airflow and Spark')
+# Since prompt v52 the summary names the post's must-have tools inside what was built or done (the owner's model): at
+# most 5 in one sentence and 10 in all; more is a list ('Built Python, SQL, Spark, Kafka, dbt and Airflow pipelines')
+MAX_SUMMARY_SKILLS, MAX_SENTENCE_SKILLS = 10, 5
+# ... and in a run made with prompts v45-v51, the post's two areas, then one or two tools for each of its two results:
+# 6 in all, 3 in one sentence ('with 9+ years in Python, SQL, Airflow and Spark' was a list)
+SUMMARY_SKILLS_V45, SENTENCE_SKILLS_V45 = 6, 3
 
 
-def summary_skill_list(resume: Resume) -> list[str]:
-    """The skills items the summary names when it lists the skills again, else none: more than 3 in one sentence
-    (that sentence's: 'Backend engineer using Python, SQL, Airflow and Spark for data teams.'), or more than 6 in all.
-    Prompt v45 asks for the post's two areas ('building LLM agents and RAG systems') and one or two tools for each of
-    its two results, so 4-6 over its 3 sentences is the summary it asks for, not a list."""
+def summary_skill_list(resume: Resume, prompt_version: str | None = None) -> list[str]:
+    """The skills items the summary names when it lists the skills again, else none: more than 5 in one sentence (that
+    sentence's: 'Built Python, SQL, Spark, Kafka, dbt and Airflow pipelines.'), or more than 10 in all. Prompt v52 asks
+    for the post's must-have tools inside what was built or done, so 5 in a sentence is the summary it asks for, not a
+    list. A run made before it (`prompt_version`; None: a new run) keeps its own limits: 3 in one sentence and 6 in
+    all, as prompt v45 asked for the post's two areas and one or two tools for each of its two results."""
+    most, in_one = ((MAX_SUMMARY_SKILLS, MAX_SENTENCE_SKILLS) if stronger_summary(prompt_version)
+                    else (SUMMARY_SKILLS_V45, SENTENCE_SKILLS_V45))
     items = summary_skill_items(resume)
-    if len(items) > MAX_SUMMARY_SKILLS:
+    if len(items) > most:
         return items
     for pieces in _sentence_parts(resume.summary):
         named = [item for item in items if mentions("".join(pieces), item)]
-        if len(named) > MAX_SENTENCE_SKILLS:
+        if len(named) > in_one:
             return named
     return []
+
+
+# Prompt v52: the summary names at least this many of the post's must-haves that the bullets show (all of them when
+# the bullets show fewer), as hands-on work
+MIN_SUMMARY_MUST_HAVES = 3
+# The years of experience ('9+ years', '5+ years building data platforms', '8 yrs'): figures of the facts, never the
+# result the summary repeats from a bullet
+_YEARS_FIGURE = re.compile(r"(?<![\w.,])\d{1,2}\+?\s+(?:years?|yrs?)\b", re.IGNORECASE)
+
+
+def summary_strength(resume: Resume, analysis: JDAnalysis | None,
+                     prompt_version: str | None = None) -> tuple[list[str], list[str], bool] | None:
+    """What a summary of a run made since prompt v52 (None: a new run) lacks for the post, as the SUMMARY rule asks:
+    (the must-haves it names, those the bullets show that it does not, no figure) when it names fewer than 3 of the
+    post's must-haves that the bullets show (or fewer than all of them, when the bullets show fewer), or gives no
+    figure while the bullets give some (its years of experience are no such figure: _YEARS_FIGURE); None when it is
+    strong enough, for an older run, or without an analysis. A must-have that names the specialty of a special posting
+    title ('voice agents' for a 'Voice AI Engineer' post) is never asked for: it belongs only in the bullets. Read by
+    the rewrite pass's soft list (tailor.reviewer_feedback)."""
+    if analysis is None or not stronger_summary(prompt_version):
+        return None
+    bullets = "\n".join(bullet for exp in resume.experience for bullet in exp.bullets)
+    niche = [_specialty_pattern(part) for part in _SPECIALTY_JOIN.split(specialty(analysis)) if part.strip()]
+    shown = [term for term in _unique(analysis.must_have_skills)
+             if mentions(bullets, term) and not any(pattern.search(term) for pattern in niche)]
+    named = [term for term in shown if mentions(resume.summary, term)]
+    few = len(named) < min(MIN_SUMMARY_MUST_HAVES, len(shown))
+    no_figure = (not has_figure(_YEARS_FIGURE.sub(" ", resume.summary))
+                 and any(has_figure(bullet) for exp in resume.experience for bullet in exp.bullets))
+    if not few and not no_figure:
+        return None
+    return named, [term for term in shown if term not in named], no_figure
 
 
 # ---------------------------------------------------------------------- the cover letter's voice
@@ -953,10 +997,13 @@ def phrases_still_shown(note: str, resume: Resume) -> str | None:
 
 
 # ---------------------------------------------------------------------- the specialties (prompt v45)
-# MAX_SPECIALTIES (3, from app/render/pdf.py): after the title on the line under the name ('AI Engineer | LLM Agents &
-# RAG | Healthcare'), the most the line shows
+# MAX_SPECIALTIES (4 since prompt v52, from app/render/pdf.py): after the title on the line under the name ('Senior
+# Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare'), the most the line shows; a run made
+# with prompts v45-v51 kept 2-3 (SPECIALTIES_V45). The prompt asks for one to three words each since v52; a model's
+# area of four short words still fits the line, so code keeps those as it did
+SPECIALTIES_V45 = 3
 MAX_SPECIALTY_WORDS, MAX_SPECIALTY_CHARS = 4, 32
-MAX_SPECIALTIES_READ = 12  # a model writes 2-3: any after the first 12 are left out unread (a broken answer)
+MAX_SPECIALTIES_READ = 12  # a model writes 4: any after the first 12 are left out unread (a broken answer)
 SPECIALTIES_NOTE = "Specialties: left out "
 # A word of a specialty holds a letter or a digit: '&' and '/' join two words and count as none ('Google Cloud &
 # Vertex AI' is 4 words)
@@ -1027,7 +1074,13 @@ def _specialty_shown(evidence: str, item: str) -> bool:
     return all(_shown(evidence, part) or _names_shown(evidence, part) for part in parts)
 
 
-def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: str = "") -> list[str]:
+def specialties_kept(prompt_version: str | None = None) -> int:
+    """The most specialties a run made with `prompt_version` keeps (None: a new run): 4 since prompt v52, 3 before."""
+    return MAX_SPECIALTIES if stronger_summary(prompt_version) else SPECIALTIES_V45
+
+
+def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: str = "",
+                      prompt_version: str | None = None) -> list[str]:
     """The specialties as the SPECIALTIES rule asks (prompt v45), run once the summary and the bullets have their final
     words (after the spelling style and the official names, so 'Postgres Tuning' is read as 'PostgreSQL Tuning'). Each
     is stripped, and one goes when it holds a '|' (the line's own bar), is a quality, soft skill, whole field or
@@ -1036,11 +1089,12 @@ def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: st
     'Voice Agents & RAG' for a 'Voice AI Engineer' or a 'Voice and Conversational AI Engineer' post, which shows
     it only in the bullets, as the COMMON TITLE rule asks; only a specialty within 32 characters is read for it, a
     longer one goes for its length), has more than 4 words or 32 characters, repeats one before it in any letter
-    case, or is shown neither by the summary nor by a bullet (_specialty_shown); the first 3 left stay, in the
-    model's order. Only the first 12 are read (MAX_SPECIALTIES_READ), and any after them go unread. Changes the
-    resume; returns a note naming each one left out and why. Each check reads one specialty, the evidence once per
-    part, so it stays linear."""
-    evidence, title = evidence_text(resume), resume.headline
+    case, or is shown neither by the summary nor by a bullet (_specialty_shown); the first 4 left stay (3 for a run
+    made before prompt v52: `prompt_version`, the run's own; None: a new run, see specialties_kept), in the model's
+    order. Only the first 12 are read (MAX_SPECIALTIES_READ), and any after them go unread. Changes the resume;
+    returns a note naming each one left out and why. Each check reads one specialty, the evidence once per part, so it
+    stays linear."""
+    evidence, title, most = evidence_text(resume), resume.headline, specialties_kept(prompt_version)
     # the specialty's words, in either spelling, each joined part on its own ('Voice', 'Conversational')
     niche = [_specialty_pattern(part) for part in _SPECIALTY_JOIN.split(special) if part.strip()]
     kept: list[str] = []
@@ -1071,8 +1125,8 @@ def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: st
             reason = "a repeat"
         elif not _specialty_shown(evidence, item):
             reason = "not in the summary or a bullet"
-        elif len(kept) >= MAX_SPECIALTIES:
-            reason = f"only {MAX_SPECIALTIES} are kept"
+        elif len(kept) >= most:
+            reason = f"only {most} are kept"
         else:
             kept.append(item)
             seen.add(key)
@@ -1080,7 +1134,7 @@ def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: st
         seen.add(key)
         dropped.append((item, reason))
     resume.specialties = kept
-    if not dropped:  # with any unread, at least 9 of the 12 read went: at most 3 stay
+    if not dropped:  # with any unread, at least 8 of the 12 read went: at most 4 stay
         return []
     named = [f"{_quote(item)} ({reason})" for item, reason in dropped]
     more = max(0, len(named) - 8) + unread

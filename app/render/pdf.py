@@ -358,15 +358,18 @@ def headline_size(headline: str, body: float, width: float) -> float:
 
 
 TITLE_BAR = " | "  # between the title and each specialty on the title line
-MAX_SPECIALTIES = 3  # the most the title line shows (the owner's 2-3; rules.clean_specialties keeps a model's to it)
+# The most the title line shows: the owner's 4 short areas since prompt v52 (rules.clean_specialties keeps a model's to
+# it; a run made before kept at most 3, so it is drawn as it was)
+MAX_SPECIALTIES = 4
 
 
 def title_line(headline: str, specialties: Sequence[str], body: float, width: float) -> tuple[list[Run], float]:
-    """The title line under the name and its size (prompt v45): the title, then ' | ' and each specialty ('AI Engineer |
-    LLM Agents & RAG | Healthcare'), the words in Medium navy and the bars lighter (BAR), at most MAX_SPECIALTIES of
-    them. The last specialty goes while the line would not fit on one line at the body size, so it never wraps; the
-    size is then headline_size's for the whole line. Without specialties (a run saved before prompt v45) it is the title
-    alone, at headline_size, exactly as before. Pure and linear, so the Word file and the cover letter use the same."""
+    """The title line under the name and its size (prompt v45): the title, then ' | ' and each specialty ('Senior Data
+    Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare'), the words in Medium navy and the bars
+    lighter (BAR), at most MAX_SPECIALTIES of them. The last specialty goes while the line would not fit on one line at
+    the body size, so it never wraps; the size is then headline_size's for the whole line. Without specialties (a run
+    saved before prompt v45) it is the title alone, at headline_size, exactly as before. Pure and linear, so the Word
+    file and the cover letter use the same."""
     kept = [item.strip() for item in specialties if item.strip()][:MAX_SPECIALTIES]
     while kept and text_width(TITLE_BAR.join([headline, *kept]), MEDIUM, body) > width:
         kept.pop()

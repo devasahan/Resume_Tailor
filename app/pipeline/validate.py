@@ -2219,6 +2219,9 @@ def rule_language(resume: Resume, analysis: JDAnalysis | None, jd: str = "", hin
 
 FULL_SKILL_ROWS = 43  # prompt v43: 3 skills rows that each fill one line, about 24 items (21-27)
 FULLER_SUMMARY = 45  # prompt v45: a summary of 3 sentences, 45-60 words in at most 4 lines
+# prompt v52 (the owner's model): the summary's 3 sentences are the role with its years, the post's must-haves as
+# hands-on work, and the strongest figure with the post's other areas; 4 short areas after the title
+STRONGER_SUMMARY = 52
 
 
 def made_since(prompt_version: str | None, version: int) -> bool:
@@ -2240,6 +2243,14 @@ def fuller_summary(prompt_version: str | None) -> bool:
     """Whether a run was made with prompt v45 or later, whose summary is 3 sentences of 45-60 words in at most 4 lines
     (see made_since). A run made before keeps its own limits: 30-40 words in at most 3 lines (prompt v38)."""
     return made_since(prompt_version, FULLER_SUMMARY)
+
+
+def stronger_summary(prompt_version: str | None) -> bool:
+    """Whether a run was made with prompt v52 or later (see made_since), whose summary follows the owner's model: the
+    role with its years (and the years in the post's main area when it started later), the post's must-haves as
+    hands-on work, then the strongest figure and the post's other areas; with 4 short areas after the title. A run
+    made before keeps its own checks: 3 areas, and at most 6 tools in its summary, 3 in one sentence."""
+    return made_since(prompt_version, STRONGER_SUMMARY)
 
 
 def summary_aim(prompt_version: str | None = None) -> tuple[int, int, int]:

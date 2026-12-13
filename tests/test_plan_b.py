@@ -423,14 +423,17 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 
 
 # ---------------------------------------------------------------- the prompts
-# SHA-256 (first 16 hex digits) of Plan A's prompts as commit c987d37 wrote them, before Plan B: they must not change
+# SHA-256 (first 16 hex digits) of Plan A's prompts: Plan B must never change them. As commit c987d37 wrote them
+# (before Plan B), then with prompt v52's stronger summary, the only change since: the SPECIALTIES and SUMMARY rules and
+# step 4's summary check in the system prompt, and the specialties line of the fix round (the same in both plans:
+# tests/test_stronger_summary.py); the user prompt is unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "b9d4ccef6d59d52d", ("estimate", "us", False): "599b695a5e423adc",
-    ("estimate", "eu", True): "d37030683ef2b399", ("estimate", "eu", False): "8998ef9eddde195b",
-    ("hints_only", "us", True): "49cb4a296d4ebf57", ("hints_only", "us", False): "8bfd3f52c9ad0030",
-    ("hints_only", "eu", True): "a375483ee58d4bf6", ("hints_only", "eu", False): "95976bde48dbfda0",
+    ("estimate", "us", True): "a9df5c50aae17735", ("estimate", "us", False): "5380f9319d26c7d3",
+    ("estimate", "eu", True): "a7e2c1c1739bfec0", ("estimate", "eu", False): "fec46c153d5787b0",
+    ("hints_only", "us", True): "381c40f2607a80ba", ("hints_only", "us", False): "4b30a358aceb3435",
+    ("hints_only", "eu", True): "f2ca9c9fca693356", ("hints_only", "eu", False): "425a7ceec85bca10",
 }
-PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "223d5bc5f3567bfb"
+PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "df5b12b9a46fba3c"
 SAMPLE_JOBS = [
     Company(name="Northwind Labs", job_title="Senior Data Engineer", start="Mar 2022", end="Present", mode="Remote",
             bullets=["Built streaming pipelines in Python."], projects="Order tracking app: rebuilt its API"),
@@ -457,7 +460,7 @@ def sample_revise(**kw) -> str:
 
 
 def test_plan_as_prompts_are_byte_identical_to_before():
-    assert PROMPT_VERSION == "v51"
+    assert PROMPT_VERSION == "v52"
     for (metrics, style, section), digest in PLAN_A_SYSTEM.items():
         assert sha(tailor_system(metrics, style, section)) == digest
         assert tailor_system(metrics, style, section, plan="A") == tailor_system(metrics, style, section)

@@ -4,11 +4,12 @@ It builds generic but structurally valid output from the job description so the 
 mode, review, fit-to-one-page, export, history) can be tried before any API key exists. Its text
 is template-based and is NOT a measure of what real models write. Its bullets name only tools that each job
 could have used during its dates, are 15-22 words with a strong opening verb, in the past tense at every job, the
-current one too (v46), as the prompt asks. Its headline is followed by 2-3 specialties (v45: the post's
-top terms its bullets show, paired, then the post's industry when it names one of INDUSTRIES), and its summary is 3
-sentences of 45-60 words in at most 4 lines (v45): the title, the years and the post's first two terms with that
-industry, then the current job's lead result and an older job's (for one job, its second bullet), in the past tense,
-each with the figure its bullet gives. Its skills are 3 rows that each fill one line (v43): the posting's terms first,
+current one too (v46), as the prompt asks. Its headline is followed by 4 short areas (v52: the post's
+top terms its bullets show, one to an area, then the post's industry when it names one of INDUSTRIES), and its summary
+is 3 sentences of 45-60 words in at most 4 lines (v52), in the past tense with no pronouns: the title, the years and the
+post's first two terms with that industry; the post's must-haves as hands-on work in the current job's lead result,
+with the figure its bullet gives; then an older job's lead result with its reach (for one job, its second bullet) and
+the post's other terms as a short list. Its skills are 3 rows that each fill one line (v43): the posting's terms first,
 then related tools from a small fixed map (RELATED), short names only, the first row "Languages" for work built in
 code (v44: the post's languages and SQL, then their frameworks from another small map, FRAMEWORKS). As the prompt
 asks (v39), its titles climb into the posting's field and stay in it (v50: Junior Platform Engineer, Platform
@@ -23,7 +24,8 @@ unless its notes name that title.
 Plan B (the Tailor page's switch, `plan` in the context) keeps each job's title as the profile holds it and builds
 each job's bullets from its own original bullets (plan_b_bullets): the most recent job's say each project with the
 post's terms, jobs 2-3 work one of the post's terms into the project's own words, and older jobs keep their bullets as
-written; its headline is the post's role at its level, which the summary opens with.
+written; its headline is the post's role at its level, which the summary opens with, followed by the years in the
+post's area when the person's own titles show it started later in the career (area_years, v52).
 Its cover letter has the shape the letter prompt asks for (v48): 4 paragraphs of 280-360 words in plain, confident
 sentences: why the person fits the role, the post's next needs one by one (each named as the post names it, then the
 resume's own result for it), two first steps on the work the post describes ("I will ..."), and a short close.
@@ -44,9 +46,16 @@ import re
 from ..parsing.heuristic import parse_resume_text
 from ..parsing.job_post import read_company, read_job_facts
 from ..pipeline import languages, tense
-from ..pipeline.facts import experience_months, is_current, is_expired, years_phrase
+from ..pipeline.facts import (
+    experience_months,
+    is_current,
+    is_expired,
+    since_years,
+    years_phrase,
+    years_since,
+)
 from ..pipeline.notes import clean_notes
-from ..pipeline.validate import dated_title, same_certification, usual_title
+from ..pipeline.validate import dated_title, has_figure, same_certification, usual_title
 from ..prompts import RETRY_MARKER
 from ..schemas import Company, CoverLetter, JDAnalysis, SkillGroup
 from .base import LLMClient, LLMResult, Usage
@@ -212,14 +221,18 @@ LEAD_RESULTS = ["17.8%", "21%", "12.6%", "8.3%", "19%", "26.1%", "14%", "31.7%",
 # Each result's base, before and after: it agrees with the percentage (101 to 83 is 17.8%), as the prompt asks; a
 # result written as the real numbers alone uses only these
 LEAD_BASES = [(101, 83), (62, 49), (87, 76), (96, 88), (63, 51), (46, 34), (43, 37), (41, 28), (64, 58)]
-# Each lead's result as the summary says it (prompt v45: what was built and what changed, in the past tense, with the
-# figure its bullet gives), the real numbers alone, so the resume keeps its one base in brackets; {size} goes first when
-# the summary would take more than 4 lines
+# Each lead's result as the summary says it (prompt v52: what was built and what changed, in the past tense, with the
+# figure its bullet gives), the real numbers alone, so the resume keeps its one base in brackets: the second sentence
+# names the post's must-haves in it as hands-on work ({tools}: ' in Python with SQL and Airflow'), the third gives its
+# reach ({size}: ' for 12.4K active users'); each goes, in turn, while the summary takes more than 4 lines or 60 words
 SUMMARY_RESULTS = [
-    "rebuilt the {k1} pipeline{size}, cutting failed nightly runs from {was} to {now} a month",
-    "launched {k1} self-service reporting{size}, cutting answer times from {was} to {now} hours",
-    "moved {k1} order processing{size} to a tested setup, cutting missing-order tickets from {was} to {now} a week",
+    "Rebuilt the {k1} pipeline{tools}{size}, cutting failed nightly runs from {was} to {now} a month",
+    "Launched {k1} self-service reporting{tools}{size}, cutting answer times from {was} to {now} hours",
+    ("Moved {k1} order processing{tools}{size} to a tested setup, cutting missing-order tickets from {was} to {now} a "
+     "week"),
 ]
+# How the third sentence ends: the post's other terms the bullets show, as a short list (prompt v52: 2-4 of them)
+SUMMARY_AREAS = ", and fixed failures across {areas} systems"
 SUMMARY_LINES = 4  # the most the prompt asks for (v45)
 SUMMARY_MOST_WORDS = 60  # ... and its words (45-60)
 # the current job's scale and results beyond its first bullet (estimate mode): one figure each in two more bullets
@@ -344,22 +357,66 @@ def summary_lines(summary: str, paper: str = "Letter") -> int:
     return len(sheet.wrap([Run(summary)], sheet.width, sheet.size))
 
 
-def demo_specialties(must: list[str], industry: str, title: str) -> list[str]:
-    """The demo's specialties (prompt v45): its must-haves, which its summary and bullets show, two to a specialty
-    while the pair stays short ('ETL & Python'), at most two of them, then the post's industry ('Healthcare'); never a
-    soft skill or a quality (rules._no_tool), nor a level, the title or only its words ('Senior', which a post with few
-    known tools gives its keywords; 'Python' for a 'Senior Python Engineer' post: rules._names_a_role)."""
+def _listed(terms: list[str]) -> str:
+    """'A', 'A and B', 'A, B and C'."""
+    return terms[0] if len(terms) == 1 else ", ".join(terms[:-1]) + " and " + terms[-1]
+
+
+def _post_terms(k: list[str], said: str, bullets: str, most: int) -> list[str]:
+    """Up to `most` of the post's own terms (`k` without the demo's GENERIC padding) that `said` does not name yet and
+    the bullets show, never a soft skill or a quality (rules._no_tool): the must-haves the summary adds as hands-on
+    work, or the short list of the post's other areas that ends it (prompt v52)."""
     from ..pipeline import rules  # late, as in fits_era
 
-    terms = [term for term in must if not rules._no_tool(term) and not rules._names_a_role(term, title)]
     found: list[str] = []
-    while terms and len(found) < 2:
-        pair = " & ".join(terms[:2])
-        words = sum(1 for word in pair.split() if rules._SPECIALTY_WORD.search(word))  # '&' is no word
-        short = len(terms) > 1 and len(pair) <= rules.MAX_SPECIALTY_CHARS and words <= rules.MAX_SPECIALTY_WORDS
-        found.append(pair if short else terms[0])
-        terms = terms[2:] if short else terms[1:]
-    return found + ([industry] if industry else [])
+    for term in k:
+        if (len(found) < most and term not in GENERIC and not rules._no_tool(term) and not count(said, term)
+                and count(bullets, term)):
+            found.append(term)
+    return found
+
+
+def _first_fitting(variants: list[str], paper: str) -> str:
+    """The first summary of `variants` (the richest first) that takes at most SUMMARY_LINES lines and
+    SUMMARY_MOST_WORDS words on the run's paper, as the app measures it; else the last."""
+    for summary in variants:
+        if len(summary.split()) <= SUMMARY_MOST_WORDS and summary_lines(summary, paper) <= SUMMARY_LINES:
+            return summary
+    return variants[-1]
+
+
+def area_years(companies: list[dict], role: str) -> str:
+    """Plan B (prompt v52): the years in the post's area when the person's own titles show it started later in the
+    career: the jobs listed first whose own title, without its level, is the post's role (`role`: 'Data Engineer' in
+    'Senior Data Engineer', not 'Data Analyst'), down to the oldest such job, give the years since that job started
+    (facts.years_since), when the facts list that figure (facts.since_years: 1 year or more, never the total); '' when
+    every job, or none at the top, holds that title, or the facts do not list the figure."""
+    from ..pipeline import spelling, validate  # late, as in fits_era
+
+    def plain(title: str) -> str:  # 'Senior Data Engineer' -> 'data engineer', in either spelling
+        return spelling.us_text(validate._without_level(title)).lower()
+
+    jobs = [Company.model_validate(c) for c in companies]
+    held = 0
+    while held < len(jobs) and plain(jobs[held].job_title) == plain(role):
+        held += 1
+    if not held or held == len(jobs):
+        return ""
+    phrase = years_since(jobs, held - 1)
+    return phrase if phrase in {listed for _index, listed in since_years(jobs)} else ""
+
+
+def demo_specialties(must: list[str], industry: str, title: str) -> list[str]:
+    """The demo's specialties (prompt v52): 4 short areas: its must-haves, which its summary and bullets show, one to an
+    area, the post's industry last when it names one ('Healthcare'); never a soft skill or a quality (rules._no_tool),
+    nor a level, the title or only its words ('Senior', which a post with few known tools gives its keywords; 'Python'
+    for a 'Senior Python Engineer' post: rules._names_a_role), nor an area of more than 3 words."""
+    from ..pipeline import rules  # late, as in fits_era
+
+    terms = [term for term in must if not rules._no_tool(term) and not rules._names_a_role(term, title)
+             and term.casefold() != industry.casefold()
+             and sum(1 for word in term.split() if rules._SPECIALTY_WORD.search(word)) <= 3]
+    return terms[:rules.MAX_SPECIALTIES - (1 if industry else 0)] + ([industry] if industry else [])
 
 
 def first_project(notes: str) -> str:
@@ -800,9 +857,9 @@ class FakeClient(LLMClient):
 
         estimate = ctx.get("metrics", "estimate") == "estimate"
         experience = []
-        # (job, bullet) -> its text as an older job writes it (without the current job's own figures) and its words:
-        # the summary quotes it
-        made: dict[tuple[int, int], tuple[str, dict]] = {}
+        # (job, bullet) -> its text as an older job writes it (without the current job's own figures), as its own job
+        # writes it, and its words: the summary quotes it
+        made: dict[tuple[int, int], tuple[str, str, dict]] = {}
         for index, company in enumerate(companies):
             end = str(company.get("end", ""))
             n = counts[min(index, len(counts) - 1)]
@@ -838,7 +895,7 @@ class FakeClient(LLMClient):
                           "count2": CURRENT_COUNTS[1] if estimate else "most"}
                 bullets.append(template.format(**values))
                 if j < 2:
-                    made[(index, j)] = (past, values)
+                    made[(index, j)] = (past, template, values)
             # each job but the current one has the title of its time (v42: 'Machine Learning Engineer' for 'AI
             # Engineer' at a job that ended before 2023), unless that job's notes name its title ('joined as an AI
             # Engineer'), as the prompt asks; the headline and the summary keep titles[0], the current job's title
@@ -848,12 +905,13 @@ class FakeClient(LLMClient):
                 title = titles[index]  # the title the person's notes name
             experience.append({"company_index": index, "job_title": title, "bullets": bullets})
 
-        industry = post_industry(jd)
-        if plan_b:
-            summary = self._summary_b(role, k, companies, current, experience, industry, ctx.get("paper") or "Letter")
+        industry, paper = post_industry(jd), ctx.get("paper") or "Letter"
+        if plan_b:  # the years in the post's area when the person's own titles show it started later (prompt v52)
+            summary = self._summary_b(role, k, companies, current, experience, industry, paper,
+                                      area_years(companies, role))
         else:
             summary = self._summary(titles[0] if titles else target, k, companies, current, made, estimate, industry,
-                                    ctx.get("paper") or "Letter")
+                                    paper, language, " ".join(b for exp in experience for b in exp["bullets"]))
         shown = " ".join([summary] + [b for exp in experience for b in exp["bullets"]])
         # its must-haves: the keywords it shows at least twice (a real model writes the posting's must-haves in), so a
         # test that swaps one bullet never takes away a must-have's only mention; and the language the post wants most,
@@ -908,68 +966,98 @@ class FakeClient(LLMClient):
 
     @staticmethod
     def _summary(title: str, k: list[str], companies: list[dict], current: int,
-                 made: dict[tuple[int, int], tuple[str, dict]], estimate: bool, industry: str, paper: str) -> str:
-        """3 sentences of 45-60 words in at most 4 lines on the run's paper (prompt v45): the title, the years as the
-        facts give them and the post's first two terms, in what the candidate builds, for the post's industry;
-        'At <current job>, <its lead result>'; and 'At <the job before>, <its lead result>' (for one job: 'Also <its
-        second bullet>'), in the past tense, each with the figure its bullet gives (SUMMARY_RESULTS in estimate mode,
-        else the bullet's own words). A result's size goes, the older one's first, while the summary takes more than 4
-        lines."""
+                 made: dict[tuple[int, int], tuple[str, str, dict]], estimate: bool, industry: str, paper: str,
+                 language: str | None, bullets: str) -> str:
+        """3 sentences of 45-60 words in at most 4 lines on the run's paper (prompt v52), in the past tense with no
+        pronouns: (1) the title and the years as the facts give them, building with the post's first two terms, for
+        the post's industry; (2) the post's must-haves as hands-on work: the current job's lead result with the post's
+        language and two more of its terms (_post_terms), and the figure its bullet gives (SUMMARY_RESULTS in estimate
+        mode, else the bullet's own words); (3) scale and reach: the lead result of the job before, with its size and
+        its figure (for one job, the current job's second bullet as that job writes it, with its own figure), then up
+        to 3 more of the post's terms the bullets show (SUMMARY_AREAS). While the summary takes more than 4 lines or 60
+        words, the second sentence's size goes first, then a term of the list, then one of the second sentence's, then
+        the third sentence's size, then the list (_first_fitting)."""
         years = years_phrase(experience_months([Company.model_validate(c) for c in companies]))
         stay = f"{years} of experience" if years else "hands-on experience"
         who = industry.lower() if industry else "product and operations"
         opening = f"{title} with {stay} building systems with {k[0]} and {k[1]} for {who} organizations."
-
-        def result(index: int, sized: bool) -> str:
-            name = companies[index].get("name", "")
-            past, values = made[(index, 0)]
-            if estimate:  # its lead: the real numbers its bullet gives
-                size = f" for {values['size']}" if sized else ""
-                said = SUMMARY_RESULTS[index % len(SUMMARY_RESULTS)].format(**{**values, "size": size})
-            else:
-                said = past.format(**values).rstrip(".")
-                said = said[0].lower() + said[1:]
-            return f"At {name}, {said}."
-
         if not companies or (current, 0) not in made:
             return f"{opening} Built {k[2]} automation for recurring work, so the team stopped repeating manual steps."
+        lead_past, _lead, lead_values = made[(current, 0)]
+        lang = f" in {language}" if language and language != lead_values["k1"] else ""
+        tools = _post_terms(k, f"{opening} {lead_values['k1']} {language or ''}", bullets, 2)
         older = next((index for index in range(current + 1, len(companies)) if (index, 0) in made), None)
-        if older is None and (current, 1) in made:  # one job: its second bullet, in the past tense
-            past, values = made[(current, 1)]
-            text = past.format(**values)
-            last = f"Also {text[0].lower()}{text[1:]}"
-        else:
-            last = result(older, True) if older is not None else ""
-        summary = " ".join(part for part in (opening, result(current, True), last) if part)
-        if summary_lines(summary, paper) > SUMMARY_LINES and older is not None:  # the older result's size goes first
-            summary = " ".join((opening, result(current, True), result(older, False)))
-        if summary_lines(summary, paper) > SUMMARY_LINES:
-            summary = " ".join(part for part in (opening, result(current, False),
-                                                 result(older, False) if older is not None else last) if part)
-        return summary
+
+        def hands_on(sized: bool, extra: int) -> str:
+            if not estimate:  # the lead bullet's own words: hints-only mode gives it no figure
+                return lead_past.format(**lead_values)
+            named = f"{lang} with {_listed(tools[:extra])}" if tools[:extra] else lang
+            size = f" for {lead_values['size']}" if sized else ""
+            result = SUMMARY_RESULTS[current % len(SUMMARY_RESULTS)]
+            return result.format(**{**lead_values, "tools": named, "size": size}) + "."
+
+        def reach(sized: bool, areas: list[str]) -> str:
+            ending = SUMMARY_AREAS.format(areas=_listed(areas)) if areas else ""
+            if older is not None:  # the job before: its lead result, with its reach
+                past, _own, values = made[(older, 0)]
+                size = f" for {values['size']}" if sized else ""
+                text = (SUMMARY_RESULTS[older % len(SUMMARY_RESULTS)].format(**{**values, "tools": "", "size": size})
+                        if estimate else past.format(**values).rstrip("."))
+            elif (current, 1) in made:  # one job: its second bullet, with the figure the current job gives it
+                _past, own, values = made[(current, 1)]
+                text = own.format(**values).rstrip(".")
+            else:
+                return f"Also fixed failures across {_listed(areas)} systems." if areas else ""
+            return f"{text}{ending}."
+
+        areas = _post_terms(k, " ".join((opening, hands_on(True, 2), reach(True, []))), bullets, 3)
+        steps = ((True, 2, True, 3), (False, 2, True, 3), (False, 2, True, 2), (False, 1, True, 2),
+                 (False, 1, False, 2), (False, 0, False, 2), (False, 0, False, 0))
+        return _first_fitting([" ".join(part for part in (opening, hands_on(sized, extra), reach(wide, areas[:most]))
+                                        if part) for sized, extra, wide, most in steps], paper)
 
     @staticmethod
     def _summary_b(role: str, k: list[str], companies: list[dict], current: int, experience: list[dict],
-                   industry: str, paper: str) -> str:
-        """Plan B's summary: the post's role (the headline) with the years and the post's first two terms, then 'At
-        <current job>, <its first bullet>' and 'At <the job before>, <its first bullet>', each cut to its first words
-        while the summary takes more than 4 lines."""
+                   industry: str, paper: str, area: str = "") -> str:
+        """Plan B's summary (prompt v52), in the past tense with no pronouns: (1) the post's role (the headline) with
+        the years and, when the person's own titles show that the post's area started later in the career, the years
+        in it (`area`, a figure the facts list: area_years), building with the post's first two terms, for its
+        industry; (2) the current job's first bullet, which says its project with the post's terms and the figure the
+        demo gives it; (3) the scale: the first clause of the first bullet with a figure from the job after the
+        current one on (else the current job's later bullets, else the next job's first bullet), then up to 3 more of
+        the post's terms the bullets show (SUMMARY_AREAS). While the summary takes more than 4 lines or 60 words, the
+        list goes, a term at a time, then each bullet is cut to its first words (_first_fitting)."""
         years = years_phrase(experience_months([Company.model_validate(c) for c in companies]))
         stay = f"{years} of experience" if years else "hands-on experience"
         who = industry.lower() if industry else "product and operations"
-        opening = f"{role} with {stay} building systems with {k[0]} and {k[1]} for {who} organizations."
-        jobs = [index for index in (current, current + 1) if index < len(experience) and experience[index]["bullets"]]
+        since = f" and {area}" if area and years else ""
+        opening = f"{role} with {stay}{since} building systems with {k[0]} and {k[1]} for {who} organizations."
+        own = experience[current]["bullets"] if current < len(experience) else []
+        if not own:
+            return f"{opening} Built {k[2]} automation for recurring work, so the team stopped repeating manual steps."
 
-        def said(index: int, words: int) -> str:
-            text = experience[index]["bullets"][0].rstrip(".")
-            text = " ".join(text.split()[:words]).rstrip(",")
-            return f"At {companies[index].get('name', '')}, {text[0].lower()}{text[1:]}."
+        def clause(bullet: str) -> str:  # its first clause when that gives its figure, else the whole bullet
+            text = bullet.strip().rstrip(".")
+            head = text.split(", ")[0]
+            return head if has_figure(head) or not has_figure(text) else text
 
-        for words in (40, 16, 12, 9):
-            summary = " ".join([opening, *(said(index, words) for index in jobs)])
-            if summary_lines(summary, paper) <= SUMMARY_LINES and len(summary.split()) <= SUMMARY_MOST_WORDS:
-                break
-        return summary
+        later = [clause(b) for exp in experience[current + 1:] for b in exp["bullets"]] + [clause(b) for b in own[1:]]
+        scale = next((text for text in later if has_figure(text)), later[0] if later else "")
+        bullets = " ".join(b for exp in experience for b in exp["bullets"])
+        first = own[0].strip().rstrip(".")
+        areas = _post_terms(k, f"{opening} {first} {scale}", bullets, 3)
+
+        def cut(text: str, words: int) -> str:
+            return " ".join(text.split()[:words]).rstrip(",")
+
+        def summary(words: int, most: int) -> str:
+            ending = SUMMARY_AREAS.format(areas=_listed(areas[:most])) if areas[:most] else ""
+            third = f"{cut(scale, words)}{ending}." if scale else (
+                f"Also fixed failures across {_listed(areas[:most])} systems." if areas[:most] else "")
+            return " ".join(part for part in (opening, f"{cut(first, words)}.", third) if part)
+
+        return _first_fitting([summary(40, 3), summary(40, 2), *(summary(words, 0) for words in (40, 16, 12, 9))],
+                              paper)
 
     def _cover_letter(self, ctx: dict) -> dict:
         """The letter the prompt asks for (v48), from what tailor._write_letter gives a demo model: 4 paragraphs of

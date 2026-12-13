@@ -110,15 +110,16 @@ def own_design(style: FitStyle | None, paper: str = "Letter") -> FitStyle:
 
 
 # Placeholder text at the longest the prompt asks for: a 22-word bullet (two lines, as every bullet of 16-30 words), a
-# 60-word summary of 3 sentences (four lines on Letter and on A4, prompt v45) and 3 skill rows of 6 items (one line
-# each). The title line under the name is one line with or without its specialties (pdf.title_line).
+# 60-word summary of 3 sentences (four lines on Letter and on A4, prompt v45), in the shape prompt v52 asks for (the
+# role with its years, the post's must-haves as hands-on work, the strongest figure and the post's other areas), and 3
+# skill rows of 6 items (one line each). The title line under the name is one line with or without its specialties,
+# 4 since prompt v52 (pdf.title_line leaves the last out while the line would wrap).
 _PLAN_BULLET = ("Built the order sync service behind the partner REST API in Go, adding retries and rate limits so "
                 "integrations stayed stable at peak")
-_PLAN_SUMMARY = ("Senior Full-Stack Engineer with 9+ years of experience building checkout flows and partner "
-                 "integrations for e-commerce, SaaS and marketplace platforms. At the current job, rebuilt the "
-                 "checkout service behind 4.6K merchant stores in TypeScript, cutting checkout latency from 912 to "
-                 "684ms. Earlier, moved the partner order sync to Go with retries, cutting failed syncs from 41 to 6 a "
-                 "week.")
+_PLAN_SUMMARY = ("Senior Full-Stack Engineer with 9+ years of experience and 6+ years building checkout and partner "
+                 "integrations for e-commerce companies (PCI DSS). Built React and TypeScript checkout pages on "
+                 "Node.js and PostgreSQL, cutting checkout latency from 912 to 684ms. Rolled out the order sync to "
+                 "4.6K merchant stores, cutting failed syncs from 41 to 6, and fixed billing and refund bugs.")
 _PLAN_SKILLS = [
     SkillGroup(category="Languages", skills=["TypeScript", "Python", "Go", "SQL", "React", "Node.js"]),
     SkillGroup(category="Cloud and Data", skills=["AWS", "PostgreSQL", "Redis", "Docker", "Terraform", "Kafka"]),
