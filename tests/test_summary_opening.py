@@ -2,13 +2,14 @@
 the owner's choices), in Plan A and Plan B alike.
 
 After the title and the total years, sentence 1 always says, in one short phrase, what the candidate builds in the
-post's main area, as the bullets show it: backend work only for a backend post, both sides for a full-stack post when
+post's main area, as the bullets show it: only backend work for a backend post, both sides for a full-stack post when
 the bullets show both, and for a plain title the kind of work the post asks for most. The years in that area go before
-the phrase only when the area started later in the career. A generic "Software Engineer" or "Software Developer"
-written with a software field after its comma reads as that field's title ("Software Engineer, Backend" -> "Backend
-Engineer") on the line under the name and at the start of the summary; a team or another field after the comma reads
-as before, and Plan B still prints the person's own titles word for word. Every person, employer, post and figure here
-is invented."""
+the phrase only when the area started later in the career; when it did but no figure fits, "now" goes there, so the
+total years never read as years in that area. A generic "Software Engineer" or "Software Developer" written with a
+software field after its comma reads as that field's title ("Software Engineer, Backend" -> "Backend Engineer") on the
+line under the name and at the start of the summary, whatever form the opening takes (also in a fix round); a team or
+another field after the comma reads as before, and Plan B still prints the person's own titles word for word. Every
+person, employer, post and figure here is invented."""
 import asyncio
 import io
 import re
@@ -22,6 +23,7 @@ from app.llm import fake_client
 from app.llm.base import LLMClient
 from app.llm.fake_client import FakeClient
 from app.pipeline import facts, rules, tailor, validate
+from app.pipeline.page_fit import design_style
 from app.prompts import RETRY_MARKER
 from app.render.pdf import render_resume_pdf
 from app.schemas import (
@@ -37,28 +39,43 @@ from app.schemas import (
     SkillGroup,
     TailoredSections,
     TailorOutput,
+    TailorResult,
 )
 
 from .test_checks_v38 import Rewrites
-from .test_stronger_summary import TODAY, jobs_of, section, sentences_of
+from .test_stronger_summary import (
+    DATA_POST,
+    LISTED,
+    TODAY,
+    jobs_of,
+    section,
+    sentences_of,
+    three_jobs_resume,
+)
+from .test_stronger_summary import FACTS as DATA_FACTS
 
 # ------------------------------------------------------------------ the prompt (v53)
 NEW_RULE_1 = [
-    # in every career, the build phrase right after the title and the total years
-    ("then, in every career, what the candidate builds in the JD's main area as the bullets show it (never a special "
-     "title's specialty), in one short phrase of your own that names the kind of system, not its tools: "),
+    # in every career, the build phrase right after the title and the total years (work not built in code too: what
+    # the candidate does)
+    ("then, in every career, what the candidate builds or does in the JD's main area as the bullets show it (never a "
+     "special title's specialty), in one short phrase of your own that names the kind of system or work, not its "
+     "tools: "),
     # ... following the post: backend, full-stack, a plain title
-    ('backend work only for a backend post ("Senior Backend Engineer with 9+ years of experience building order and '
+    ('only backend work for a backend post ("Senior Backend Engineer with 9+ years of experience building order and '
      'billing APIs")'),
     ('both sides for a full-stack post, only when the bullets show both ("building web front ends and the APIs behind '
      'them")'),
     'and for a plain title ("Software Engineer") the kind of work the JD asks for most; ',
-    # the years in the post's area only when it started later, before that phrase, on v52's conditions
+    # the years in the post's area only when it started later, before that phrase, on v52's conditions; when it
+    # started later and no figure fits, "now" before the phrase, so the total years never read as the area's
     ("only when the JD's main area started later in the career, the years in that area go before that phrase: a "
      'figure from the "Years since" line of <candidate_facts>, exactly as written, and only one whose job did that '
      "area's work from its start, as did every later job (never for work that began partway through a job, such as "
-     "LLM work, common only from 2023), and that is at least the years the JD asks for in that area; then the "
-     "settings or industries the candidate worked in that match the JD"),
+     "LLM work, common only from 2023), and that is at least the years the JD asks for in that area; when it started "
+     'later but no figure fits, "now" goes before that phrase ("10+ years of experience, now building LLM agents"), '
+     "so the total years never read as years in that area; then the settings or industries the candidate worked in "
+     "that match the JD"),
 ]
 
 
@@ -86,7 +103,7 @@ def test_the_prompt_is_v53_and_sentence_1_always_says_what_the_candidate_builds(
              "the years in that area go before that phrase", "then the settings or industries"]
     assert [first.index(part) for part in order] == sorted(first.index(part) for part in order)
     assert first.endswith("if the facts say the years are unknown, do not state a number of years;")
-    assert len(first.split()) < 280  # the study's draft had 286 words, v52's 184: every condition, in fewer words
+    assert len(first.split()) < 320  # v52's 184, the study's draft 286, and the "now" case for a later start
     # step 4 checks it, in each plan's own words
     for text, check in ((plan_a, "Check that the headline is the current job's title word for word"),
                         (plan_b, "Check that the headline is the post's role (see HEADLINE)")):
@@ -166,6 +183,23 @@ def test_the_facts_readers_read_the_new_line_exactly_as_before(spans):
 
     assert found(f"\n{new}") == found(f"\n{old}")
     assert found(f"\n{new}")[0]  # the run is checked: the bullet's estimates are marked either way
+
+
+NOW_NOTE = 'If not, remove it and write "now" before what you build.'
+OLD_NOTE = "If not, keep only your total years."
+
+
+def test_the_area_figure_note_asks_for_now_and_a_saved_run_keeps_its_own():
+    """A summary that gives an area figure the facts list is marked for the person to confirm. If it does not hold, the
+    total years alone before what they build would read as years in that work: a run made since prompt v53 (or a new
+    one) asks for "now" before it instead; a run made before keeps its own note."""
+    resume = three_jobs_resume(LISTED)
+    for version, ending in ((None, NOW_NOTE), ("v53", NOW_NOTE), ("v52", OLD_NOTE), ("", OLD_NOTE)):
+        notes = [flag.reason for flag in validate.claim_flags(resume, DATA_POST, f"\n{DATA_FACTS}",
+                                                              prompt_version=version)
+                 if flag.section == "summary" and flag.level == "info"]
+        assert notes == [("'6+ years' counts your time at Bluefin Commerce (Jun 2020) and every job after it. Keep it "
+                          f"only if you did this work there from the start and in every job since. {ending}")], version
 
 
 # ------------------------------------------------------------------ the rule's own examples
@@ -303,8 +337,76 @@ def test_the_rules_full_stack_phrase_keeps_its_own_limits():
     assert validate.copied_posting_spans(resume, post, analysis) == [] and rules.summary_skill_items(resume) == []
 
 
+# A career whose AI work began partway through its current job (LLM work, common only from 2023): the facts list 5+
+# and 8+ years since a job started, and neither is the years of that work
+AI_JOBS = [("Northwind Labs", "Mar 2021", "Present", "Senior AI Engineer"),
+           ("Bluefin Commerce", "Jun 2018", "Feb 2021", "Machine Learning Engineer"),
+           ("Contoso", "Jul 2016", "May 2018", "Data Scientist")]
+AI_POST = ("Senior AI Engineer at Fabrikam. You will ship agent workflows and RAG search on AWS, using Python, "
+           "LangGraph and PostgreSQL. 3+ years of experience with LLM applications required.")
+NOW_SUMMARY = ("Senior AI Engineer with 10+ years of experience, now building LLM agents and retrieval pipelines for "
+               "fintech and retail companies. Built LLM agents in Python with LangGraph on AWS, cutting support "
+               "handling time from 9 to 4 minutes for 1,200 agents. Raised answer accuracy from 71% to 89% with RAG "
+               "over 2M policy pages in PostgreSQL.")
+
+
+def test_a_later_start_with_no_figure_that_fits_says_now():
+    """When the post's area started later in the career but no 'Years since' figure fits, "now" goes before what the
+    candidate builds, so the total years never read as years in that area ('10+ years of experience building LLM
+    agents' would claim 10 years of LLM work). The app's steps leave that opening as it is, and the summary keeps its
+    limits."""
+    assert ('when it started later but no figure fits, "now" goes before that phrase ("10+ years of experience, now '
+            'building LLM agents"), so the total years never read as years in that area;'
+            ) in rule_1(prompts.tailor_system("estimate"))
+    profile = Profile(name="Taylor Quinn", contact=Contact(email="taylor@example.com", phone="(555) 010-2030"),
+                      companies=[Company(name=name, start=start, end=end, mode="Remote", job_title=title)
+                                 for name, start, end, title in AI_JOBS],
+                      education=[Education(school="Tailspin University", degree="B.S.", end="2016")])
+    known = facts.candidate_facts(profile, TODAY)
+    assert known.startswith("Total professional experience: 10+ years")
+    assert validate.listed_years(known) == {"5": "Northwind Labs (Mar 2021)", "8": "Bluefin Commerce (Jun 2018)"}
+    bullets = [[("Built LLM agents in Python with LangGraph on AWS, cutting support handling time from 9 to 4 minutes "
+                 "for 1,200 agents."),
+                ("Added retrieval (RAG) over 2M policy pages in PostgreSQL with pgvector, raising answer accuracy from "
+                 "71% to 89%.")],
+               ["Shipped fraud models in Python on AWS, cutting chargebacks from 1.4% to 0.8% across 300 stores."],
+               ["Cleaned the claims data in SQL, so analysts stopped fixing reports by hand."]]
+    analysis = JDAnalysis(target_role="Senior AI Engineer", general_role="AI Engineer", seniority="Senior",
+                          domain="Fintech", must_have_skills=["Python", "LangGraph", "PostgreSQL", "AWS", "RAG"],
+                          nice_to_have_skills=[], keywords=["Python", "LangGraph", "PostgreSQL", "AWS", "RAG", "LLM"])
+    resume = Resume(profile=profile, headline="Senior AI Engineer", summary=NOW_SUMMARY,
+                    skills=[SkillGroup(category="Languages", skills=["Python", "SQL"])],
+                    experience=[ResumeExperience(company_index=i, job_title=title, bullets=own)
+                                for i, ((_name, _start, _end, title), own) in enumerate(zip(AI_JOBS, bullets))])
+    assert 45 <= validate.word_count(NOW_SUMMARY) <= 60 and len(sentences_of(NOW_SUMMARY)) == 3
+    for paper in ("Letter", "A4"):
+        assert rules.text_lines(resume, paper)[0] <= 4 and fake_client.summary_lines(NOW_SUMMARY, paper) <= 4
+    for fix in (validate.same_title, lambda r: validate.same_headline(r, r.headline), rules.summary_tense):
+        fixed = resume.model_copy(deep=True)
+        fix(fixed)
+        assert fixed.summary == NOW_SUMMARY and fixed.headline == "Senior AI Engineer"
+    assert validate.copied_posting_spans(resume, AI_POST, analysis) == []
+    assert rules.summary_skill_list(resume) == [] and rules.summary_strength(resume, analysis) is None
+    flags = [flag for flag in validate.claim_flags(resume, AI_POST, f"\n{known}", plan="B")
+             if flag.section == "summary"]
+    assert not [flag for flag in flags if flag.level == "info"]  # no area figure to confirm: the total is the facts'
+    assert not any("'10+'" in flag.reason for flag in flags)
+
+
+def test_plan_b_names_only_work_the_original_bullets_show():
+    """Plan B lets a bullet name the post's tools for its work: the summary's first sentence still names only the work
+    the person's own bullets and notes show (a backend-only person on a full-stack post gets a backend phrase). Plan A's
+    prompt does not change."""
+    line = ("The summary's first sentence names only work the original bullets and notes show: both sides for a "
+            "full-stack post only when they show both, never a side that only a tool added for this post shows.")
+    plan_b = prompts.tailor_system("estimate", plan="B")
+    assert ("- Never invent: never a new project, product, employer, client or customer for a job, and never work its "
+            f"original bullets and notes do not support. {line} Use a figure from the original bullets") in plan_b
+    assert line not in prompts.tailor_system("estimate", plan="A")
+
+
 # ------------------------------------------------------------------ a steady career's summary for each post type
-RULE_FOR = {"backend": "backend work only for a backend post",
+RULE_FOR = {"backend": "only backend work for a backend post",
             "full-stack": "both sides for a full-stack post, only when the bullets show both",
             "plain": 'for a plain title ("Software Engineer") the kind of work the JD asks for most'}
 
@@ -561,6 +663,134 @@ def test_a_level_note_quotes_the_title_a_plain_opening_becomes():
                          "which is not your title.")
 
 
+def three_titles(first: str, headline: str, summary: str) -> Resume:
+    """Taylor's resume whose current job's title (Plan A's suggestion, Plan B's own) is `first`, under `headline`."""
+    titles = [first, "Backend Engineer", "Junior Backend Engineer"]
+    return Resume(profile=taylor(titles), headline=headline, summary=summary, skills=[],
+                  experience=[ResumeExperience(company_index=i, job_title=title, bullets=["Built 3 APIs."])
+                              for i, title in enumerate(titles)])
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+@pytest.mark.parametrize(("written", "opening"), [
+    ("Software Engineer, Backend", "Senior Software Engineer, Backend"),  # a level more
+    ("Senior Software Engineer, Backend", "Software Engineer, Backend"),  # a level less
+    ("Sr. Software Engineer, Backend", "Senior Software Engineer, Backend"),  # the level spelled out
+    ("Senior Software Engineer, Full Stack", "Senior Software Engineer, Fullstack"),  # the field written another way
+    ("Senior Software Engineer, Backend", "A Senior Software Engineer, Back End"),
+    ("Software Engineer 2, Backend", "Software Engineer II, Backend"),
+    ("Software Engineer, Backend, Senior", "Senior Software Engineer, Backend"),
+    # brackets other than the title's: they stay after it
+    ("Senior Software Engineer, Full Stack (Payments Platform)", "Senior Software Engineer, Full Stack (Payments)"),
+])
+def test_a_comma_opening_written_a_little_differently_never_repeats_the_field(plan, written, opening):
+    """The model copied the post's comma title (Plan A: as the current job's title; Plan B: as the headline) and
+    opened the summary with it in a slightly different form: the opening becomes the title, never 'Backend Engineer,
+    Backend with ...'."""
+    title, rest = validate._title_core(written), " with 9+ years of experience building payment APIs."
+    resume = three_titles(written, written, opening + rest)
+    if plan == "A":
+        validate.same_title(resume)
+    else:
+        validate.same_headline(resume, written)
+    kept = re.search(r" \([^)]*\)$", opening)
+    assert resume.headline == title and resume.summary == title + (kept.group(0) if kept else "") + rest
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+@pytest.mark.parametrize("opening", ["Senior Software Engineer, Full Stack", "Senior Software Engineer",
+                                     "Senior software engineer, full-stack", "A senior software engineer"])
+def test_a_fix_rounds_comma_or_plain_opening_takes_the_field_title(plan, opening):
+    """After the first draft the headline (and in Plan A the current job's title) already holds the field's title: a fix
+    round's summary that opens with the post's comma title or its plain role still opens with that title. So does a
+    first draft whose headline follows the HEADLINE example while its summary copies the post's comma title."""
+    title, rest = "Senior Full-Stack Engineer", " with 9+ years of experience building payment apps."
+    resume = three_titles(title, title, opening + rest)
+    if plan == "A":
+        validate.same_title(resume)
+    else:
+        validate.same_headline(resume, title)
+    assert resume.headline == title and resume.summary == title + rest
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+@pytest.mark.parametrize("opening", [
+    "Software Engineer, Payments with",  # a team after the comma
+    "Senior Software Engineer, backend and payments systems, with",  # more than the field after the comma
+    "Software Engineer (Backend) with",  # brackets, a bar or a colon: the cleaned text keeps them
+    "Senior Software Engineer | Backend with",
+    "Senior Software Engineer: backend with",
+    "Software Engineering lead with",  # longer words
+    "Software Engineers with",
+    "Senior Software Developer with",  # another noun
+])
+def test_a_field_title_leaves_any_other_opening_as_it_is(plan, opening):
+    """A field's title takes the place of the generic role only with that field after its comma, or alone before
+    'with': never 'Senior Backend Engineer, Payments with ...' or 'Senior Backend Engineer (Backend) with ...'."""
+    summary = f"{opening} 9+ years of experience building payment APIs."
+    resume = three_titles("Senior Backend Engineer", "Senior Backend Engineer", summary)
+    if plan == "A":
+        validate.same_title(resume)
+    else:
+        validate.same_headline(resume, "Senior Backend Engineer")
+    assert resume.summary == summary
+
+
+@pytest.mark.parametrize(("own", "headline", "v52", "v53"), [
+    ("Software Engineer, Backend", "Backend Engineer", ["verify"], []),
+    ("Senior Software Engineer, Full Stack", "Senior Full-Stack Engineer", ["verify"], []),
+    ("Software Engineer", "Software Engineer, Backend", [], ["verify"]),  # a headline the person typed
+    ("Software Engineer, Backend", "Software Engineer", [], []),
+    ("Software Engineer, Backend – Payments", "Backend Engineer", ["verify"], []),  # an en dash is a dash
+    ("Backend Engineer — Payments", "Backend Engineer", ["verify"], []),  # so is an em dash
+    ("Software Engineer, Payments", "Backend Engineer", ["verify"], ["verify"]),  # another role
+])
+def test_a_saved_runs_headline_flag_reads_as_it_did(own, headline, v52, v53):
+    """Plan B: run_checks marks the line under the name again after any edit or tick. A run made before prompt v53
+    reads both titles as it did then, without a comma's field and with the person's own dashes; a run made since, or a
+    new one, reads them with the field, and the person's own title as the resume's text is written (a dash is a
+    dash)."""
+    resume = three_titles(own, headline, f"{headline} with 9+ years.")
+    for version, expected in (("v52", v52), ("", v52), ("v53", v53), (None, v53)):
+        found = [f.level for f in validate.claim_flags(resume, "post", "", "", "B", version) if f.section == "headline"]
+        assert found == expected, (version, found)
+        assert [f.level for f in validate.headline_flag(resume, version)] == expected
+
+
+@pytest.mark.parametrize(("version", "flagged"), [("v52", True), ("", True), ("v53", False)])
+def test_run_checks_gives_the_headline_flag_the_runs_version(version, flagged):
+    """A saved Plan B run is checked as it was: resume_checks hands claim_flags the run's own prompt version."""
+    resume = three_titles("Software Engineer, Backend", "Backend Engineer",
+                          "Backend Engineer with 9+ years of experience building payment APIs.")
+    analysis = JDAnalysis(target_role="Backend Engineer", general_role="Backend Engineer", seniority="Mid",
+                          domain="Payments", must_have_skills=["APIs"], nice_to_have_skills=[], keywords=["APIs"])
+    result = TailorResult(requested_model="demo-concise", resume=resume, analysis=analysis, jd="Backend Engineer post",
+                          prompt_version=version, plan="B", metrics_mode="estimate", spelling="us", page_target=1,
+                          style=design_style("Letter"))
+    tailor.run_checks(result, result.jd)
+    assert bool([flag for flag in result.flags if flag.section == "headline"]) is flagged
+
+
+def test_a_plan_b_level_note_quotes_the_headline_as_it_prints():
+    """Plan B: the model wrote the post's level into a comma headline and opening ('Software Engineer II, Backend'); the
+    level goes, and the note quotes the role as same_headline then prints it: 'Backend Engineer'."""
+    analysis = JDAnalysis(target_role="Software Engineer II", general_role="Software Engineer", seniority="Mid",
+                          domain="Payments", must_have_skills=[], nice_to_have_skills=[], keywords=[])
+    resume = three_titles("Software Engineer, Backend", "Software Engineer II, Backend",
+                          "Software Engineer II, Backend with 9+ years of experience building payment APIs.")
+    written = resume.headline
+    notes = validate.role_level_fixes(resume, analysis, "B")
+    validate.same_headline(resume, written)
+    assert resume.headline == "Backend Engineer" and resume.summary.startswith("Backend Engineer with ")
+    assert notes == [f"{field}: wrote 'Backend Engineer' instead of the posting's level 'Software Engineer II', which "
+                     "is not your title." for field in ("Headline", "Summary")]
+    # a plain headline's note is as before: the role as it was held
+    resume = three_titles("Software Engineer", "Software Engineer II", "Software Engineer II with 9+ years of work.")
+    assert validate.role_level_fixes(resume, analysis, "B") == [
+        f"{field}: wrote 'Software Engineer' instead of the posting's level 'Software Engineer II', which is not your "
+        "title." for field in ("Headline", "Summary")]
+
+
 # ------------------------------------------------------------------ whole runs that write the comma form
 COMMA_POST = ("Senior Software Engineer, Full Stack (Payments Platform) at Fabrikam. You will build the merchant "
               "dashboard in React and TypeScript and the Node.js services behind it, with PostgreSQL, Docker and CI/CD "
@@ -616,6 +846,57 @@ def test_a_whole_run_that_copies_the_comma_title_keeps_its_field(router, db, reg
         assert "Senior Software Engineer, Full Stack" in text and "Software Engineer, Payments" in text
 
 
+LONG_REST = (" with 9+ years of experience building merchant dashboards, payment screens and the Node.js services "
+             "behind them for retail, fintech and logistics companies in many regions. Built React and TypeScript "
+             "screens with Node.js and PostgreSQL for 300 stores, cutting failed card payments from 3.1% to 0.9% "
+             "across every region. Added Jest tests and CI/CD with Docker on AWS for 12 teams, cutting release time "
+             "from 41 to 12 minutes, and moved order data for the finance and support teams.")
+FIXED_REST = (" with 9+ years of experience building merchant dashboards and the services behind them for retail and "
+              "fintech companies. Built React and TypeScript screens on Node.js and PostgreSQL, cutting failed card "
+              "payments from 3.1% to 0.9% for 300 stores. Added Jest tests and CI/CD with Docker on AWS, cutting "
+              "release time from 41 to 12 minutes.")
+
+
+class CommaFixRound(CommaTitle):
+    """CommaTitle, whose first draft's summary takes 5 lines, so the fix round is asked: it keeps the draft's headline
+    and titles (by then the field's title) and writes the summary again, opening with `opening`: the post's comma title
+    or its plain role, as a model that reads the post again may."""
+
+    def __init__(self, inner, opening: str):
+        super().__init__(inner)
+        self.opening = opening
+
+    async def generate_structured(self, **kwargs):
+        result = await super().generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output" and RETRY_MARKER not in kwargs["user"]:
+            sections = result.data["sections"]
+            sections["summary"] = sections["headline"] + LONG_REST
+        if kwargs["schema_name"] == "tailor_revision":
+            result.data.update(summary=self.opening + FIXED_REST)
+        return result
+
+
+@pytest.mark.parametrize("opening", ["Senior Software Engineer, Full Stack", "Senior Software Engineer"])
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_a_whole_run_whose_fix_round_writes_the_comma_title_again_keeps_the_field(router, db, registry, plan, opening):
+    """A whole run: the first draft copies the post's comma title, and its fix round writes the summary again with the
+    post's comma title or its plain role, while the headline (and in Plan A the current job's title) already holds the
+    field's title. The run ends with one title on the line under the name and at the start of the summary."""
+    profile = taylor(["Senior Software Engineer, Full Stack", "Software Engineer, Payments", "Junior Developer"])
+    for company in profile.companies:
+        company.bullets = [f"Built the {company.name} order screens in TypeScript for 300 stores."]
+    router.overrides["demo-concise"] = CommaFixRound(FakeClient(registry.get("demo-concise")), opening)
+    result = asyncio.run(tailor.run_tailor(router, db, profile=profile, profile_id=None, jd=COMMA_POST,
+                                           model_id="demo-concise", save=False, plan=plan, time_limit=0))
+    assert result.status == "ok" and result.retries == 1, result.error
+    resume = result.resume
+    assert resume.headline == "Senior Full-Stack Engineer"
+    assert resume.summary == "Senior Full-Stack Engineer" + FIXED_REST
+    titles = [exp.job_title for exp in resume.experience]
+    assert titles == (["Senior Full-Stack Engineer", "Full-Stack Engineer", "Junior Full-Stack Engineer"] if plan == "A"
+                      else [company.job_title for company in profile.companies])
+
+
 # ------------------------------------------------------------------ the rewrite pass and the admin's note
 FIVE_LINES = ("Senior Data Engineer with 10+ years of experience building ETL pipelines and Airflow workflows for "
               "product and operations organizations in logistics, retail and healthcare. Built ETL pipelines in Python "
@@ -663,11 +944,26 @@ def test_the_readme_says_the_opening_follows_the_post_and_comma_titles_keep_thei
         'for a plain "Software Engineer" job, the kind of work the post asks for most',
         "It names the kind of system, not the tools: the second sentence names the tools.",
         "When that work began later in your career, your years in it come first",
-        ('On that line and in the summary, a title with a comma keeps its field: "Software Engineer, Backend" gives '
-         '"Backend Engineer", and "Senior Software Engineer, Full Stack" gives "Senior Full-Stack Engineer".'),
-        'A team after the comma is left out: "Software Engineer, Payments" gives "Software Engineer".',
+        ('If those years cannot be given, it says "now building ..." ("10+ years of experience, now building LLM '
+         'agents"), so your total years never read as years in that work.'),
+        ('The app asks you to confirm it, and if it does not hold, to remove it and write "now" before what you '
+         'build.'),
+        ('On that line and in the summary, a "Software Engineer" or "Software Developer" title with a backend, '
+         'front-end, full-stack, mobile, iOS or Android field after a comma keeps that field: "Software Engineer, '
+         'Backend" gives "Backend Engineer", and "Senior Software Engineer, Full Stack" gives "Senior Full-Stack '
+         'Engineer".'),
+        ('Anything else after the comma, such as a team or another field, is left out: "Software Engineer, Payments" '
+         'and "Software Engineer, Data" both give "Software Engineer".'),
         "In Plan B, your own job titles below stay exactly as your resume writes them.",
     ):
         assert phrase in readme, phrase
-    assert ("The first says your title and your years (computed from your dates), and, when the post's main kind of "
-            "work began later in your career, your years in that work.") not in readme
+    for gone in (("The first says your title and your years (computed from your dates), and, when the post's main kind "
+                  "of work began later in your career, your years in that work."),
+                 "a title with a comma keeps its field", "A team after the comma is left out"):
+        assert gone not in readme, gone
+    # what the README says the app does
+    for title, core in (("Software Engineer, Backend", "Backend Engineer"),
+                        ("Senior Software Engineer, Full Stack", "Senior Full-Stack Engineer"),
+                        ("Software Engineer, Payments", "Software Engineer"),
+                        ("Software Engineer, Data", "Software Engineer")):
+        assert validate._title_core(title) == core

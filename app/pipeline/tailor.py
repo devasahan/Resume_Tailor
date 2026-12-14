@@ -410,7 +410,7 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
         "openers": validate.first_bullet_problems(resume, result.plan) if result.metrics_mode == "estimate" else [],
         "unshown": validate.unshown_must_haves(resume, analysis),
         # a figure the notes give whole is theirs
-        "flags": validate.claim_flags(resume, jd_text, allowed, own, result.plan),
+        "flags": validate.claim_flags(resume, jd_text, allowed, own, result.plan, result.prompt_version),
         "certifications": validate.certification_mentions(resume, names),
         "posting": posting_flags(result, backing, language),
         # in hints-only mode, a figure the person gave is theirs to use: it never counts toward the density

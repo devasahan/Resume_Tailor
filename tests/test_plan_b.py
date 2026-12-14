@@ -428,13 +428,14 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # check in the system prompt, and the specialties line of the fix round (the same in both plans:
 # tests/test_stronger_summary.py), with the review's fixes to the SUMMARY rule, step 4 and the CERTIFICATIONS rules;
 # then with prompt v53, the only change since: the SUMMARY rule's (1), whose first sentence always says what the
-# candidate builds, and step 4's check of it (the same in both plans: tests/test_summary_opening.py). The user prompt
-# and the fix round's are unchanged.
+# candidate builds or does (with "now" before it when the post's area started later and no area figure fits), and
+# step 4's check of it (the same in both plans: tests/test_summary_opening.py). The user prompt and the fix round's
+# are unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "95f077b6b8e5d413", ("estimate", "us", False): "8bcefe45f73e6c45",
-    ("estimate", "eu", True): "d5faa7cbb7103a3d", ("estimate", "eu", False): "e4bf5f8dec2d896a",
-    ("hints_only", "us", True): "88080dc54e4f5a0d", ("hints_only", "us", False): "8e824a76f0566204",
-    ("hints_only", "eu", True): "47b4f3d025c732c2", ("hints_only", "eu", False): "56b3e65d57c9776a",
+    ("estimate", "us", True): "3467e4b1f4f6d50f", ("estimate", "us", False): "c22dc5f123da459f",
+    ("estimate", "eu", True): "f3ffb641837bfe6e", ("estimate", "eu", False): "3ee0ae9aef3c61e4",
+    ("hints_only", "us", True): "ab3c1db37345109f", ("hints_only", "us", False): "9a1f8798dcb3ac21",
+    ("hints_only", "eu", True): "29625f08c050419c", ("hints_only", "eu", False): "fd349a42cb32a245",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "df5b12b9a46fba3c"
 SAMPLE_JOBS = [

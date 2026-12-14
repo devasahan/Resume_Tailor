@@ -383,7 +383,7 @@ def test_the_years_in_the_area_are_marked_for_the_person_to_confirm():
 
     assert notes(LISTED) == [("info", ("'6+ years' counts your time at Bluefin Commerce (Jun 2020) and every job "
                                        "after it. Keep it only if you did this work there from the start and in every "
-                                       "job since. If not, keep only your total years."))]
+                                       'job since. If not, remove it and write "now" before what you build.'))]
     assert notes(LISTED.replace(" and 6+ years", "")) == []
     assert validate.listed_years(f"\n{FACTS}") == {"3": "Northwind Labs (Mar 2023)", "6": "Bluefin Commerce (Jun 2020)"}
     braces = facts.candidate_facts(jobs_of([("Northwind Labs", "Mar 2023", "Present"),
@@ -791,7 +791,8 @@ def test_the_plan_b_demo_gives_the_years_in_the_area_its_own_titles_show(router,
     assert not any(f"'{area[:-6]}'" in reason or f"'{total[:-6]}'" in reason for reason in reasons), reasons
     assert [f.reason for f in plan_b.flags if f.section == "summary" and f.level == "info"] == [(
         f"'{area}' counts your time at Bluefin Commerce (Jun 2019) and every job after it. Keep it only if you did "
-        "this work there from the start and in every job since. If not, keep only your total years.")]
+        'this work there from the start and in every job since. If not, remove it and write "now" before what you '
+        "build.")]
     plan_a = demo_run(router, db, "A", jobs)
     assert plan_a.resume.summary.startswith(f"Senior Data Engineer with {total} of experience building ")
     assert not [f for f in plan_a.flags if f.section == "summary" and f.level == "info"]
@@ -861,7 +862,7 @@ def test_the_readme_says_the_new_summary_and_title_line():
         "The summary is 3 sentences of 45-60 words (four lines at most), written for this post, with no \"I\".",
         "It also gives the years since each job started.",
         ("It uses the second number only when you did that work from the start of that job and in every job since, "
-         "and when it is at least the years the post asks for. The app asks you to confirm it."),
+         "and when it is at least the years the post asks for. The app asks you to confirm it"),
         "The second shows the post's most important skills as work you did with your own hands",
         "The third gives your biggest number",
         "it names at most 5 tools in one sentence and 10 in all, always inside what you did.",

@@ -1868,7 +1868,9 @@ def role_level_fixes(resume: Resume, analysis: JDAnalysis, plan: str = "A") -> l
     for an 'AI Developer II' post, as general_role_fixes writes it). Changes the resume in place and returns a note per
     changed field, which quotes what the field reads once same_title, next in build(), has put the current title under
     the name and at the start of a summary that opens with its words, else the form of the role it held. In Plan B
-    (`plan`) the headline is the post's role, never the person's title (same_headline): the note quotes that role."""
+    (`plan`) the headline is the post's role, never the person's title (same_headline): the note quotes that role, as
+    same_headline prints it when it is a software field's title ('Backend Engineer' for 'Software Engineer, Backend',
+    also in an opening that names it as the generic role: _plain_role_opening)."""
     match = _ROLE_LEVEL.match(analysis.target_role.strip())
     job = current_job(resume)
     if not match or job is None:
@@ -1876,9 +1878,9 @@ def role_level_fixes(resume: Resume, analysis: JDAnalysis, plan: str = "A") -> l
     role, level = match.group("role"), match.group("level")
     level_pattern = r"\s+".join(map(re.escape, level.split()))
     title = _title_core(job.job_title)  # as same_title shows it: 'Software Engineer II (Backend)' has the level
-    # ... which also takes the place of an opening that says the plain role of a comma title with a software field
-    # ('Software Engineer' of 'Software Engineer, Backend', _opening_as)
-    plain = _title_core(job.job_title, keep_field=False) or title
+    # ... which also takes the place of an opening that names a software field's title as the generic role
+    # ('Software Engineer' or 'Software Engineer, Backend' for 'Backend Engineer', _opening_as)
+    plain = _plain_role_opening(title) if title else None
     if re.search(rf"(?<![\w-]){level_pattern}$", title, re.IGNORECASE):
         return []  # the candidate's current title really has this level
     forms = list(dict.fromkeys([role, usual_title(role)]))  # 'AI Developer' and 'AI Engineer'
@@ -1893,12 +1895,18 @@ def role_level_fixes(resume: Resume, analysis: JDAnalysis, plan: str = "A") -> l
         if fixed != text:
             setattr(resume, field, fixed)
             first = phrase.search(text)
-            opening = (_title_opening(title).match(fixed) or _title_opening(plain).match(fixed)) if title else None
+            opening = (_title_opening(title).match(fixed) or (plain.match(fixed) if plain else None)) if title else None
             held = next((form for form, words in zip(forms, patterns)
                          if re.fullmatch(words, first.group(1), re.IGNORECASE)), role)
             # the headline becomes the title, and so does an opening that holds the first level taken out
             opens = field == "headline" or (opening and first.start() < opening.end())
             said = title if plan != "B" and title and opens else held
+            shown = _title_core(resume.headline) if plan == "B" else ""
+            role_opening = _plain_role_opening(shown) if shown else None
+            if role_opening is not None:  # Plan B, a software field's title: as same_headline prints it
+                at = _title_opening(shown).match(fixed) or role_opening.match(fixed)
+                if field == "headline" or (at and first.start() < at.end()):
+                    said = shown
             notes.append(f"{field.title()}: wrote '{said}' instead of the posting's level '{analysis.target_role}', "
                          "which is not your title.")
     return notes
@@ -2230,10 +2238,16 @@ def rule_language(resume: Resume, analysis: JDAnalysis | None, jd: str = "", hin
 FULL_SKILL_ROWS = 43  # prompt v43: 3 skills rows that each fill one line, about 24 items (21-27)
 FULLER_SUMMARY = 45  # prompt v45: a summary of 3 sentences, 45-60 words in at most 4 lines
 # prompt v52 (the owner's model): the summary's 3 sentences are the role with its years, the post's must-haves as
-# hands-on work, and the strongest figure with the post's other areas; 4 short areas after the title. Prompt v53 has
-# the first sentence always say what the candidate builds; no check changed with it, so a v53 run is checked as a v52
-# one (made_since)
+# hands-on work, and the strongest figure with the post's other areas; 4 short areas after the title. A v53 run is
+# checked as a v52 one (made_since), but for the two notes below
 STRONGER_SUMMARY = 52
+# prompt v53: the first sentence always says what the candidate builds, with "now" before it when the post's area
+# started later and no area figure fits; the note on an area figure (claim_flags) asks for that "now" when the figure
+# does not hold, and a run made before keeps its note ('keep only your total years')
+ALWAYS_BUILDS = 53
+# prompt v53: a generic software role's comma field is part of its title ('Backend Engineer' for 'Software Engineer,
+# Backend'); a Plan B run made before has its headline flag read both titles without it, as it was checked then
+COMMA_FIELD_TITLES = 53
 
 
 def made_since(prompt_version: str | None, version: int) -> bool:
@@ -3214,6 +3228,17 @@ _GENERIC_ROLE = re.compile(r"software\s+(?P<noun>engineer|developer)", re.IGNORE
 _LEVEL_PART = re.compile(rf"\s*(?:{_LEVEL_WORD}|{_LEVEL_NAMES}|[1-5])\s*", re.IGNORECASE)
 
 
+def _comma_field_words(text: str) -> list[str]:
+    """The words of a software field a generic role may name after its comma (_COMMA_FIELDS), in any spelling ('Back
+    End', 'back-end', 'Backend': ['Back', 'End'], ['back', 'end'], ['Backend']); [] for anything else ('Payments',
+    'Backend Systems')."""
+    words = re.split(r"[\s-]+", text.strip())
+    field = "".join(words).lower()
+    if field not in _COMMA_FIELDS or (len(words) > 1 and " ".join(words).lower() != _JOINED_FIELDS.get(field)):
+        return []
+    return words
+
+
 def _comma_field_title(role: str, rest: str) -> str:
     """The title of a software field written after the comma of a generic software role, with that role's levels and
     noun (the owner's choice, prompt v53): 'Software Engineer' and 'Backend' -> 'Backend Engineer', 'Senior Software
@@ -3224,9 +3249,8 @@ def _comma_field_title(role: str, rest: str) -> str:
     ('Backend Systems') or another role before the comma ('Data Engineer', 'Mobile Software Engineer')."""
     parts = [part.strip() for part in rest.split(",") if not _LEVEL_PART.fullmatch(part)]
     after = _ROLE_LEVEL.match(parts[0]) if len(parts) == 1 else None  # 'Backend II'
-    words = re.split(r"[\s-]+", after.group("role") if after else parts[0]) if len(parts) == 1 else []
-    field = "".join(words).lower()
-    if field not in _COMMA_FIELDS or (len(words) > 1 and " ".join(words).lower() != _JOINED_FIELDS.get(field)):
+    words = _comma_field_words(after.group("role") if after else parts[0]) if len(parts) == 1 else []
+    if not words:
         return ""
     role = " ".join(role.split())
     lead = _LEADING_LEVEL.match(role)
@@ -3238,6 +3262,30 @@ def _comma_field_title(role: str, rest: str) -> str:
     number = trail or after
     level = f" {number.group('level')}" if number else ""
     return f"{lead.group(0) if lead else ''}{'-'.join(words)} {generic.group('noun')}{level}"
+
+
+# A software field's own title ('Senior Full-Stack Engineer', 'Backend Engineer II', 'iOS Developer'): what a generic
+# software role with that field after its comma reads as (_comma_field_title)
+_FIELD_TITLE = re.compile(rf"(?P<lead>(?:{_LEVEL_WORD}\s+)*)(?P<field>\S.*?)\s+(?P<noun>engineer|developer)"
+                          rf"(?P<level>\s+(?:{_LEVEL_NAMES}|[1-5]))?", re.IGNORECASE)
+
+
+def _plain_role_opening(title: str) -> re.Pattern | None:
+    """For a software field's own title, an opening that names it as the generic software role, with the field after
+    a comma in any spelling or without it, any level and an article or not ('Senior Software Engineer, Back End',
+    'Sr. Software Engineer', 'A software engineer, backend' for 'Senior Backend Engineer'), as same_title turns it into
+    the title; None for any other title. The generic role alone counts only before 'with', a full stop or the end, as
+    the SUMMARY rule's opening writes it: anything else after it stays as it is ('Software Engineer, Payments with
+    ...' names a team; 'Software Engineer (Backend) with ...' would read 'Backend Engineer (Backend)')."""
+    match = _FIELD_TITLE.fullmatch(" ".join(title.split()))
+    if not match or not _comma_field_words(match.group("field")):
+        return None
+    role, field = _title_words_pattern(f"Software {match.group('noun')}"), _title_words_pattern(match.group("field"))
+    # after the role and its level: the field after a comma when it is the whole part (before 'with', punctuation, a
+    # bracket, which stays, or the end), else nothing more before 'with', ', with', a full stop or the end
+    after = (rf"{_TITLE_LEVEL_AFTER}(?:\s*,\s*{field}{_TITLE_LEVEL_AFTER}(?=\s+with\b|\s*[,.;:(]|\s*$)"
+             rf"|(?=\s*,?\s+with\b|\s*[.;]|\s*$))")
+    return re.compile(rf"^(\s*)(?:an?\s+)?(?:{_LEVEL_WORD}\s+)*{role}{after}(?![\w-])", re.IGNORECASE)
 
 
 def _role_core(title: str) -> str:
@@ -3283,8 +3331,8 @@ def _title_core(title: str, keep_field: bool = True) -> str:
     II, Platform' -> 'Platform Engineer II', 'Vice President, Engineering' -> 'Vice President of Engineering'), and a
     generic software role takes the software field after it (_comma_field_title: 'Senior Software Engineer, Full Stack
     (Payments Platform)' -> 'Senior Full-Stack Engineer', 'Software Engineer II, Backend' -> 'Backend Engineer II'), or
-    with `keep_field` False keeps only itself ('Senior Software Engineer': the plain role, which the summary's opening
-    may still say, _opening_as)."""
+    with `keep_field` False keeps only itself ('Senior Software Engineer': the plain role, as a run made before prompt
+    v53 read it, headline_flag)."""
     text = (title or "").strip()
     found = _LEVEL_AFTER_ROLE.search(text)  # before the parts after the role go: 'Software Engineer - II' keeps its II
     if found:
@@ -3342,10 +3390,10 @@ def same_title(resume: Resume) -> None:
     letter case, with or without a level and whatever its hyphens, or with the title as the model wrote it, opens with
     the exact title ('Senior AI platform engineer with 9+ years ...' -> 'Senior AI Platform Engineer with 9+ years ...';
     'AI Platform Engineer with ...' -> 'Senior AI Platform Engineer with ...'; 'Senior manager, customer success with
-    ...' -> 'Senior Customer Success Manager with ...'; for a comma title that keeps its software field, also its plain
-    role: 'Senior Software Engineer with ...' -> 'Senior Full-Stack Engineer with ...', see _opening_as). A summary
-    that opens with anything else is left alone. With no job, the headline stays the role's short name
-    (short_role_headline, before). Changes the resume in place."""
+    ...' -> 'Senior Customer Success Manager with ...'; for a software field's title, also the generic role with that
+    field after a comma or without it: 'Senior Software Engineer with ...' -> 'Senior Full-Stack Engineer with ...',
+    see _opening_as). A summary that opens with anything else is left alone. With no job, the headline stays the role's
+    short name (short_role_headline, before). Changes the resume in place."""
     job = current_job(resume)
     written = job.job_title.strip() if job else ""
     title = _title_core(written)
@@ -3359,20 +3407,20 @@ def _opening_as(title: str, written: str, summary: str) -> str:
     """The summary opening with `title`, which _title_core reads in `written` (a job title or a headline as the model
     wrote it), in place of an opening that is `written` itself (_written_opening: 'Senior manager, customer success
     with ...' -> 'Senior Customer Success Manager with ...') or the title's words in any letter case, with or without a
-    level and whatever their hyphens (_title_opening: 'Senior AI platform engineer with ...'). When `written` is a
-    generic software role with a software field after its comma (_comma_field_title), so is an opening of that title
-    without its brackets ('Senior Software Engineer, Full Stack with ...') or of its plain role ('Senior Software
-    Engineer with ...' -> 'Senior Full-Stack Engineer with ...'), so the headline and the opening always match.
-    Anything else stays as it is."""
+    level and whatever their hyphens (_title_opening: 'Senior AI platform engineer with ...'). When `title` is a
+    software field's own title, so is an opening that names it as the generic software role, with the field after a
+    comma in any spelling or without it, whatever `written` is (_plain_role_opening: 'Senior Software Engineer, Full
+    Stack with ...', 'Senior Software Engineer with ...' -> 'Senior Full-Stack Engineer with ...'; a fix round's draft
+    already holds the title), so the headline and the opening always match. Anything else stays as it is."""
     written = written.strip()
     if title != written:  # the summary may open with the title as written: 'Senior manager, customer success'
         summary = _written_opening(written, title, summary)
-    plain = _title_core(written, keep_field=False)
-    if plain and plain != _title_core(written):  # the field after the comma is in the title, not in the plain role
+    plain = _plain_role_opening(title)
+    if plain is not None:  # a software field's title: also its generic role, whatever `written` is (a fix round)
         bare = re.sub(r"\s*\([^)]*\)", "", _AFTER_ROLE.sub("", written))
         if bare != written:  # 'Senior Software Engineer, Full Stack' of '..., Full Stack (Payments Platform)'
             summary = _written_opening(bare, title, summary)
-        summary = _title_opening(plain).sub(lambda match: match.group(1) + title, summary, count=1)
+        summary = plain.sub(lambda match: match.group(1) + title, summary, count=1)
     return _title_opening(title).sub(lambda match: match.group(1) + title, summary, count=1)
 
 
@@ -4025,7 +4073,8 @@ def _quoted(items: list[str]) -> str:
     return " and ".join(quoted) if len(quoted) <= 2 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
 
 
-def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str = "A") -> list[Flag]:
+def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str = "A",
+                prompt_version: str | None = None) -> list[Flag]:
     """Things the user did not provide and should confirm before sending the resume. A figure is theirs when their
     hints (with the computed facts) give it whole, however the resume writes it (_persons_figures). `notes`: the
     person's project notes as the model reads them (project_notes): the skills they name are the person's own, and so
@@ -4037,7 +4086,10 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
     summary, as the years it names ('7+ years building data platforms': listed_years), and the person is asked to
     confirm it: it counts from that job's start, so it holds only when that job did this work from its start and every
     later job did too (the model judges that from the job titles, in Plan A its own suggestions). The employers that
-    line names never make a skill theirs ('Spark' for a job at Northwind Spark)."""
+    line names never make a skill theirs ('Spark' for a job at Northwind Spark). `prompt_version`: the run's (None: a
+    new run), read as it was checked then: where an area figure does not hold, a run made since prompt v53 is told to
+    write "now" before what the person builds (ALWAYS_BUILDS), an older one to keep only the total years; and the
+    headline flag reads the titles that run's way (headline_flag)."""
     flags: list[Flag] = []
     persons, own = _persons_figures(hints), note_figures(notes)  # their 'seven' is a '7', '40 percent' a '40%'
     listed = listed_years(hints)
@@ -4060,12 +4112,15 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
 
     check_numbers("headline", resume.headline)
     if plan == "B":
-        flags += headline_flag(resume)
+        flags += headline_flag(resume, prompt_version)  # `prompt_version`: the run's (None: a new run)
     check_numbers("summary", resume.summary, read=without_listed_years(resume.summary, listed))
+    # if the figure does not hold, the total years alone before what is built would read as years in that work
+    instead = ('remove it and write "now" before what you build' if made_since(prompt_version, ALWAYS_BUILDS)
+               else "keep only your total years")
     for figure in dict.fromkeys(m.group(1) for m in _YEARS_SAID.finditer(resume.summary) if m.group(1) in listed):
         flags.append(Flag(section="summary", text=resume.summary, level="info", reason=(
             f"'{figure}+ years' counts your time at {listed[figure]} and every job after it. Keep it only if you did "
-            "this work there from the start and in every job since. If not, keep only your total years.")))
+            f"this work there from the start and in every job since. If not, {instead}.")))
     for exp in resume.experience:
         company = resume.profile.companies[exp.company_index].name
         if plan != "B":
@@ -4180,16 +4235,24 @@ def letter_title(resume: Resume, plan: str = "A") -> str:
     return job.job_title if job is not None and job.job_title.strip() else resume.headline
 
 
-def headline_flag(resume: Resume) -> list[Flag]:
+def headline_flag(resume: Resume, prompt_version: str | None = None) -> list[Flag]:
     """Plan B: a flag on the line under the name when it says another role than the current job's own title (the
     post's role at the post's level, same_headline): the person keeps it only if it fairly describes them. Their own
-    comma title is their role with its software field or without it (_title_core: 'Backend Engineer' or 'Software
-    Engineer' for 'Software Engineer, Backend')."""
+    title is read as clean_text writes the resume's text, so an en dash is a dash ('Software Engineer, Backend –
+    Payments'), and a comma title is their role with its software field or without it (_title_core: 'Backend Engineer'
+    or 'Software Engineer' for 'Software Engineer, Backend'). A run made before prompt v53 (COMMA_FIELD_TITLES) is
+    checked as it was then: both titles as written, without a comma's field."""
     job = current_job(resume)
     if job is None or not job.job_title.strip() or not resume.headline.strip():
         return []
-    own = {_title_core(job.job_title).casefold(), _title_core(job.job_title, keep_field=False).casefold()}
-    if _title_core(resume.headline).casefold() in own:
+    if made_since(prompt_version, COMMA_FIELD_TITLES):
+        written = clean_text(job.job_title)
+        own = {_title_core(written).casefold(), _title_core(written, keep_field=False).casefold()}
+        shown = _title_core(resume.headline).casefold()
+    else:
+        own = {_title_core(job.job_title, keep_field=False).casefold()}
+        shown = _title_core(resume.headline, keep_field=False).casefold()
+    if shown in own:
         return []
     return [Flag(section="headline", text=resume.headline, level="verify",
                  reason=f"The line under your name says '{resume.headline}', the post's role; your current title is "
@@ -4207,11 +4270,11 @@ def same_headline(resume: Resume, written: str = "") -> None:
     """Plan B: the summary's first words read as the line under the name (the post's role, HEADLINE): the headline
     becomes its title as _title_core shows it ('Senior Full-Stack Engineer' for 'Senior Software Engineer, Full Stack'),
     and a summary that opens with the headline's words, in any letter case, with or without a level, or with the
-    headline as it was ('Senior Software Engineer, Full Stack with ...'; for a comma title that keeps its software
-    field, also its plain role: 'Senior Software Engineer with ...'), opens with that title, as same_title does
-    (_opening_as). `written`: the headline as the model wrote it, whose level comes back when general_role_fixes left
-    only the common title ('Senior Voice AI Engineer' -> 'AI Engineer' -> 'Senior AI Engineer'). The job titles stay the
-    person's own. Changes the resume in place."""
+    headline as it was ('Senior Software Engineer, Full Stack with ...'; for a software field's title, also the generic
+    role with that field after a comma or without it: 'Senior Software Engineer with ...'), opens with that title, as
+    same_title does (_opening_as). `written`: the headline as the model wrote it, whose level comes back when
+    general_role_fixes left only the common title ('Senior Voice AI Engineer' -> 'AI Engineer' -> 'Senior AI Engineer').
+    The job titles stay the person's own. Changes the resume in place."""
     shown = resume.headline.strip()
     title = _title_core(shown)
     lead = _LEADING_LEVEL.match(_title_core(written))
