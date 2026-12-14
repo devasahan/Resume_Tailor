@@ -290,8 +290,9 @@ function certificationsBox(r) {
 }
 
 // The Upload certificates button: the server reads the files with the Base-resume reader in Settings (at most 10, each
-// on its own) and answers with the lines to ADD to the box, as the box writes them, and a note for each file that gave
-// none. Nothing is saved: the filled box is unsaved text, as typed text is (load() keeps it), until Save
+// on its own) and answers with the lines to ADD to the box, as the box writes them, the links of lines the box holds
+// without one (each added at the end of its line, unless the person changed that line meanwhile), and a note for each
+// file that gave none. Nothing is saved: the filled box is unsaved text, as typed text is (load() keeps it), until Save
 // certifications. The card may be drawn again while the files are read (another upload finished), so the answer goes
 // to the box on the page now. A card drawn meanwhile still shows 'Reading…', with its button off.
 const readingCertificates = new Set();  // the resumes (ids) whose certificate files are being read now
@@ -315,9 +316,15 @@ async function readCertificates(id, files) {
   try {
     const data = await api(`/api/resumes/${id}/certifications/read`, { method: 'POST', form });
     card = parts() || card;
-    if (data.lines.length) {
-      const kept = card.area.value.trimEnd();
-      card.area.value = (kept ? kept + '\n' : '') + data.lines.join('\n');
+    const links = data.links || [];
+    if (data.lines.length || links.length) {
+      const rows = card.area.value.split('\n');
+      links.forEach(({ line, url }) => {  // a line the box holds without its link: the link at its end
+        const at = rows.indexOf(line);
+        if (at !== -1) rows[at] = `${rows[at].trimEnd()} | ${url}`;
+      });
+      const kept = rows.join('\n').trimEnd();
+      card.area.value = kept && data.lines.length ? `${kept}\n${data.lines.join('\n')}` : kept || data.lines.join('\n');
       const count = card.area.value.split('\n').filter(line => line.trim()).length;
       card.area.rows = Math.min(12, Math.max(4, count + 1));
     }

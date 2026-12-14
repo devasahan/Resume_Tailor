@@ -11,7 +11,8 @@ own files and the owner's resume print them) is read as that address (linked_pag
 address, so the readers find it there. A linked word of a sentence ('on GitHub, now used by 12 teams') stays a word.
 A certificate upload reads every web link of its files (certificate_link_text, linked_page's certificate mode): more
 words stand for their link there ('Link', 'View', 'Show credential'), and other linked text (a certification's name)
-keeps its words, with its address at the end of its line, as the Certifications box reads a link.
+keeps its words, with its address at the end of its line, as the Certifications box reads a link (never a company's
+home page or LinkedIn page: credential_address).
 """
 from __future__ import annotations
 
@@ -145,19 +146,25 @@ def _item_word(before: str, after: str) -> bool:
 
 # ------------------------------------------------------------------ a certificate file's links
 # The words a certificate file prints in place of the link to check a certification: LINK_WORDS' 'Verify', 'Credential'
-# and 'Badge', and the 'Link', 'View', 'Show credential' (LinkedIn's) and others that lists print. A certificate upload
-# reads each as its address (certificate_word_link). Kept without spaces, as a PDF's letters read ('Showcredential').
+# and 'Badge', and the 'Link', 'View', 'Show credential' (LinkedIn's) and others that lists print ('View badge', 'Verify
+# credential', 'Badge URL', 'Verify here', 'Click here'). A certificate upload reads each as its address
+# (certificate_word_link). Kept without spaces, as a PDF's letters read ('Showcredential').
 CERTIFICATE_LINK_WORDS = frozenset({
     "verify", "credential", "badge", "link", "view", "here", "showcredential", "seecredential", "viewcredential",
-    "credentialurl", "credentiallink", "certificate", "viewcertificate", "verifycertificate", "credly", "badgelink"})
+    "credentialurl", "credentiallink", "certificate", "viewcertificate", "verifycertificate", "credly", "badgelink",
+    "verification", "validate", "validation", "url", "viewbadge", "seebadge", "openbadge", "verifybadge",
+    "verifycredential", "credlybadge", "viewoncredly", "badgeurl", "verificationlink", "verificationurl",
+    "certificatelink", "certificateurl", "certificationlink", "certificationurl", "verifyhere", "clickhere",
+    "clicktoverify", "clickheretoverify"})
 MAX_FIELD_CHARS = 1_000  # characters of a Word field code read: a HYPERLINK's address (300 at most) and its tip fit
 MAX_FIELD_DEPTH = 8  # Word fields inside fields followed: Word nests a few, a crafted file thousands
 SIDE_CHARS = 128  # characters of a Word line read on each side of a link word (_item_word): the word or mark beside it
 
 
 def _link_key(text: str) -> str:
-    """A linked text as CERTIFICATE_LINK_WORDS and LINK_WORDS hold it: no spaces, small letters, no colon at its end."""
-    return re.sub(r"\s+", "", text).rstrip(":").lower()
+    """A linked text as CERTIFICATE_LINK_WORDS and LINK_WORDS hold it: no spaces, small letters, no colon or arrow at
+    its end ('Show credential ↗')."""
+    return re.sub(r"\s+", "", text).rstrip(":↗→»›").lower()
 
 
 def web_address(address: str) -> str:
@@ -166,6 +173,25 @@ def web_address(address: str) -> str:
     be (MAX_JOINED_LINK, 300 characters), so Save certifications keeps it; "" for any other."""
     address = (address or "").strip()
     return certification_url(address) if len(address) <= MAX_JOINED_LINK else ""
+
+
+def credential_address(address: str) -> str:
+    """web_address of the link behind a certificate file's clickable text that stands for no link word (a
+    certification's name, an issuer), or "" for a page that is never a certification's own: a site's home page (no
+    path, no query: 'https://aws.amazon.com/'), or a LinkedIn page other than a LinkedIn Learning certificate's (a
+    company's, a school's or a person's page: LinkedIn's Licenses & certifications pasted into Word may link each
+    entry's text to its issuer's company page)."""
+    kept = web_address(address)
+    try:
+        parts = urlsplit(web_link(kept)) if kept else None
+    except ValueError:  # a broken address: no link
+        return ""
+    if parts is None or not parts.path.strip("/") and not parts.query:
+        return ""
+    host = (parts.hostname or "").lower()
+    if host == "linkedin.com" or host.endswith(".linkedin.com"):
+        return kept if parts.path.lower().startswith("/learning/") else ""
+    return kept
 
 
 def certificate_word_link(text: str, address: str) -> str:
@@ -187,8 +213,11 @@ def site_word(text: str) -> bool:
 
 def shows_address(text: str, address: str) -> bool:
     """True when a link's text is a web address (take_link), or a part of its own address (one a narrow page wraps
-    onto two lines): the text shows the link, so nothing is added for it."""
+    onto two lines): the text shows the link, so nothing is added for it. An address cut short ('https://www.credly.com
+    /badges/0000…') shows none: its whole address is added."""
     bare = re.sub(r"\s+", "", text).lower()
+    if bare.endswith(("…", "...")):
+        return False
     return bool(take_link(text.strip())[0]) or (len(bare) >= 8 and bare in address.lower())
 
 
@@ -205,6 +234,9 @@ _HYPERLINK_CODE = re.compile(r'\s*(?i:hyperlink)(?:\s+(?:"[^"]*"|[^\s"]+))*\s*')
 _W_R, _W_HYPERLINK, _W_FIELD, _W_INSTR = qn("w:r"), qn("w:hyperlink"), qn("w:fldSimple"), qn("w:instr")
 _W_FIELD_CHAR, _W_FIELD_TYPE, _W_INSTRUCTION = qn("w:fldChar"), qn("w:fldCharType"), qn("w:instrText")
 _RUN_TEXT = frozenset(qn(tag) for tag in ("w:br", "w:cr", "w:noBreakHyphen", "w:ptab", "w:t", "w:tab"))  # CT_R.text's
+# What holds runs inside a paragraph: a content control (Word's certificate templates fill one in), a smart tag, custom
+# XML, a tracked insertion
+_W_CONTENT = frozenset(qn(tag) for tag in ("w:sdt", "w:sdtContent", "w:smartTag", "w:customXml", "w:ins"))
 
 
 def field_link(instruction: str) -> str | None:
@@ -238,23 +270,38 @@ def has_web_link(p) -> bool:
     return bool(re.search(r"(?i)\bhyperlink\b", codes))
 
 
-def _link_pieces(paragraph: Paragraph) -> list[list[str]]:
+def _content(element, depth: int = 0) -> list:
+    """A Word paragraph's children in order, the children of each that holds runs (_W_CONTENT: a content control, a
+    tracked insertion) read in its place, MAX_FIELD_DEPTH deep (a crafted file nests them thousands deep)."""
+    children: list = []
+    for child in element.iterchildren():
+        if child.tag in _W_CONTENT and depth < MAX_FIELD_DEPTH:
+            children += _content(child, depth + 1)
+        else:
+            children.append(child)
+    return children
+
+
+def _link_pieces(paragraph: Paragraph, deep: bool = False) -> list[list[str]]:
     """A Word paragraph's text in pieces, each [its text, the address it links to ("" for none)], in order: its runs
     (as paragraph.text reads them), its hyperlinks, and the text of its HYPERLINK field codes: a w:fldSimple's, which
     paragraph.text leaves out, and the runs between a field's w:fldChar 'separate' and 'end' (its code is in the
-    w:instrText runs before). Next pieces with the same address are one ('Show ' and 'credential' in two runs). Fields
-    are followed MAX_FIELD_DEPTH deep, and MAX_FIELD_CHARS of their code are read."""
-    pieces: list[list[str]] = []
+    w:instrText runs before). Next pieces with the same address are one ('Show ' and 'credential' in two runs), their
+    texts joined once at the end (a crafted paragraph of 80,000 texts took 26 seconds when each was added to the text
+    before it). Fields are followed MAX_FIELD_DEPTH deep, and MAX_FIELD_CHARS of their code are read. A text box's
+    line (`deep`) also gives the runs in its content controls and tracked insertions (_content) and the text of its
+    other fields (a date), as every text of such a line was read before its links were."""
+    pieces: list[tuple[list[str], str]] = []  # each piece's texts and its address
     fields: list[list] = []  # the open w:fldChar fields, innermost last: [its code, its address once read, else None]
     deeper = 0  # fields opened past MAX_FIELD_DEPTH: closed before the others
 
     def add(text: str, address: str) -> None:
         if pieces and pieces[-1][1] == address:
-            pieces[-1][0] += text
+            pieces[-1][0].append(text)
         else:
-            pieces.append([text, address])
+            pieces.append(([text], address))
 
-    for child in paragraph._p.iterchildren():
+    for child in _content(paragraph._p) if deep else paragraph._p.iterchildren():
         if child.tag == _W_HYPERLINK:
             try:
                 address = Hyperlink(child, paragraph).url
@@ -262,9 +309,9 @@ def _link_pieces(paragraph: Paragraph) -> list[list[str]]:
                 address = ""
             add(child.text, address)
         elif child.tag == _W_FIELD:
-            address = field_link(child.get(_W_INSTR) or "")
-            if address is not None:
-                add("".join(run.text for run in child.iterchildren(_W_R)), address)
+            address = field_link(child.get(_W_INSTR) or "")  # None for another field (a date, a page number)
+            if address is not None or deep:
+                add("".join(run.text for run in child.iterchildren(_W_R)), address or "")
         elif child.tag == _W_R:
             for node in child.iterchildren():
                 if node.tag in _RUN_TEXT:
@@ -284,20 +331,24 @@ def _link_pieces(paragraph: Paragraph) -> list[list[str]]:
                         deeper -= 1
                     elif kind == "end" and fields:
                         fields.pop()
-    return pieces
+    return [["".join(texts), address] for texts, address in pieces]
 
 
-def certificate_link_text(paragraph: Paragraph, budget: LinkBudget) -> tuple[str, list[tuple[int, str]]]:
+def certificate_link_text(paragraph: Paragraph, budget: LinkBudget,
+                          deep: bool = False) -> tuple[str, list[tuple[int, str]]]:
     """A certificate file's Word paragraph, read for every web link: (its text, as paragraph.text with the text of
     its HYPERLINK field codes kept and each word that stands for its link read as the address: certificate_word_link,
-    when it is an item of its line, never a word of a sentence (_item_word); and for each other linked text, in
+    when it is an item of its line, never a word of a sentence (_item_word); a label word alone on its line as
+    'Verify: ' and the address, so a certificate's clickable 'Verify' is its link to check it as a printed 'Verify at:
+    ...' is (certificates._check_link), and a list reads it as a link alone; and for each other linked text, in
     order, the place in that text where its words end and its address). An address counts only when web_address
-    keeps it and the text is not the address itself (shows_address). A site's word that is no item ('on GitHub')
+    keeps it, for other linked text only when credential_address does (never an issuer's home page or LinkedIn
+    page), and when the text is not the address itself (shows_address). A site's word that is no item ('on GitHub')
     stays a word, as in a resume. Links past the file's budget are read as their text. A paragraph without a link:
-    paragraph.text."""
+    paragraph.text. A text box's line (`deep`) is read whole (_link_pieces)."""
     if not has_web_link(paragraph._p):
         return paragraph.text, []
-    pieces = _link_pieces(paragraph)
+    pieces = _link_pieces(paragraph, deep)
     whole = "".join(text for text, _address in pieces)
     parts: list[str] = []
     links: list[tuple[int, str]] = []
@@ -308,10 +359,12 @@ def certificate_link_text(paragraph: Paragraph, budget: LinkBudget) -> tuple[str
             budget.left -= 1
             word = certificate_word_link(text, address)
             end = at + len(text)
-            if word and _item_word(whole[max(0, at - SIDE_CHARS):at], whole[end:end + SIDE_CHARS]):
-                shown = word
+            before, after = whole[max(0, at - SIDE_CHARS):at], whole[end:end + SIDE_CHARS]
+            if word and _item_word(before, after):
+                alone = not (before.rpartition("\n")[2].strip() or after.partition("\n")[0].strip())
+                shown = f"Verify: {word}" if alone and _link_key(text) in CERTIFICATE_LINK_WORDS else word
             elif not site_word(text):
-                kept = web_address(address)
+                kept = credential_address(address)
                 if kept and not shows_address(text, kept):
                     links.append((size + len(text.rstrip()), kept))
         parts.append(shown)
@@ -338,9 +391,10 @@ def linked_page(page, certificate: bool = False):
     (_beside), so a page of many links and letters takes little longer to read than its text.
 
     A certificate file's page (`certificate`) reads every web link: the words of CERTIFICATE_LINK_WORDS ('Link',
-    'View', 'Show credential') stand for their address too (certificate_word_link), and any other linked text of up
-    to MAX_LINK_LETTERS letters (a certification's name) keeps its letters, its address added after the last letter
-    of its line (_add_address), after the words are read."""
+    'View', 'Show credential') stand for their address too (certificate_word_link; one alone on its line as 'Verify: '
+    and the address, as certificate_link_text writes it), and any other linked text of up to MAX_LINK_LETTERS letters
+    (a certification's name) keeps its letters, its address added after the last letter of its line (_add_address),
+    after the words are read."""
     try:
         links = [link for link in page.hyperlinks if _WEB.match(link.get("uri") or "")
                  and link["bottom"] - link["top"] <= MAX_WORD_HEIGHT][:MAX_PAGE_LINKS]
@@ -371,8 +425,12 @@ def linked_page(page, certificate: bool = False):
             address = word_link(text, link["uri"]) if under else ""
         else:
             address = certificate_word_link(text, link["uri"]) if under and letters <= MAX_WORD_LETTERS else ""
-        if address and not _item_word(*_beside(bands, middles, under, dropped)):
-            address = ""  # a word of a sentence ('the team website'): read as written
+        if address:
+            before, after = _beside(bands, middles, under, dropped)
+            if not _item_word(before, after):
+                address = ""  # a word of a sentence ('the team website'): read as written
+            elif certificate and not (before.strip() or after.strip()) and _link_key(text) in CERTIFICATE_LINK_WORDS:
+                address = f"Verify: {address}"  # alone on its line: a certificate's link to check it, as in Word
         if address:
             under[0]["text"], under[0]["x1"] = address, max(char["x1"] for char in under)
             dropped |= {id(char) for char in under[1:]}
@@ -391,11 +449,12 @@ def linked_page(page, certificate: bool = False):
 def _add_address(bands: dict[int, list], middles: dict[int, list], under: list, dropped: set[int], added: set[int],
                  uri: str) -> None:
     """A certificate file's linked text that stands for no link word (a certification's name, linked_page): its
-    address (web_address) after the last letter of its line, as ' | ' and the address, unless the text is the
-    address (shows_address), its line has one added already, or the text near it on its line shows a link (a word read
-    as its address, or a link written there; LINE_LETTERS letters on each side, _beside). Its line's last letter is
-    found among the last letters of the bands its own last letter spans."""
-    address = web_address(uri)
+    address (credential_address: never an issuer's home page or LinkedIn page) after the last letter of its line, as
+    ' | ' and the address, unless the text is the address (shows_address), its line has one added already, or the text
+    near it on its line shows a link (a word read as its address, or a link written there; LINE_LETTERS letters on
+    each side, _beside). Its line's last letter is found among the last letters of the bands its own last letter
+    spans."""
+    address = credential_address(uri)
     if not under or not address or shows_address("".join(char["text"] for char in under), address):
         return
     last = max(under, key=lambda char: (int((char["top"] + char["bottom"]) / 2), char["x1"]))
@@ -436,8 +495,8 @@ def _beside(bands: dict[int, list], middles: dict[int, list], under: list, dropp
             out += "  "
         return out
 
-    left = [char for char in line if char["x1"] <= under[0]["x0"] + 0.5][-SIDE_LETTERS:]
-    right = [char for char in line if char["x0"] >= under[-1]["x1"] - 0.5][:SIDE_LETTERS]
+    left = [char for char in line if char["x1"] <= under[0]["x0"] + 0.5][-side:]
+    right = [char for char in line if char["x0"] >= under[-1]["x1"] - 0.5][:side]
     before = text(left, under[0]["x0"])
     after = text(right, right[0]["x0"]) if right else ""
     if right and right[0]["x0"] - under[-1]["x1"] > right[0].get("size", 10) / 2:

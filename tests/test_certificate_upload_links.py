@@ -1,9 +1,9 @@
 """Certificate uploads keep each certification's link (Profile page > Upload certificates): a link on the line under a
 certification, also under the lines LinkedIn puts under a name; a clickable name; a clickable word such as 'Link',
 'View' or 'Show credential'; in a Word file (a hyperlink, or a HYPERLINK field code) or a PDF (a link annotation), in a
-list, a table or a text box. Only a safe web address is read, one link goes to one certification, and the resume
-upload reader, the Certifications box, the files and the prompts read as before. Taylor Quinn, every company, date
-and link here are invented."""
+list, a table or a text box. Only a safe web address is read, never an issuer's own page, a link shared by two
+lines stays on both (as the box keeps it), and the resume upload reader, the Certifications box, the files and the
+prompts read as before. Taylor Quinn, every company, date and link here are invented."""
 from __future__ import annotations
 
 import time
@@ -16,9 +16,15 @@ from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml import parse_xml
 from fpdf import FPDF
 
-from app.parsing.certificates import box_line, certificate_text, read_certificate_text
+from app.parsing.certificates import (
+    _shown,
+    box_line,
+    certificate_text,
+    read_certificate_text,
+)
 from app.parsing.heuristic import read_certification_list
 from app.parsing.resume_parser import extract_text, linked_page
+from app.schemas import Certification
 
 from .test_api import tailor
 from .test_certificate_upload import DEMO, FONTS, Answer, answer, taylor
@@ -37,6 +43,13 @@ ANALYST = "Contoso Certified Data Analyst"
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 SECONDS = 2.0  # a crafted file's read: far longer when a loop goes over each of its links again
+LF_PAGE = "https://www.linkedin.com/company/the-linux-foundation/"  # LinkedIn's page of an issuer
+SA_PAGE = "https://www.linkedin.com/company/scrum-alliance/"
+LF_HOME = "https://www.linuxfoundation.org/"  # an issuer's home page
+SHARED = "https://www.credly.com/users/taylor-quinn"  # the person's own Credly page: one link for all their badges
+CERTIFICATE = ["CERTIFICATE OF COMPLETION", "This is to certify that", "Taylor Quinn", "has successfully completed",
+               "Contoso Cloud Security Fundamentals", "Date of issue: 15/03/2024", "Fabrikam Training Institute"]
+CERTIFICATE_LINE = "Contoso Cloud Security Fundamentals | Fabrikam Training Institute | Mar 2024"
 
 
 # ------------------------------------------------------------------ files built in memory
@@ -122,10 +135,11 @@ def text_box_word(*lines) -> bytes:
     return word_bytes(doc)
 
 
-def pdf_list(*rows) -> bytes:
+def pdf_list(*rows, width: float = 595.28) -> bytes:
     """A list saved as PDF: each row (pieces, dates) has its pieces left to right, a piece a text or (text, address)
-    with a link annotation over its letters, and its dates on the right."""
-    pdf = FPDF(unit="pt")
+    with a link annotation over its letters, and its dates on the right. The page is A4, or `width` points wide for a
+    long row."""
+    pdf = FPDF(unit="pt", format=(width, 841.89))
     pdf.add_font("Inter", "", str(FONTS / "Inter-Regular.ttf"))
     pdf.add_page()
     pdf.set_font("Inter", size=10)
@@ -139,8 +153,25 @@ def pdf_list(*rows) -> bytes:
                 pdf.link(x, y - 9, pdf.get_string_width(text), 12, address)
             x += pdf.get_string_width(text)
         if dates:
-            pdf.text(555 - pdf.get_string_width(dates), y, dates)
+            pdf.text(width - 40.28 - pdf.get_string_width(dates), y, dates)
         y += 18
+    return bytes(pdf.output())
+
+
+def pdf_table(*rows) -> bytes:
+    """A table saved as PDF (lines around its cells) under a heading: each cell a text or (text, address) with a link
+    over it."""
+    pdf = FPDF()
+    pdf.add_font("Inter", "", str(FONTS / "Inter-Regular.ttf"))
+    pdf.add_page()
+    pdf.set_font("Inter", "", 10)
+    pdf.cell(0, 9, "My certifications", new_x="LMARGIN", new_y="NEXT")
+    with pdf.table(first_row_as_headings=False) as table:
+        for cells in rows:
+            row = table.row()
+            for cell in cells:
+                text, address = cell if isinstance(cell, tuple) else (cell, None)
+                row.cell(text, link=address)
     return bytes(pdf.output())
 
 
@@ -187,6 +218,33 @@ def test_a_second_link_or_a_link_with_no_certification_above_is_left_out():
                                                    f"{CSM} | Scrum Alliance | Feb 2020"]
 
 
+def test_links_written_above_each_name_are_left_out():
+    """A list that writes each link over its certification: whose each link is cannot be told, so no certification
+    gets the one under it (the next one's badge)."""
+    text = f"{B1}\n{CKAD} | The Linux Foundation | 2024\n{B2}\n{CSM} | Scrum Alliance | 2020\n"
+    assert lines_of(text.encode(), "list.txt") == [f"{CKAD} | The Linux Foundation | 2024",
+                                                   f"{CSM} | Scrum Alliance | 2020"]
+
+
+def test_linkedins_skills_line_under_a_certification_ends_nothing():
+    """LinkedIn's 'Skills: ...' line under a certification is no Skills heading: the certifications after it are
+    read, and a long one is no certification of its own, with or without LinkedIn's heading. A resume's own 'Skills:
+    Python, Go' line (its skills parted by commas) still ends its Certifications section."""
+    skills = "Skills: Amazon Web Services (AWS) · Cloud Computing · Kubernetes"  # longer than a heading
+    entries = [AWS, "Amazon Web Services (AWS)", "Issued Mar 2025 · Expires Mar 2028", [("Show credential", B1)],
+               "Skills: Kubernetes", CKAD, "The Linux Foundation", "Issued Jan 2025 · Expires Jan 2027", skills, CSM,
+               "Scrum Alliance", "Issued Feb 2020", [("Show credential", B3)], "Skills: Scrum"]
+    expected = [f"{AWS} | Amazon Web Services (AWS) | Mar 2025 - Mar 2028 | {B1}",
+                f"{CKAD} | The Linux Foundation | Jan 2025 - Jan 2027", f"{CSM} | Scrum Alliance | Feb 2020 | {B3}"]
+    assert lines_of(word("Licenses & certifications", *entries), "linkedin.docx") == expected
+    assert lines_of(word(*entries), "linkedin.docx") == expected
+    resume = word("Taylor Quinn", "Austin, TX | taylor@example.com | (555) 010-2030", "EXPERIENCE",
+                  "Northwind Labs | Senior Backend Engineer   Mar 2022 – Present", "• Built the payment API in Go.",
+                  "CERTIFICATIONS", AWS, "Issued Mar 2025 · Expires Mar 2028", "Skills: Python, Go, SQL",
+                  "Cloud: AWS, GCP")
+    assert lines_of(resume, "resume.docx") == [f"{AWS} | Mar 2025 - Mar 2028"]
+
+
 # ------------------------------------------------------------------ clickable text in a Word file
 NAMES = [[(CKAD, B1), " | The Linux Foundation | 2024"],
          [(CSM, B2), ", Scrum Alliance, Feb 2020"],
@@ -217,6 +275,75 @@ def test_a_clickable_label_word_is_read_as_its_address(label):
                                                                 f"{CSM}, Scrum Alliance, Feb 2020, {B2}"]
     assert lines_of(data, "list.docx") == [f"{CKAD} | The Linux Foundation | 2024 | {B1}",
                                            f"{CSM} | Scrum Alliance | Feb 2020 | {B2}"]
+
+
+@pytest.mark.parametrize("label", ["View badge", "Verify credential", "Verify badge", "Badge URL", "Verification link",
+                                   "Certificate link", "Show credential ↗", "Verify here", "Click here"])
+def test_more_clickable_label_phrases_are_read_as_their_address(label):
+    """Other phrases lists print for the link, clickable as a whole, alone under the certification or at the end of its
+    line: the link of that certification, never a certification of its own ('View badge')."""
+    data = word("My certifications", f"{CKAD} | The Linux Foundation | 2024", [(label, B1)],
+                [f"{CSM} | Scrum Alliance | Feb 2020 | ", (label, B2)])
+    assert lines_of(data, "list.docx") == [f"{CKAD} | The Linux Foundation | 2024 | {B1}",
+                                           f"{CSM} | Scrum Alliance | Feb 2020 | {B2}"]
+
+
+def test_a_link_changes_nothing_else_on_its_line():
+    """A clickable name, or a clickable label at the end of its line, gives its link, and the line's issuer and dates
+    read as the same line without links, wherever its date is."""
+    lines = [[(AWS, B1), " | 2024 | Amazon Web Services"],
+             [(CKAD, B2), " | The Linux Foundation | Mar 2024 | No Expiration"],
+             [f"{CSM} | Scrum Alliance | Feb 2020 | ", ("View badge", B3)],
+             [(CKA, B4), " | The Linux Foundation | 2023 (expired)"]]
+    plain = [f"{AWS} | 2024 | Amazon Web Services", f"{CKAD} | The Linux Foundation | Mar 2024 | No Expiration",
+             f"{CSM} | Scrum Alliance | Feb 2020", f"{CKA} | The Linux Foundation | 2023 (expired)"]
+    without = lines_of(word("My certifications", *plain), "plain.docx")
+    assert all(any(part.strip()[-4:].isdigit() for part in line.split(" | ")[1:]) for line in without)  # its date
+    assert lines_of(word("My certifications", *lines), "list.docx") == [
+        f"{line} | {link}" for line, link in zip(without, (B1, B2, B3, B4))]
+
+
+def linkedin_pasted() -> bytes:
+    """LinkedIn's Licenses & certifications pasted into Word: each entry's text links to its issuer's company page on
+    LinkedIn, and its 'Show credential' to the badge."""
+    return word("Licenses & certifications", [(CKAD, LF_PAGE)], [("The Linux Foundation", LF_PAGE)],
+                [("Issued Jan 2024 · Expires Jan 2027", LF_PAGE)], [("Show credential", B1)],
+                [(CSM, SA_PAGE)], [("Scrum Alliance", SA_PAGE)], [("Issued Feb 2020", SA_PAGE)],
+                [("Show credential", B2)])
+
+
+LINKEDIN_PASTED_LINES = [f"{CKAD} | The Linux Foundation | Jan 2024 - Jan 2027 | {B1}",
+                         f"{CSM} | Scrum Alliance | Feb 2020 | {B2}"]
+
+
+def test_an_issuers_own_page_is_no_certifications_link_and_a_clickable_issuer_stays_its_issuer():
+    """LinkedIn's section pasted into Word links each entry's text to the issuer's company page, and a list may link
+    an issuer to its home page: neither is a certification's link, and the issuer and dates read as without links,
+    also in a table under its header row. A card whose name and issuer are one link to the badge keeps it."""
+    assert lines_of(linkedin_pasted(), "linkedin.docx") == LINKEDIN_PASTED_LINES
+    stacked = word("Licenses & certifications", CKAD, [("The Linux Foundation", LF_HOME)],
+                   "Issued Jan 2024 · Expires Jan 2027", [("Show credential", B1)])
+    assert lines_of(stacked, "stacked.docx") == [f"{CKAD} | The Linux Foundation | Jan 2024 - Jan 2027 | {B1}"]
+    inline = word("My certifications", [f"{CKAD}, ", ("The Linux Foundation", LF_HOME), ", 2024"])
+    assert lines_of(inline, "inline.docx") == [f"{CKAD} | The Linux Foundation | 2024"]
+    table = word_table([["Certification", "Issuer", "Year"], [CKAD, [("The Linux Foundation", LF_HOME)], "2024"],
+                        [CSM, [("Scrum Alliance", SA_PAGE)], "2020"]])
+    assert lines_of(table, "table.docx") == [f"{CKAD} | The Linux Foundation | 2024", f"{CSM} | Scrum Alliance | 2020"]
+    card = word("Badges", [(CKAD, B2)], [("The Linux Foundation", B2)], "Issued Jan 2025 · Expires Jan 2027")
+    assert lines_of(card, "cards.docx") == [f"{CKAD} | The Linux Foundation | Jan 2025 - Jan 2027 | {B2}"]
+
+
+def test_an_address_cut_short_on_the_page_gives_its_whole_link():
+    """A clickable address that the page shows cut short ('https://www.credly.com/badges/00000000-…'): its whole
+    address is the link, never the cut one, in a Word file and a PDF."""
+    cut = "https://www.credly.com/badges/00000000-…"
+    expected = [f"{AWS} | Amazon Web Services | 2025 | {B1}", f"{CKAD} | The Linux Foundation | 2024 | {B2}"]
+    data = word("My certifications", f"{AWS} | Amazon Web Services | 2025", [(cut, B1)],
+                [f"{CKAD} | The Linux Foundation | 2024 | ", (cut, B2)])
+    assert lines_of(data, "list.docx") == expected
+    pdf = pdf_list((f"{AWS} | Amazon Web Services | 2025", ""), ([(cut, B1)], ""),
+                   ([f"{CKAD} | The Linux Foundation | 2024 | ", (cut, B2)], ""))
+    assert lines_of(pdf, "list.pdf") == expected
 
 
 def test_a_field_code_link_is_read_and_its_text_kept():
@@ -274,6 +401,36 @@ def test_a_clickable_name_in_a_word_text_box_gives_the_certificates_link():
     assert lines_of(listed, "list.docx") == [f"{CKAD} | The Linux Foundation | 2024 | {B2}"]
 
 
+def test_a_text_box_line_with_a_field_link_keeps_its_content_control_and_date_field():
+    """A Word certificate's text box line whose link is a HYPERLINK field code: its text in a content control (a
+    template's name) and a date field's text are kept, as every text of a text box's line was read before."""
+    sdt = f"<w:sdt><w:sdtContent><w:r><w:t>{CERTIFICATE[4]}</w:t></w:r></w:sdtContent></w:sdt>"
+    link = f'<w:fldSimple w:instr=" HYPERLINK &quot;{B1}&quot; "><w:r><w:t> (view)</w:t></w:r></w:fldSimple>'
+    date = ('<w:fldSimple w:instr=" DATE \\@ &quot;dd/MM/yyyy&quot; "><w:r><w:t>15/03/2024</w:t></w:r>'
+            '</w:fldSimple>')
+    lines = [f"<w:r><w:t>{text}</w:t></w:r>" for text in CERTIFICATE[:4]] + [
+        sdt + link, f'<w:r><w:t xml:space="preserve">Date of issue: </w:t></w:r>{date}' + link.replace(B1, B2),
+        f"<w:r><w:t>{CERTIFICATE[6]}</w:t></w:r>"]
+    box = "<w:txbxContent>" + "".join(f"<w:p>{line}</w:p>" for line in lines) + "</w:txbxContent>"
+    doc = Document()
+    doc.add_paragraph()._p.append(parse_xml(
+        f'<w:r xmlns:w="{W}" xmlns:r="{R}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>{box}</w:drawing></mc:Choice>'
+        f"<mc:Fallback><w:pict>{box}</w:pict></mc:Fallback></mc:AlternateContent></w:r>"))
+    assert certificate_text(word_bytes(doc), "certificate.docx").splitlines()[4:6] == [
+        f"{CERTIFICATE[4]} (view) | {B1}", f"Date of issue: 15/03/2024 (view) | {B2}"]
+
+
+def test_a_certificates_clickable_verify_alone_on_its_line_is_its_link():
+    """One certificate whose link is a clickable 'Verify' or 'View certificate' alone on its line (in the file's
+    body, a text box or a PDF): that is its link, as a printed 'Verify at: ...' is."""
+    expected = [f"{CERTIFICATE_LINE} | {B1}"]
+    assert lines_of(word(*CERTIFICATE, [("Verify", B1)]), "certificate.docx") == expected
+    assert lines_of(text_box_word(*CERTIFICATE, [("View certificate", B1)]), "certificate.docx") == expected
+    pdf = pdf_list(*[(line, "") for line in CERTIFICATE], ([("View certificate", B1)], ""))
+    assert lines_of(pdf, "certificate.pdf") == expected
+
+
 # ------------------------------------------------------------------ clickable text in a PDF
 def test_a_pdf_lists_clickable_names_with_their_dates_on_the_right_give_their_links():
     pdf = pdf_list(([(CKAD, B1), " | The Linux Foundation"], "2024"),
@@ -314,6 +471,38 @@ def test_a_pdfs_clickable_label_word_is_read_as_its_address():
                    ([f"{CSM} | Scrum Alliance | ", ("Show credential", B2)], "Feb 2020"))
     assert lines_of(pdf, "list.pdf") == [f"{CKAD} | The Linux Foundation | 2024 | {B1}",
                                          f"{CSM} | Scrum Alliance | Feb 2020 | {B2}"]
+
+
+def test_a_pdfs_issuer_page_is_no_link_and_a_cards_one_link_over_its_lines_is_its_link():
+    """In a PDF, an issuer linked to its home page or its LinkedIn page (in a table under its header row) gives no
+    link. A badge's card with one link over its name and issuer, or over its dates too, has the address after the
+    issuer's line or the dates' line: it is still that certification's link, and its issuer and dates stay."""
+    table = pdf_table(("Certification", "Issuer", "Year"), (CKAD, ("The Linux Foundation", LF_HOME), "2024"),
+                      (CSM, ("Scrum Alliance", SA_PAGE), "2020"))
+    assert lines_of(table, "table.pdf") == [f"{CKAD} | The Linux Foundation | 2024", f"{CSM} | Scrum Alliance | 2020"]
+    card = [CKAD, "The Linux Foundation", "Issued Jan 2025 · Expires Jan 2027"]
+    expected = [f"{CKAD} | The Linux Foundation | Jan 2025 - Jan 2027 | {B2}"]
+    two = pdf_list(("Badges", ""), ([(card[0], B2)], ""), ([(card[1], B2)], ""), (card[2], ""))
+    assert lines_of(two, "cards.pdf") == expected
+    three = pdf_list(("Badges", ""), ([(card[0], B2)], ""), ([(card[1], B2)], ""), ([(card[2], B2)], ""))
+    assert lines_of(three, "cards.pdf") == expected
+
+
+def test_a_long_pdf_rows_printed_link_stays_its_link_far_after_a_clickable_name():
+    """A long row whose clickable name opens a course's page prints its badge's link more than 64 letters after the
+    name: the printed link is its link, as a row that shows its link keeps it."""
+    course = "https://learn.contoso.example/courses/az-305"
+    name = "Microsoft Certified: Azure Solutions Architect Expert"
+    rest = " | Microsoft Corporation Worldwide Learning and Certification Programs | Mar 2024 - Mar 2026 | "
+    assert lines_of(pdf_list(([(name, course), rest, B2], ""), width=1200), "list.pdf") == [f"{name}{rest}{B2}"]
+
+
+def test_a_certificates_name_linked_to_a_course_page_gives_no_link():
+    """One certificate whose clickable name opens the course's page, not this certificate's: no link, as a printed
+    general page is none."""
+    course = "https://www.fabrikam.example/courses/cloud-security"
+    pdf = pdf_list(*[([(line, course)] if line == CERTIFICATE[4] else line, "") for line in CERTIFICATE])
+    assert lines_of(pdf, "certificate.pdf") == [CERTIFICATE_LINE]
 
 
 # ------------------------------------------------------------------ through the app
@@ -371,6 +560,62 @@ def test_the_model_reader_keeps_a_link_the_file_shows_and_the_rules_add_the_ones
     assert answer(client, resume_id, [("linkedin.docx", word(*LINKEDIN))])["lines"] == LINKEDIN_LINES
 
 
+def test_the_model_readers_shown_keeps_a_link_the_file_shows_and_drops_one_it_does_not():
+    """_shown itself (the test above cannot tell it from the rules' links, which _with_links puts back): the model's
+    link that the file shows on the row's own line is kept, one the file does not show there is left out."""
+    text = certificate_text(word("My certifications", *NAMES[:2]), "names.docx")
+    answered = [Certification(name=CKAD, issuer="The Linux Foundation", year="2024", url=B1),
+                Certification(name=CSM, issuer="Scrum Alliance", year="Feb 2020", url=B3)]
+    assert [row.url for row in _shown(answered, text, "Taylor Quinn")] == [B1, ""]
+
+
+def test_the_model_reader_keeps_only_a_link_a_certificate_prints_not_another_clickable_texts(model_reader):
+    """One certificate: a footer's clickable 'Visit our site' (its address added at the end of its line) is never the
+    certificate's link, even when the model gives it; a link the certificate prints alone on a line, which the rules
+    do not read, is kept."""
+    client = model_reader
+    resume_id = taylor(client)
+    site = "https://fabrikam.example.com/courses"
+    footer = pdf_list(*[(line, "") for line in CERTIFICATE], ([("Visit our site", site)], ""))
+    Answer(client, rows=rows((CERTIFICATE[4], "Fabrikam Training Institute", "15/03/2024", "", site)))
+    assert answer(client, resume_id, [("certificate.pdf", footer)])["lines"] == [CERTIFICATE_LINE]
+    printed = pdf_list(*[(line, "") for line in CERTIFICATE], (B1, ""))
+    Answer(client, rows=rows((CERTIFICATE[4], "Fabrikam Training Institute", "15/03/2024", "", B1)))
+    assert answer(client, resume_id, [("certificate.pdf", printed)])["lines"] == [f"{CERTIFICATE_LINE} | {B1}"]
+
+
+def test_the_model_reader_never_gives_an_issuers_page_as_a_link(model_reader):
+    """LinkedIn's section pasted into Word, read by a model that leaves the links out, or that gives the company pages
+    it finds: each row gets its badge, as the rules read it."""
+    client = model_reader
+    resume_id = taylor(client)
+    ckad, csm = (CKAD, "The Linux Foundation", "Jan 2024", "Jan 2027"), (CSM, "Scrum Alliance", "Feb 2020", "")
+    for ckad_url, csm_url in (("", ""), (LF_PAGE, SA_PAGE)):
+        Answer(client, rows=rows((*ckad, ckad_url), (*csm, csm_url)))
+        assert answer(client, resume_id, [("linkedin.docx", linkedin_pasted())])["lines"] == LINKEDIN_PASTED_LINES
+
+
+def test_an_upload_adds_the_files_links_to_lines_already_in_the_box(client):
+    """The owner's case: the box holds the certifications without their links (saved after an upload that did not
+    read them). The same Word file uploaded again adds no line; each box line without a link gets the file's link (the
+    page adds it at the end of that line), and Save keeps it. A line with its own link, or a link on the line under
+    it, keeps that one."""
+    resume_id = taylor(client)
+    box = (f"{CKAD} | The Linux Foundation | 2024\n{CSM} | Scrum Alliance | Feb 2020 | {B6}\n"
+           f"{AWS} | Amazon Web Services | Mar 2025 - Mar 2028\n{B5}")
+    data = answer(client, resume_id, [("names.docx", word("My certifications", *NAMES[:3]))], text=box)
+    assert data["lines"] == [] and data["notes"] == []
+    assert data["links"] == [{"line": f"{CKAD} | The Linux Foundation | 2024", "url": B1}]
+    assert data["summary"] == ("Read 3 certifications from 1 file. 2 were already in the box. Added 1 link to a line "
+                               "already in the box. Check them, then click Save certifications.")
+    filled = box.replace(data["links"][0]["line"], f"{data['links'][0]['line']} | {B1}")
+    saved = client.put(f"/api/resumes/{resume_id}/certifications", json={"text": filled})
+    assert saved.status_code == 200, saved.text
+    assert [(cert["name"], cert["url"]) for cert in stored(client, resume_id)] == [(CKAD, B1), (CSM, B6), (AWS, B5)]
+    again = answer(client, resume_id, [("names.docx", word("My certifications", *NAMES[:3]))], text=filled)
+    assert again["links"] == [] and again["notes"] == ["names.docx: already in the box."]
+
+
 # ------------------------------------------------------------------ guards
 def test_mailto_and_javascript_links_are_never_read():
     mail = "mailto:taylor@example.com"
@@ -403,10 +648,10 @@ def test_an_address_the_files_could_not_open_or_save_is_never_kept(address):
     assert lines_of(pdf, "list.pdf") == [f"{CKAD} | The Linux Foundation | 2024"]
 
 
-def test_one_link_per_certification_and_one_certification_per_link():
+def test_one_link_per_certification_and_a_shared_link_as_the_box_keeps_it():
     """A line with a clickable name and a clickable 'Verify' keeps the Verify one; a line that shows its link keeps it
-    (a clickable name adds no second one); two names linked to the same address: the first keeps it; a clickable
-    issuer merged down a table's column gives its link to its first row only."""
+    (a clickable name adds no second one); two names linked to the same address both keep it, as the box keeps a link
+    typed on two lines; a clickable issuer merged down a table's column gives its link to its first row only."""
     data = word([(CKAD, B5), " | The Linux Foundation | 2024 | ", ("Verify", B1)],
                 [(CSM, B6), f" | Scrum Alliance | 2020 | {B2}"],
                 [(AWS, B3), " | Amazon Web Services | 2025"],
@@ -414,7 +659,7 @@ def test_one_link_per_certification_and_one_certification_per_link():
     assert lines_of(data, "list.docx") == [f"{CKAD} | The Linux Foundation | 2024 | {B1}",
                                            f"{CSM} | Scrum Alliance | 2020 | {B2}",
                                            f"{AWS} | Amazon Web Services | 2025 | {B3}",
-                                           f"{PMP} | Project Management Institute | 2021"]
+                                           f"{PMP} | Project Management Institute | 2021 | {B3}"]
     doc = Document()
     table = doc.add_table(rows=3, cols=3)
     for cells, row in zip([["Certification", "Issuer", "Year"], [CKAD, "", "2024"], [CKA, "", "2023"]], table.rows):
@@ -427,13 +672,18 @@ def test_one_link_per_certification_and_one_certification_per_link():
                                                        f"{CKA} | The Linux Foundation | 2023"]
 
 
-def test_a_link_goes_to_one_certification_across_files_and_the_box(client):
+def test_a_shared_link_is_kept_across_files_and_the_box_as_the_box_keeps_it(client):
+    """A link on two lines (the person's own Credly page, typed at the end of each line, or two names linked to it)
+    stays on each line, across files and next to a box line that has it, as the box and Save keep it."""
     resume_id = taylor(client)
     first, second = word([(CKAD, B1), " | The Linux Foundation | 2024"]), word([(CSM, B1), " | Scrum Alliance | 2020"])
     data = answer(client, resume_id, [("first.docx", first), ("second.docx", second)])
-    assert data["lines"] == [f"{CKAD} | The Linux Foundation | 2024 | {B1}", f"{CSM} | Scrum Alliance | 2020"]
+    assert data["lines"] == [f"{CKAD} | The Linux Foundation | 2024 | {B1}", f"{CSM} | Scrum Alliance | 2020 | {B1}"]
     boxed = answer(client, resume_id, [("second.docx", second)], text=f"{AWS} | Amazon Web Services | 2025 | {B1}")
-    assert boxed["lines"] == [f"{CSM} | Scrum Alliance | 2020"]
+    assert boxed["lines"] == [f"{CSM} | Scrum Alliance | 2020 | {B1}"]
+    text = f"{CKAD} | The Linux Foundation | 2024 | {SHARED}\n{CSM} | Scrum Alliance | 2020 | {SHARED}"
+    assert answer(client, resume_id, [("list.txt", text.encode())])["lines"] == text.splitlines()
+    assert client.put(f"/api/resumes/{resume_id}/certifications", json={"text": text}).status_code == 200
 
 
 RESUME_WORD_TEXT = ("Taylor Quinn\nAustin, TX | taylor@example.com | https://linkedin.com/in/taylorquinn | "
@@ -538,6 +788,20 @@ def test_a_crafted_word_file_with_many_links_is_read_quickly():
     started = time.perf_counter()
     text = certificate_text(data, "crafted.docx")
     read_certificate_text(text, "Taylor Quinn")
+    assert time.perf_counter() - started < SECONDS * 2
+
+
+def test_a_crafted_word_paragraph_of_many_texts_is_read_quickly():
+    """One paragraph with a link and 80,000 texts in one run (65 KB zipped, under every limit): each piece's texts are
+    joined once, so it reads in about the time of its text."""
+    doc = Document()
+    paragraph = doc.add_paragraph()
+    hyperlink(paragraph, "Verify", B1)
+    for child in parse_xml(f'<w:p xmlns:w="{W}"><w:r>' + f"<w:t>{'x' * 100}</w:t>" * 80_000 + "</w:r></w:p>"):
+        paragraph._p.append(child)
+    data = word_bytes(doc)
+    started = time.perf_counter()
+    certificate_text(data, "crafted.docx")
     assert time.perf_counter() - started < SECONDS * 2
 
 

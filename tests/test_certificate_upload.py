@@ -1431,6 +1431,33 @@ def test_the_box_says_reading_until_the_files_are_read(tmp_path, where):
     assert seen["drawnAfter"] == {"status": "", "off": False}
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="runs the Profile page's own script with Node.js")
+@pytest.mark.parametrize("edited", [False, True])
+def test_the_box_adds_a_files_link_to_a_line_it_holds_without_one(tmp_path, edited):
+    """The box holds two saved certifications without links; the read gives the link of each (and maybe a new line):
+    the box then shows each line with its link at its end, as the box writes one, and the new line under them. A line
+    the person changed while the files were read gets none."""
+    edit = "$('textarea', box()).value = $('textarea', box()).value.replace('| 2020', '| Feb 2020');\n  "
+    aws = "AWS Certified Cloud Practitioner | Amazon Web Services | Mar 2024 - Mar 2027"
+    new = f"'{aws}'"
+    harness = READ_HARNESS.replace(
+        "certifications: [], education", "certifications: [{ name: 'CKAD', issuer: 'The Linux Foundation', "
+        "year: '2024', expires: '', url: '' }, { name: 'CSM', issuer: 'Scrum Alliance', year: '2020', expires: '', "
+        "url: '' }], education").replace(
+        f"answerRead({{ lines: [{new}], notes: [],",
+        (edit if edited else "") + f"answerRead({{ lines: [{new if edited else ''}], links: [{{ line: "
+        "'CKAD | The Linux Foundation | 2024', url: 'https://b.example/1' }, { line: 'CSM | Scrum Alliance | 2020', "
+        "url: 'https://b.example/2' }], notes: [],")
+    assert harness.count("links: [{ line") == 1 and harness.count("url: '' }], education") == 1
+    (tmp_path / "read.js").write_text(harness, encoding="utf-8")
+    run = subprocess.run(["node", str(tmp_path / "read.js"), str(PROFILE_PAGE), "page"],
+                         capture_output=True, text=True, timeout=60, check=False)
+    assert run.returncode == 0, run.stderr
+    ckad, csm = "CKAD | The Linux Foundation | 2024 | https://b.example/1", "CSM | Scrum Alliance | 2020"
+    assert json.loads(run.stdout)["read"]["text"] == "\n".join(
+        [ckad, "CSM | Scrum Alliance | Feb 2020", aws] if edited else [ckad, f"{csm} | https://b.example/2"])
+
+
 # ------------------------------------------------------------------ the model reader
 class Answer(LLMClient):
     """The Base-resume reader's model in these tests (Settings: the demo model): each certificate file is answered with
