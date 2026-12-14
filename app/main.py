@@ -137,7 +137,12 @@ FILL_SLOW = "The AI took too long to look for the rest."
 # resume prints (the admin's only, for now), by these names, in the order they are printed
 LINK_KINDS = ("linkedin", "github", "website")
 LINK_NAMES = {"linkedin": "LinkedIn", "github": "GitHub", "website": "Website"}
-MAX_LINK_CHARS = 300  # one link typed in the Links box (the page checks the same)
+MAX_LINK_CHARS = 300  # one link typed in the Links box (the page checks the same), or after a certification
+# What the Profile page's Certifications box says of a certification's link it cannot keep (api_resume_certifications)
+CERT_LINK_RULE = ("This link cannot be opened: {link}. Put the whole web address with no spaces, like "
+                  "https://www.credly.com/badges/..., or take the link out.")
+CERT_LINK_LONG = "A certification's link has {count:,} characters: a link can have up to {most}."
+
 # The Profile page's Contact box (every account's): the phone, the email and the town that every new resume and cover
 # letter prints at the top, each at most this long (the page checks the same)
 CONTACT_FIELDS = {"phone": "Phone", "email": "Email", "location": "Town"}
@@ -1501,8 +1506,17 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
     def api_resume_certifications(profile_id: int, body: CertificationList, user: auth.User = Depends(current_user)):
         """The certifications the person has passed, pasted on the Profile page (they replace the saved list). While
         the Certifications section is on (Settings), for each job the AI then picks the 2 or 3 that fit it best (3 at
-        most), and they are printed without asking. While it is off, the list is kept as it is for later."""
-        certifications = read_certification_list(body.text)
+        most), and they are printed without asking. While it is off, the list is kept as it is for later. A line may
+        end with the link where an employer can check it: it is kept as the certification's link when it is a web
+        address the files can open (the Links box's test, pdf.web_link), and a resume prints an underlined 'Verify'
+        that opens it. Any other link is refused in plain words, and nothing is saved."""
+        refused: list[str] = []
+        certifications = read_certification_list(body.text, refused)
+        if refused:
+            link = refused[0] if len(refused[0]) <= 80 else refused[0][:77] + "..."
+            raise PlainError(422, CERT_LINK_RULE.format(link=link))
+        if long := next((cert.url for cert in certifications if len(cert.url) > MAX_LINK_CHARS), ""):
+            raise PlainError(422, CERT_LINK_LONG.format(count=len(long), most=MAX_LINK_CHARS))
         if body.text.strip() and not certifications:  # never wipe the saved list by mistake
             raise HTTPException(422, "No certification could be read. Put one per line, for example: Certified "
                                      "Kubernetes Application Developer (CKAD), The Linux Foundation, 2024")
@@ -1887,14 +1901,25 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         changed = [(row, have) for row, have in zip(result.certifications, body.have) if row.have != have]
         if not changed:
             return viewed(result, user)
-        added = [Certification(name=row.name, issuer=row.issuer, year=row.year, expires=row.expires)
+        # each with its link: one the person has keeps it (ticked again after an untick, it comes back with it)
+        added = [Certification(name=row.name, issuer=row.issuer, year=row.year, expires=row.expires, url=row.url)
                  for row, have in changed if have]
         dropped = [row.name for row, have in changed if not have]
+        links: dict[str, str] = {}  # each unticked one's link as the base resume holds it now
+
+        def change(profile: Profile) -> None:
+            for name in dropped:
+                own = next((c for c in profile.certifications if validate.same_certification(c.name, name)), None)
+                if own is not None:
+                    links[name] = own.url
+            validate.change_certifications(profile, added, dropped)
+
         profile_id, owner = db.run_source(run_id)
         if profile_id is not None:  # remembered for the next jobs with this base resume (if it still exists)
-            db.change_profile(profile_id, user_id=owner,
-                              change=lambda profile: validate.change_certifications(profile, added, dropped))
-        rows = [row.model_copy(update={"have": have}) for row, have in zip(result.certifications, body.have)]
+            db.change_profile(profile_id, user_id=owner, change=change)
+        # an unticked row keeps the link the base resume had, so ticked again it comes back with that link
+        rows = [row.model_copy(update={"have": have, "url": row.url if have else links.get(row.name, row.url)})
+                for row, have in zip(result.certifications, body.have)]
         resume = result.resume.model_copy(deep=True)
         if result.untrimmed:  # start again from the bullets an earlier tick removed
             resume.experience = [exp.model_copy(deep=True) for exp in result.untrimmed]

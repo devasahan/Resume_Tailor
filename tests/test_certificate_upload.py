@@ -242,7 +242,7 @@ LAYOUTS = {
         "an online non-credit course authorized by Tailspin University and offered through Coursera",
         "Verify at: https://coursera.org/verify/ABCDE12345",
         "Coursera has confirmed the identity of this individual and their participation in the course."),
-        "Machine Learning Foundations | Tailspin University | Mar 2024"),
+        "Machine Learning Foundations | Tailspin University | Mar 2024 | https://coursera.org/verify/ABCDE12345"),
     "edx": (certificate_pdf(
         "This is to certify that",
         "Taylor Quinn",
@@ -284,7 +284,7 @@ LAYOUTS = {
         "Taylor Quinn",
         "Date Mar. 15, 2024",
         "Length 30.5 total hours"),
-        "Python Developer Bootcamp: Zero to Job Ready | Mar 2024"),
+        "Python Developer Bootcamp: Zero to Job Ready | Mar 2024 | ude.my/UC-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"),
     "scrum.org": (certificate_pdf(
         "Taylor Quinn",
         "has demonstrated a fundamental level of Scrum mastery by successfully passing the",
@@ -327,7 +327,9 @@ def stored(client, resume_id: int) -> list[dict]:
 def test_each_issuers_certificate_pdf_is_read(client, issuer):
     """Landscape pages, centred lines, a letter-spaced heading, 'Issue Date' / 'Expiration Date' labels (side by side,
     or over their dates), a validation number, a link, a signature: the box gets the credential's name, its issuer
-    and its two dates (month and year, as the box writes them), and nothing else."""
+    and its two dates (month and year, as the box writes them), and the link to check this certificate when it prints
+    one ('Verify at: coursera.org/verify/...', 'Certificate url: ude.my/...'; never a general page such as AWS's,
+    where an employer types the validation number), and nothing else."""
     pdf, line = LAYOUTS[issuer]
     data = answer(client, taylor(client), [(f"{issuer}.pdf", pdf)])
     assert data["lines"] == [line], data
@@ -1348,9 +1350,9 @@ def test_the_profile_page_has_the_upload_button(client):
     assert "accept: '.pdf,.docx,.txt', multiple: true" in page and "/certifications/read" in page
     assert ("'Or upload your certificates (PDF or Word files with text): what is read is '\n"
             "      + 'added here for you to check and save.'") in page
-    # the help text that was there stays as it was
-    assert ("'Paste the certifications this person has passed, one per line: name | issuer | date earned - date it "
-            "expires (rows copied from a table work too). '") in page
+    # the help text that was there, with the link each line may end with
+    assert ("'Paste the certifications this person has passed, one per line: name | issuer | date earned - date it '\n"
+            "      + 'expires | link (rows copied from a table work too).") in page
 
 
 PROFILE_PAGE = Path(__file__).parents[1] / "app/web/templates/profile.html"
@@ -1498,7 +1500,7 @@ def test_a_models_issuer_named_like_a_web_address_is_kept_but_a_link_is_not(mode
     Answer(client, rows=[{"name": "Machine Learning Foundations", "issuer": "coursera.org/verify/ABCDE12345",
                           "year": "Mar 15, 2024", "expires": ""}])
     assert answer(client, resume_id, [("coursera.pdf", LAYOUTS["coursera"][0])])["lines"] == [
-        "Machine Learning Foundations | Mar 2024"]
+        "Machine Learning Foundations | Mar 2024 | https://coursera.org/verify/ABCDE12345"]  # the rules add the link
 
 
 def test_a_model_never_adds_what_the_file_does_not_show(model_reader):
@@ -1534,7 +1536,7 @@ def test_a_model_never_adds_what_the_file_does_not_show(model_reader):
 
 def test_a_models_link_is_never_added(model_reader):
     """A model that gives Udemy's certificate link as a certification: that row is left out; when it gave only that,
-    the rules read the file."""
+    the rules read the file (and keep that link as the certification's own, tests/test_certification_links.py)."""
     client = model_reader
     resume_id = taylor(client)
     pdf, line = LAYOUTS["udemy"]
@@ -1542,7 +1544,7 @@ def test_a_models_link_is_never_added(model_reader):
             "year": "Mar 15, 2024", "expires": ""}
     Answer(client, rows=[link, {"name": "Python Developer Bootcamp: Zero to Job Ready", "issuer": "",
                                 "year": "Mar. 15, 2024", "expires": ""}])
-    assert answer(client, resume_id, [("udemy.pdf", pdf)])["lines"] == [line]
+    assert answer(client, resume_id, [("udemy.pdf", pdf)])["lines"] == [line]  # its link, as the rules read it
     Answer(client, rows=[link])
     only = answer(client, resume_id, [("udemy.pdf", pdf)])
     assert only["lines"] == [line]

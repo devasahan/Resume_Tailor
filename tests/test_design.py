@@ -37,6 +37,7 @@ from app.render.pdf import (
     HEADING_SIZE,
     HEADING_TRACKING,
     MAX_TRACKING,
+    MUTED,
     NAME_TRACKING,
     RULE,
     WEIGHTS,
@@ -145,9 +146,12 @@ def test_the_title_line_and_headings_are_navy_and_the_rules_thin_and_gray(profil
     pdf = render_resume_pdf(certified(profile), FitStyle())[0]
     assert any(same_colour(found, ACCENT) for found in colours(pdf, "rg"))  # the title line and the headings
     strokes = colours(pdf, "RG")
-    assert strokes and all(same_colour(found, RULE) for found in strokes)  # every line drawn is a gray rule
+    assert strokes and same_colour(strokes[0], RULE)
+    # every line drawn is a gray rule, or the underline of the contact line's 'LinkedIn' in that line's own gray
+    assert all(same_colour(found, RULE) or same_colour(found, MUTED) for found in strokes)
     data = PdfReader(io.BytesIO(pdf)).pages[0].get_contents().get_data().decode("latin-1")
-    assert data.count(" l S") == len(HEADINGS) and "0.75 w" in data  # one 0.75 pt rule beside each heading
+    # one 0.75 pt rule beside each heading, and the line under the contact line's 'LinkedIn'
+    assert data.count(" l S") == len(HEADINGS) + 1 and "0.75 w" in data
 
 
 # ------------------------------------------------------------------ what applicant systems read
@@ -246,7 +250,8 @@ def test_the_cover_letter_has_the_resume_header_and_stays_on_one_page(profile):
         return re.findall(r"/F\d+ ([\d.]+) Tf", data)[:3]
 
     assert header_sizes(cover) == header_sizes(designed)  # the name, title and contact line in the same sizes
-    assert colours(cover, "RG") and all(same_colour(found, RULE) for found in colours(cover, "RG"))
+    assert colours(cover, "RG") and all(same_colour(found, RULE) or same_colour(found, MUTED)  # a rule, an underline
+                                        for found in colours(cover, "RG"))
 
 
 # ------------------------------------------------------------------ the Word copy

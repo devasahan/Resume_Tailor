@@ -544,7 +544,11 @@ def saved_resume(case: str) -> Resume:
 
 
 @pytest.mark.parametrize(("case", "style"), list(DRAWN_BEFORE))
-def test_saved_runs_draw_exactly_as_before(case, style):
+def test_saved_runs_draw_exactly_as_before(case, style, monkeypatch):
+    """Apart from the contact line's LinkedIn, printed now as the underlined word 'LinkedIn' (a new look for every
+    resume drawn, tests/test_header_links.py, which shows it changes nothing else): printed as its address, as when
+    these were recorded, each saved run draws exactly as before."""
+    monkeypatch.setattr(pdf_module, "link_word", lambda kind, link: "")
     sheet = resume_sheet(saved_resume(case), SAVED_STYLES[style])
     assert (sheet.pdf.page, drawing(sheet)) == DRAWN_BEFORE[(case, style)]
 

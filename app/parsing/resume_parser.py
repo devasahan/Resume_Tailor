@@ -5,28 +5,43 @@ chosen, or the model fails or the daily cost cap is reached, the rule-based pars
 upload is saved as read; the Profile page lists it with warnings, and a bad read is fixed by deleting
 it and uploading again (or choosing another reader in Settings). Certificate files uploaded for the
 Certifications box are read the same way, by app/parsing/certificates.py with the helpers here.
+
+A word that stands for the web address it links to ('LinkedIn', 'Portfolio', a certification's 'Verify', as the app's
+own files and the owner's resume print them) is read as that address (linked_page, linked_text): the text names no
+address, so the readers find it there. A linked word of a sentence ('on GitHub, now used by 12 teams') stays a word.
 """
 from __future__ import annotations
 
 import io
 import re
 import zipfile
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 import pdfplumber
 from docx import Document
 from docx.oxml.ns import qn
+from docx.text.hyperlink import Hyperlink
 from docx.text.paragraph import Paragraph
 
 from ..llm.base import CostCapError
 from ..llm.router import Router
 from ..llm.schema import strict_json_schema
 from ..pipeline.generate import GenerationFailed, Outcome, generate_validated
+from ..pipeline.validate import same_certification
 from ..prompts import parse_system, parse_user
+from ..render.pdf import web_link
 from ..schemas import BULLET_MARK, Company, Profile, TailorResult
 from ..storage.db import Database
-from .heuristic import _is_header, parse_resume_text
+from .heuristic import (
+    _is_header,
+    _joined_links,
+    certification_url,
+    parse_resume_text,
+    take_link,
+)
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_CHARS = 24_000
@@ -80,6 +95,143 @@ def _list_styles(doc) -> tuple[dict[str, tuple[bool, bool] | None], tuple[bool, 
     return by_id, (by_id.get(default_id) or (False, False)) if default_id else (False, False)
 
 
+# The words a resume prints in place of the web address they link to, and the site each must link to ("" for any):
+# the app's own ('LinkedIn', 'GitHub', 'GitLab', 'Portfolio', and 'Verify' after a certification) and others resumes
+# use
+LINK_WORDS = {"linkedin": "linkedin.com", "github": "github.com", "gitlab": "gitlab.com", "portfolio": "",
+              "website": "", "blog": "", "verify": "", "credential": "", "badge": ""}
+_WEB = re.compile(r"https?://", re.IGNORECASE)
+
+
+def word_link(text: str, address: str) -> str:
+    """The web address a link's text stands for, when the text is one of LINK_WORDS ('LinkedIn', 'Portfolio',
+    'Verify', in any case, maybe with a colon) and the address an http(s) one the files could link (pdf.web_link: no
+    space, line break, quote or angle bracket), on that word's own site for 'LinkedIn', 'GitHub' and 'GitLab'; "" for
+    any other link, whose text is read as it is."""
+    word = text.strip().rstrip(":").strip().lower()
+    if word not in LINK_WORDS or not _WEB.match(address or "") or not web_link(address):
+        return ""
+    try:
+        host = (urlsplit(address).hostname or "").lower()
+    except ValueError:  # a broken address: 'https://[::1'
+        return ""
+    site = LINK_WORDS[word]
+    return address if not site or host == site or host.endswith("." + site) else ""
+
+
+def _ends_item(text: str, before: bool) -> bool:
+    """Whether a link word's line ends at its side (`text`: what comes before it on its line, or after it) as an
+    item's does: the line ends there, or comes a gap (a tab, two spaces), a mark that is no letter or digit ('|', '·',
+    ',', a bracket, an icon), an email, a web address or another link word ('taylor@example.com LinkedIn GitHub'). A
+    word of a sentence ('rebuilt the team website in Next.js') has another word there."""
+    line = text.rsplit("\n", 1)[-1] if before else text.split("\n", 1)[0]
+    edge = line[::-1] if before else line
+    if not edge.strip() or edge.startswith(("\t", "  ")) or not edge.lstrip()[0].isalnum():
+        return True
+    word = line.split()[-1 if before else 0]
+    return "@" in word or "://" in word or word.lower().startswith("www.") or word.strip(":,").lower() in LINK_WORDS
+
+
+def _item_word(before: str, after: str) -> bool:
+    """Whether a link word stands for an item of its line (a contact line's 'LinkedIn', a certification's 'Verify'),
+    not for a word of a sentence, which is read as written (_ends_item on both sides)."""
+    return _ends_item(before, True) and _ends_item(after, False)
+
+
+MAX_PAGE_LINKS = 200  # web links of one PDF page looked at: a resume's page has a few; a crafted one is read as text
+MAX_WORD_HEIGHT = 72.0  # points: a link taller than this is over more than a word's line
+MAX_WORD_LETTERS = 24  # letters under a link: more than any of LINK_WORDS has ('credential:' has 11)
+
+
+def linked_page(page):
+    """A pdfplumber page whose words that stand for a web link (word_link: 'LinkedIn', 'Verify'; an item of its line,
+    never a word of a sentence: _item_word) read as the address each opens: the letters under the link (by their
+    middles) become one piece of text, the address, where the word was, so the words and gaps around it read as
+    before. The page itself when it has none, or when its links cannot be read. Only a link of a word's height is
+    looked at, only the letters in its band of the page and under it (found by their middles in order), and none over
+    more letters than a link word has (MAX_WORD_LETTERS), so a page of many links and letters takes little longer to
+    read than its text."""
+    try:
+        links = [link for link in page.hyperlinks if _WEB.match(link.get("uri") or "")
+                 and link["bottom"] - link["top"] <= MAX_WORD_HEIGHT][:MAX_PAGE_LINKS]
+    except Exception:  # noqa: BLE001  an annotation pdfplumber cannot read: the text is read as it is
+        return page
+    if not links:
+        return page
+    bands: dict[int, list] = {}  # the page's letters by the point their middle is at, down the page
+    for char in page.chars:
+        if not char["text"].isspace():
+            bands.setdefault(int((char["top"] + char["bottom"]) / 2), []).append(char)
+    for band in bands.values():  # each band's letters left to right by their middles: a link finds its own at once
+        band.sort(key=lambda char: char["x0"] + char["x1"])
+    middles = {key: [(char["x0"] + char["x1"]) / 2 for char in band] for key, band in bands.items()}
+    dropped: set[int] = set()
+    for link in links:
+        spans = [(band, bisect_left(middles[band], link["x0"]), bisect_right(middles[band], link["x1"]))
+                 for band in range(int(link["top"]), int(link["bottom"]) + 1) if band in bands]
+        if sum(stop - start for _band, start, stop in spans) > MAX_WORD_LETTERS:
+            continue  # over more letters than a link word has: they are read as they are
+        under = [char for band, start, stop in spans for char in bands[band][start:stop]
+                 if id(char) not in dropped and link["top"] <= (char["top"] + char["bottom"]) / 2 <= link["bottom"]]
+        under.sort(key=lambda char: char["x0"])
+        address = word_link("".join(char["text"] for char in under), link["uri"]) if under else ""
+        if address and not _item_word(*_beside(bands, under, dropped)):
+            address = ""  # a word of a sentence ('the team website'): read as written
+        if address:
+            under[0]["text"], under[0]["x1"] = address, max(char["x1"] for char in under)
+            dropped |= {id(char) for char in under[1:]}
+    return page.filter(lambda obj: id(obj) not in dropped) if dropped else page
+
+
+def _beside(bands: dict[int, list], under: list, dropped: set[int]) -> tuple[str, str]:
+    """(the text before a link word's letters on its line, the text after them), as _ends_item reads it: the letters
+    of its band in order, a gap wider than half the font's size read as two spaces."""
+    top, bottom = min(char["top"] for char in under), max(char["bottom"] for char in under)
+    taken = {id(char) for char in under} | dropped
+    line = sorted((char for band in range(int(top), int(bottom) + 1) for char in bands.get(band, ())
+                   if id(char) not in taken), key=lambda char: char["x0"])
+
+    def text(chars: list, end: float) -> str:
+        out, edge = "", None
+        for char in chars:
+            gap = char["x0"] - edge if edge is not None else 0.0
+            out += ("  " if gap > char.get("size", 10) / 2 else " " if gap > char.get("size", 10) / 8 else "")
+            out, edge = out + char["text"], char["x1"]
+        if chars and end - chars[-1]["x1"] > chars[-1].get("size", 10) / 2:
+            out += "  "
+        return out
+
+    left = [char for char in line if char["x1"] <= under[0]["x0"] + 0.5]
+    right = [char for char in line if char["x0"] >= under[-1]["x1"] - 0.5]
+    before = text(left, under[0]["x0"])
+    after = text(right, right[0]["x0"]) if right else ""
+    if right and right[0]["x0"] - under[-1]["x1"] > right[0].get("size", 10) / 2:
+        after = "  " + after
+    return before, after
+
+
+def linked_text(paragraph: Paragraph) -> str:
+    """A Word paragraph's text (paragraph.text), with each hyperlink whose text is a word that stands for its web
+    address (word_link: 'LinkedIn', 'Verify') read as that address when it is an item of its line, never a word of a
+    sentence (_item_word)."""
+    if not paragraph._p.xpath("./w:hyperlink"):
+        return paragraph.text
+    items = list(paragraph.iter_inner_content())
+    texts = [item.text for item in items]
+    parts = []
+    for index, item in enumerate(items):
+        address = ""
+        if isinstance(item, Hyperlink):
+            try:
+                address = word_link(item.text, item.url)
+            except KeyError:  # a hyperlink whose address is missing from the file: its text as it is
+                address = ""
+            if address and not _item_word("".join(texts[:index]), "".join(texts[index + 1:])):
+                address = ""  # a word of a sentence ('the team website'): read as written
+        parts.append(address or item.text)
+    return "".join(parts)
+
+
 def _paragraph_text(paragraph: Paragraph, styles: tuple[dict, tuple[bool, bool]]) -> str:
     """A Word paragraph's text, with '• ' before it when Word draws a bullet or number before it in a list style ('List
     Bullet', 'List Paragraph' with numbering), or in any style with numbering of its own (Google Docs and LibreOffice
@@ -91,7 +243,7 @@ def _paragraph_text(paragraph: Paragraph, styles: tuple[dict, tuple[bool, bool]]
     listed = styles[0].get(style_id) if style_id else None
     if listed is None:  # no style, one not defined, or one of another type: the default paragraph style
         listed = styles[1]
-    text = paragraph.text
+    text = linked_text(paragraph)
     own = paragraph._p.find(_NUM_ID)
     own_drawn = own is not None and own.get(qn("w:val")) != "0"  # numbering of its own, whatever its style
     if not ((listed[0] or own_drawn) and text.strip()):
@@ -110,11 +262,12 @@ def file_kind(filename: str) -> str:
 
 def pdf_text(data: bytes, *, page_text: Callable[[Any], str] | None = None, separator: str = "\n") -> str:
     """The text of a PDF's first MAX_PDF_PAGES pages, each page's after `separator`; ValueError when it cannot be read.
-    `page_text` reads one page (pdfplumber's text when it is None)."""
+    `page_text` reads one page (pdfplumber's text when it is None). A word that stands for its link is read as the
+    address (linked_page)."""
+    read = page_text or (lambda page: page.extract_text() or "")
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            return separator.join(page_text(page) if page_text else (page.extract_text() or "")
-                                  for page in pdf.pages[:MAX_PDF_PAGES])
+            return separator.join(read(linked_page(page)) for page in pdf.pages[:MAX_PDF_PAGES])
     except Exception as exc:
         raise ValueError(f"Could not read the PDF: {exc}") from exc
 
@@ -145,7 +298,7 @@ def extract_text(data: bytes, filename: str) -> str:
         lines = [_paragraph_text(p, styles) for p in doc.paragraphs]
         for table in doc.tables:  # some resumes keep contact info or dates in tables
             for row in table.rows:
-                lines.extend(cell.text for cell in row.cells)
+                lines.extend("\n".join(linked_text(p) for p in cell.paragraphs) for cell in row.cells)
         text = "\n".join(lines)
     elif kind == "txt":
         text = data.decode("utf-8", errors="replace")
@@ -194,6 +347,52 @@ def _rules_job(rules: list[Company], profile: Profile, index: int) -> Company | 
     nth = sum(name(c) == name(company) for c in profile.companies[:index])
     same = [c for c in rules if name(c) == name(company)]
     return same[nth] if nth < len(same) else None
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def checked_links(profile: Profile, text: str) -> None:
+    """The model reader's certification links, each kept only when it is one the box keeps (certification_url) and the
+    resume text shows that same address (web_link: never a part of one) as the link of its certification's line
+    (take_link) or alone on the line under it, a link a narrow page wrapped onto the next line read whole as the
+    rules read it (_joined_links): never one a model made up, cut short or took from another certification. One link
+    goes to one certification. Changes the profile in place."""
+    lines = _joined_links(text.splitlines())
+    used: set[str] = set()
+    for cert in profile.certifications:
+        url, name = certification_url(cert.url), _letters(cert.name)
+        shown: set[str] = set()
+        for index, line in enumerate(lines if url and name else []):
+            if name in _letters(line):
+                shown.add(web_link(take_link(line)[0]))
+                link, rest = take_link(lines[index + 1]) if index + 1 < len(lines) else ("", "")
+                if link and not rest.strip():  # a link alone on the line under it
+                    shown.add(web_link(link))
+        address = web_link(url) if url else ""
+        cert.url = url if address and address in shown and address not in used else ""
+        if cert.url:
+            used.add(address)
+
+
+def rules_links(profile: Profile, text: str) -> bool:
+    """The model reader's certifications without a link (its prompt never asks for one; one the text does not show
+    is gone by then: checked_links), each given the link the rules read for the same certification (same_certification)
+    in the resume text, each link once, as the certificate reader does. Changes the profile in place; True when it
+    added one, which checked_links then checks again."""
+    if all(cert.url for cert in profile.certifications):
+        return False
+    used = {web_link(cert.url) for cert in profile.certifications if cert.url}
+    rules = [cert for cert in parse_resume_text(text).certifications if cert.url]
+    added = False
+    for cert in [cert for cert in profile.certifications if not cert.url]:
+        same = next((rule for rule in rules if web_link(rule.url) not in used
+                     and same_certification(rule.name, cert.name)), None)
+        if same is not None:
+            cert.url, added = same.url, True
+            used.add(web_link(same.url))
+    return added
 
 
 def checked_jobs(profile: Profile, text: str) -> list[str]:
@@ -265,6 +464,9 @@ async def read_resume(
                 company.projects = ""  # only the person types these (the title and bullets stay)
                 bullets = [" ".join(BULLET_MARK.sub("", b.strip(), count=1).split()) for b in company.bullets]
                 company.bullets = [bullet for bullet in bullets if bullet]  # the mark is taken off once, here
+            checked_links(profile, text)  # type: ignore[arg-type]
+            if rules_links(profile, text):  # type: ignore[arg-type]  # the links the model left out
+                checked_links(profile, text)  # type: ignore[arg-type]
             wrong = checked_jobs(profile, text)  # type: ignore[arg-type]
             if wrong:
                 notes.append("The model's job titles or bullets were not in the resume text for: " + ", ".join(wrong)

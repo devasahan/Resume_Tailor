@@ -475,7 +475,7 @@ def test_wrong_ticks_are_refused(client, user_client):
 def test_a_user_sees_the_rows_but_never_the_model(client, user_client):
     upload(user_client)
     run = tailor(user_client).json()
-    assert set(run["certifications"][0]) == {"name", "issuer", "year", "expires", "have"}
+    assert set(run["certifications"][0]) == {"name", "issuer", "year", "expires", "have", "url"}  # their own data
     assert "served_model" not in run and "cost_usd" not in run and "resume" not in run
     ticked = ticks(user_client, run["run_id"], [False, True, False, False])
     assert ticked.status_code == 200 and [r["have"] for r in ticked.json()["certifications"]] == [False, True, False, False]
@@ -617,7 +617,7 @@ def test_pasted_certifications_are_printed_without_asking(client):
     assert set(printed) <= {c.name for c in read_certification_list(TABLE)}  # only the person's own
     # pasting again replaces the list; an empty box clears it
     assert client.put(f"/api/resumes/{resume_id}/certifications", json={"text": "CKAD"}).json()[
-        "resume"]["profile"]["certifications"] == [{"name": "CKAD", "issuer": "", "year": "", "expires": ""}]
+        "resume"]["profile"]["certifications"] == [{"name": "CKAD", "issuer": "", "year": "", "expires": "", "url": ""}]
     assert client.put(f"/api/resumes/{resume_id}/certifications", json={"text": ""}).json()[
         "resume"]["profile"]["certifications"] == []
 
