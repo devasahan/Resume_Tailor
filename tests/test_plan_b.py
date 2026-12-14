@@ -339,7 +339,10 @@ def test_the_original_bullets_figures_are_the_persons_own(router, db):
 
 def test_the_latest_job_is_the_most_tailored(router, db):
     """The demo, as the prompt asks: the most recent job says its projects in the post's terms, jobs 2-3 keep their
-    own words with a term worked in, and older jobs keep their bullets as written."""
+    own words with a term worked in, and older jobs keep their bullets as written. Measured under "No figures": in
+    estimate mode an older job whose own bullets give no figure also gets its size and its result after its first
+    bullet's words (prompt v55: every job's first bullet with figures)."""
+    db.set_settings({"metrics_mode": "hints_only"})
     result = tailor(router, db, career(6), plan="B")
     analysis = result.analysis
     terms = [*analysis.must_have_skills, *analysis.nice_to_have_skills, *analysis.keywords]
@@ -364,6 +367,11 @@ def test_the_latest_job_is_the_most_tailored(router, db):
     assert added(0) > added(1) > 0 and added(2) > 0 and added(3) == added(4) == added(5) == 0
     for index in (3, 4, 5):  # older jobs: the same projects, the first bullet as written
         assert result.resume.experience[index].bullets[0] == result.resume.profile.companies[index].bullets[0]
+    db.set_settings({"metrics_mode": "estimate"})
+    estimated = tailor(router, db, career(6), plan="B")
+    for index in (3, 4, 5):  # the same words, then that job's size and its result
+        first, original = estimated.resume.experience[index].bullets[0], career(6).companies[index].bullets[0]
+        assert first.startswith(original.rstrip(".") + ", covering ") and validate.has_figure(first)
 
 
 # ---------------------------------------------------------------- the plan is kept
@@ -438,12 +446,16 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # post's people named as people, a post's term in the post's own meaning, the first bullet's full-stack guard, a
 # specialist tool over the notes' product name, an industry in a special title, the job's own industry after the
 # title only when the candidate worked in it, and the specialist tool's example said as the work BM25 does ("keyword
-# search ranking", never vector search). The user prompt is unchanged.
+# search ranking", never vector search); then with prompt v55, the only change since: the most recent company first
+# (the ATS WORDING rule's placement of a must-have and of the keywords, and the Honesty rule's) and the METRICS rule's
+# counts in estimate mode (the most recent job 2 or 3 bullets with figures, every other job 1, the candidate's own
+# figures always kept, each estimate one the candidate could speak to in an interview: tests/test_first_try.py). The
+# user prompt and the fix round's are unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "2dfcc622529fd5d5", ("estimate", "us", False): "a868fe74ec4a110c",
-    ("estimate", "eu", True): "eabfad2fdbc58149", ("estimate", "eu", False): "6e5af734ed772cfc",
-    ("hints_only", "us", True): "c78503e0ef5f7329", ("hints_only", "us", False): "d39da4d666a9b9b4",
-    ("hints_only", "eu", True): "c7e3e284365e4bf9", ("hints_only", "eu", False): "3c8c9ad6c1be8f8d",
+    ("estimate", "us", True): "b599c122a9115f0a", ("estimate", "us", False): "f0a04809c92b577b",
+    ("estimate", "eu", True): "e4699687ccd42eb1", ("estimate", "eu", False): "63e4158d8afdc1af",
+    ("hints_only", "us", True): "f5fb8afe878f2263", ("hints_only", "us", False): "79f1d9058b809f44",
+    ("hints_only", "eu", True): "a60084464bd3e954", ("hints_only", "eu", False): "10a85acbc2d7ee32",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "36982c2d5e16587a"
 SAMPLE_JOBS = [
@@ -472,7 +484,7 @@ def sample_revise(**kw) -> str:
 
 
 def test_plan_as_prompts_are_byte_identical_to_before():
-    assert PROMPT_VERSION == "v54"
+    assert PROMPT_VERSION == "v55"
     for (metrics, style, section), digest in PLAN_A_SYSTEM.items():
         assert sha(tailor_system(metrics, style, section)) == digest
         assert tailor_system(metrics, style, section, plan="A") == tailor_system(metrics, style, section)

@@ -147,21 +147,31 @@ def test_plan_b_says_a_figure_stays_at_its_own_job():
 
     system = tailor_system(plan="B")
     assert "a figure from one job's original bullets is never another job's" in system
-    assert "Older jobs use only the figures of their own original bullets" in system
+    # prompt v55: every job follows the METRICS rule's counts, its own figures first and every one kept
+    assert ("Every job follows the METRICS rule's counts, older jobs too: its own figures come first (those of its "
+            "original bullets and notes, and the hints), exactly as written, and every one is kept") in system
+    assert "Older jobs use only the figures of their own original bullets" not in system
 
 
 # ---------------------------------------------------------------- the fix round and the notes
-def test_the_fix_round_asks_only_the_recent_jobs_for_results(router, db, monkeypatch):
+def test_the_fix_round_asks_every_job_for_results_since_v55(router, db, monkeypatch):
+    """Since prompt v55 every job's first bullet gives its size and its result in Plan B too (an older job's own
+    figures first, else an estimate), so the check reads every job; a run made before read only the 3 most recent.
+    The demo opens every job that way, so its fix round asks no job for one."""
     sent = recorded(monkeypatch)
     tailor(router, db, career(6), plan="B")
-    revision = next(user for name, user in sent if name == "tailor_revision")
-    asked = revision.split("Your previous answer was rejected")[1].split("Revise the previous draft")[0]
+    revision = next((user for name, user in sent if name == "tailor_revision"), "")
+    asked = (revision.split("Your previous answer was rejected")[1].split("Revise the previous draft")[0] if revision
+             else "")
     for older in ("Contoso", "Fabrikam", "Tailspin Toys"):
         assert older not in asked
+    assert "These jobs open without a measured result" not in asked
     assert "with its size and its result as figures (for example 'for 83K" not in asked
     profile = career(6)
     resume = built(profile, [["Built it."], ["Wrote it."], ["Ran it."], ["Cleaned it."], ["Made it."], ["Did it."]])
-    assert validate.first_bullet_problems(resume, "B") == ["Northwind Labs", "Northwind Labs", "Bluefin Commerce"]
+    assert validate.first_bullet_problems(resume, "B") == [company.name for company in profile.companies]
+    assert validate.first_bullet_problems(resume, "B", "v54") == ["Northwind Labs", "Northwind Labs",
+                                                                  "Bluefin Commerce"]
     assert len(validate.first_bullet_problems(resume)) == 6
     assert "6 bullets" in " ".join(validate.thin_text_problems(resume))
     assert "3 bullets" in " ".join(validate.thin_text_problems(resume, "B"))

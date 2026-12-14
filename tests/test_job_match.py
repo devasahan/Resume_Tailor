@@ -456,7 +456,7 @@ def bullet_rule(text: str, name: str) -> str:
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("plan", ["A", "B"])
 def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
-    assert prompts.PROMPT_VERSION == "v54"
+    assert prompts.PROMPT_VERSION == "v55"
     assert validate.made_since("v54", validate.JOB_MATCH) and not validate.made_since("v53", validate.JOB_MATCH)
     text = prompts.tailor_system(metrics, plan=plan)
     assert "{{" not in text
@@ -520,7 +520,7 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
     else:
         assert (f"In the three most recent jobs, {specialist}; older jobs keep their tools as their original bullets "
                 "name them.") in text
-    # 7. the people the post asks the engineer to work with, and its documentation: written in, and marked
+    # 7. the people the post asks the engineer to work with, and its documentation: written in (no mark since v55)
     assert ('Within the 12, add the people the JD asks the engineer to work with, named as people ("product '
             'managers", also when the JD says "Product"; "designers" for "Design"; "QA"), and the practices it names '
             '("documentation"), only when the JD names them in its required qualifications or core responsibilities.'
@@ -530,8 +530,8 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
             "shown once each in the same modest way, in the summary or in the one bullet about that work.") in ats
     if plan == "B":
         assert ("a bullet may name the people the JD asks the engineer to work with and the practices it names (see "
-                "step 1), once each, inside the work of one of that job's own projects, never as a new project (the "
-                "app marks each one)") in text
+                "step 1), once each, inside the work of one of that job's own projects, never as a new project, the "
+                "most recent job first.") in text
 
 
 @pytest.mark.parametrize("plan", ["A", "B"])
@@ -576,7 +576,8 @@ def test_the_fix_round_never_moves_another_projects_figure_into_the_first_bullet
     assert "These jobs open without a measured result: Northwind Labs" in asked
     assert ("If a later bullet of the same job gives a figure for this same project, move it into the first bullet and "
             "say the later one in words. Never move another project's figure or result into it: a bigger figure from "
-            "other work stays in its own later bullet. Keep at most 3 bullets with figures in the current job") in asked
+            "other work stays in its own later bullet. Keep at most 3 bullets with figures in the most recent "
+            "job") in asked
     assert "move that result into the first bullet" not in asked
     if plan == "B":
         assert "a figure from that project's own original bullet exactly as written" in asked
@@ -669,7 +670,7 @@ def test_every_place_is_marked_however_many_there_are(plan):
     result.resume, result.analysis = twelve_places(result.resume.profile), analysis
     tailor.run_checks(result, POST)
     assert ("summary", ["product managers"]) in marked(result)
-    assert {"where": "Summary", "terms": ["product managers"]} in main.public_run(result)["check"]["added"]
+    assert "added" not in main.public_run(result)["check"]  # since v55 the box lists none of them
 
 
 @pytest.mark.parametrize("plan", ["A", "B"])
@@ -713,14 +714,13 @@ def test_each_mention_of_the_people_and_documentation_is_marked(plan):
 
 
 # ------------------------------------------------------------------ Part B: the check the page shows
-def test_the_check_lists_what_the_job_asks_for_and_what_was_added():
+def test_the_check_lists_what_the_job_asks_for_and_nothing_that_was_added():
     check = main.public_run(checked())["check"]
     # the must-haves first, then the nice-to-haves; never a certification, each once (any letter case)
-    assert check["missing"] == ["Kotlin", "C#", "MongoDB", "React Native"]
-    assert check["added"] == [{"where": "Northwind Labs", "terms": ["product managers", "documentation"]},
-                              {"where": "Summary", "terms": ["designers"]}]
-    plan_b = main.public_run(checked("B"))["check"]
-    assert plan_b["added"] == check["added"]
+    assert check == {"missing": ["Kotlin", "C#", "MongoDB", "React Native"]}
+    # since v55 what was added is written in and never listed, in either plan (the run's own flags still hold it)
+    assert main.public_run(checked("B"))["check"] == check
+    assert marked(checked()) and marked(checked("B"))
 
 
 def test_a_term_the_resume_names_anywhere_is_not_missing():
@@ -729,7 +729,7 @@ def test_a_term_the_resume_names_anywhere_is_not_missing():
     assert main.public_run(checked(skills=skills))["check"]["missing"] == ["React Native"]
 
 
-def test_the_check_holds_at_most_12_and_10():
+def test_the_check_holds_at_most_12():
     names = ["Northwind Labs", "Bluefin Commerce", "Contoso", "Fabrikam", "Tailspin Toys", "Tailspin Sports"]
     jobs = [(names[i % len(names)], "Software Engineer", "Jan 2010", "Dec 2011", ["Built it."]) for i in range(12)]
     result = checked(profile=taylor(jobs))
@@ -739,39 +739,24 @@ def test_the_check_holds_at_most_12_and_10():
                     for i in range(12)] + [Flag(section="summary", text="s", reason="r", level="info", terms=["S"])]
     check = main.public_run(result)["check"]
     assert len(check["missing"]) == 12 and check["missing"][:2] == ["Kotlin", "Tool0"]
-    assert len(check["added"]) == 10 and check["added"][-1] == {"where": "Summary", "terms": ["S"]}  # always kept
-    # each job its own, in the resume's order; an employer named twice gives each job its title
-    assert [entry["where"] for entry in check["added"][:7]] == [
-        "Northwind Labs (Senior Software Engineer)", *(f"{name} (Software Engineer)" for name in names[1:]),
-        "Northwind Labs (Software Engineer)"]
-    assert all(set(entry) == {"where", "terms"} for entry in check["added"])
+    assert set(check) == {"missing"}  # the notes on what was added stay in the run's flags (since v55)
 
 
-def test_the_places_follow_the_resume_in_both_plans():
-    """The jobs in the resume's order, then the summary, whichever plan made the notes (Plan A's follow the post's
-    must-haves, Plan B's each bullet)."""
+def test_the_places_are_marked_in_the_runs_own_flags_in_both_plans():
+    """A bullet and the summary, whichever plan made the notes (Plan A's follow the post's must-haves, Plan B's each
+    bullet): kept in the run's own flags, never in the box (since v55)."""
     summary = SUMMARY.replace("with designers", "with product managers")
     bullets = ["Built the TypeScript and React intake app on AWS with designers, cutting intake errors from 41 to 6.",
                "Wrote the GraphQL API on AWS, shipping 23 releases a quarter without rollbacks."]
     for plan in ("A", "B"):
-        added = main.public_run(checked(plan, summary=summary, bullets=bullets))["check"]["added"]
-        assert added == [{"where": "Northwind Labs", "terms": ["designers"]},
-                         {"where": "Summary", "terms": ["product managers"]}], plan
+        result = checked(plan, summary=summary, bullets=bullets)
+        places = {(where, tuple(terms)) for where, terms in marked(result)
+                  if {"designers", "product managers"} & set(terms)}
+        assert places == {("experience:0", ("designers",)), ("summary", ("product managers",))}, plan
+        assert "added" not in main.public_run(result)["check"], plan
 
 
-def test_the_flags_of_one_place_are_one_entry():
-    result = checked()
-    result.flags = [Flag(section="experience:0", text="a", reason="r", level="verify", terms=["Python", "AWS"]),
-                    Flag(section="experience:1", text="b", reason="r", level="verify", terms=["Kafka"]),
-                    Flag(section="experience:0", text="c", reason="r", level="verify", terms=["aws", "Docker"]),
-                    Flag(section="skills", text="Jest", reason="Related skill added", level="info"),
-                    Flag(section="experience:9", text="d", reason="r", level="info", terms=["Go"])]  # no such job
-    assert main.public_run(result)["check"]["added"] == [
-        {"where": "Northwind Labs", "terms": ["Python", "AWS", "Docker"]},
-        {"where": "Bluefin Commerce", "terms": ["Kafka"]}]
-
-
-def test_a_run_saved_before_its_flags_named_their_terms_reads_them_from_the_notes():
+def test_a_run_saved_before_its_flags_named_their_terms_lists_none_of_them():
     result = checked()
     result.flags = [
         Flag(section="experience:0", text="a", level="info",
@@ -785,14 +770,11 @@ def test_a_run_saved_before_its_flags_named_their_terms_reads_them_from_the_note
                      "remove it.")),
         Flag(section="experience:0", text="d", level="verify", reason="'41' is an estimate, not a number you gave."),
     ]
-    assert main.public_run(result)["check"]["added"] == [
-        {"where": "Northwind Labs", "terms": ["Go", "Kafka"]},
-        {"where": "Bluefin Commerce", "terms": ["Python", "dbt", "AWS"]},
-        {"where": "Summary", "terms": ["designers"]}]
+    assert main.public_run(result)["check"] == {"missing": ["Kotlin", "C#", "MongoDB", "React Native"]}
 
 
 def test_an_older_run_without_an_analysis_gets_an_empty_check():
-    empty = {"missing": [], "added": []}
+    empty = {"missing": []}
     assert main.public_run(TailorResult(requested_model="m"))["check"] == empty
     no_analysis = checked()
     no_analysis.analysis = None
@@ -856,17 +838,14 @@ def tailored(client, **body) -> dict:
 
 
 def test_the_check_is_sent_to_every_account_and_comes_back_with_the_saved_run(client, user_client):
-    """The demo reads the post's preferred skills as nice-to-haves it cannot show from this career, and marks what it
-    added to match the post."""
+    """The demo reads the post's preferred skills as nice-to-haves it cannot show from this career; what it added to
+    match the post is never listed (since v55)."""
     client.put("/api/settings", json={"resume_model": "demo-concise"})  # what another account's runs are made with
     admin = tailored(client)
     mine = tailored(user_client)
     for answer in (admin, mine):
         assert answer["status"] == "ok"
-        assert answer["check"]["missing"] == ["C#", "MongoDB", "React Native"]
-        assert answer["check"]["added"] and all(set(e) == {"where", "terms"} for e in answer["check"]["added"])
-        assert {entry["where"] for entry in answer["check"]["added"]} <= {"Northwind Labs", "Bluefin Commerce",
-                                                                         "Contoso", "Summary"}
+        assert answer["check"] == {"missing": ["C#", "MongoDB", "React Native"]}
     assert "flags" not in mine and "notes" not in mine and "cost_usd" not in mine  # nothing else of the flags
     # a reload (or History) reads the saved run: the same check, for its owner and for the admin
     assert user_client.get(f"/api/runs/{mine['run_id']}").json()["check"] == mine["check"]
@@ -922,7 +901,7 @@ def test_the_check_comes_with_a_slow_runs_answer(tmp_path, monkeypatch):
 
 def test_an_older_saved_run_reads_back_with_an_empty_check(client):
     run_id = client.app.state.db.save_run(TailorResult(requested_model="m", status="ok"), None, "")
-    assert client.get(f"/api/runs/{run_id}").json()["check"] == {"missing": [], "added": []}
+    assert client.get(f"/api/runs/{run_id}").json()["check"] == {"missing": []}
 
 
 def test_a_run_saved_without_its_post_still_leaves_out_credentials():
@@ -984,8 +963,6 @@ async function show(c) {
 """
 MISSING_LINE = ("This job asks for, but your resume doesn't show: C#, MongoDB, React Native. If you have done any of "
                 "these, add them to that job's Projects notes on the Profile page, then tailor again.")
-ADDED_LINE = ("Added to match this job. Check each is true, or edit them out: Northwind Labs: product managers, "
-              "documentation; Summary: designers.")
 BOTH = {"check": {"missing": ["C#", "MongoDB", "React Native"],
                   "added": [{"where": "Northwind Labs", "terms": ["product managers", "documentation"]},
                             {"where": "Summary", "terms": ["designers"]}]}}
@@ -1006,18 +983,17 @@ def test_the_tailor_page_shows_the_check_before_you_send(tmp_path):
                                                            "admin": {"admin": True, "runs": runs[:1]}})
     user = seen["user"]
     title = ["Check before you send"]
-    assert user[0] == {"hidden": False, "title": title, "lines": [MISSING_LINE, ADDED_LINE],
-                       "tags": ["H3", "P", "STRONG", "P", "STRONG"]}
+    # since v55 only what the job asks for: an answer that still holds an added list shows none of it
+    assert user[0] == {"hidden": False, "title": title, "lines": [MISSING_LINE], "tags": ["H3", "P", "STRONG"]}
     assert user[1]["hidden"] is False and user[1]["lines"] == [MISSING_LINE]
-    assert user[2]["hidden"] is False and user[2]["lines"] == [ADDED_LINE]
+    assert user[2]["hidden"] is True and user[2]["lines"] == []
     assert user[3]["hidden"] is True and user[3]["lines"] == []
     assert user[4]["hidden"] is True and user[4]["lines"] == []
     # every word as text: a term that looks like markup stays literal, and makes no element
     assert user[5]["lines"] == [
         ("This job asks for, but your resume doesn't show: <b>x</b>. If you have done any of these, add them to that "
-         "job's Projects notes on the Profile page, then tailor again."),
-        "Added to match this job. Check each is true, or edit them out: <i>Contoso</i>: <script>y</script>."]
-    assert set(user[5]["tags"]) == {"H3", "P", "STRONG"}
+         "job's Projects notes on the Profile page, then tailor again.")]
+    assert user[5]["tags"] == ["H3", "P", "STRONG"]
     assert user[6] == user[0]
     assert seen["admin"][0] == user[0]  # every account sees it, the admin too
 
@@ -1033,9 +1009,10 @@ def test_the_panel_sits_under_the_chips_and_is_built_with_text_only():
 def test_the_readme_says_the_new_rules_and_the_box():
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     for phrase in (
-        "5. **Check before you send**: a box under the result's chips lists two things, for every account.",
+        ("5. **Check before you send**: a box under the result's chips lists what the job asks for that your resume "
+         "does not show, for every account:"),
         "If you have done any of these, add them to that job's project notes",
-        "Check that each one is true, or edit it out.",
+        "The box comes back when you open the run again, and it is hidden when the list is empty.",
         "An industry is shown there only when it is the job's own industry and you worked in it:",
         'the app leaves "Healthcare" off, and an area such as "Healthcare AI" too, with a note',
         "It names an industry, or a rule such as HIPAA, only when the job is in that industry or the post asks for it.",
@@ -1048,9 +1025,7 @@ def test_the_readme_says_the_new_rules_and_the_box():
         "Every AI coding tool your bullets or summary name (GitHub Copilot, Claude Code, Cursor) is in the skills too",
         'is said as the work it did ("keyword search ranking")',
         "6. **Download resume PDF**",
-        # the review's fixes: the box's order, the post's people out of the skills, a product's own name
-        ("The jobs come in the order of your resume, then the summary, and two jobs at one employer each show their "
-         "title."),
+        # the review's fixes: the post's people out of the skills, a product's own name
         ("The people the post asks you to work with (product managers, designers) are never skills either: the app "
          "takes them out, with a note."),
         ('It never takes another word or a product\'s own name for a tool ("cursor-based pagination", a database '
@@ -1058,3 +1033,4 @@ def test_the_readme_says_the_new_rules_and_the_box():
     ):
         assert phrase in readme, phrase
     assert "- **Each job opens with its biggest win.**" not in readme
+    assert "Second, what the AI added to match the job" not in readme  # since v55 the box lists only what is missing

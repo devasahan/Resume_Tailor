@@ -64,12 +64,15 @@ def test_density_limits_per_role_and_overall(profile):
     out.sections.experience[1].bullets = ["Cut runtime by 23.4%", "Saved 17.8% of spend", "Served 38 analysts",
                                           "Built pipelines"]
     out.sections.experience[2].bullets = ["Cut runtime by 23.4%", "Saved 17.8% of spend"]
-    problems = validate.metric_density_problems(validate.build_resume(profile, out))
+    problems = validate.metric_density_problems(validate.build_resume(profile, out), "", "v54")  # a run made before v55
     assert any("Northwind Labs: 4 of 5" in p for p in problems)  # the current job may carry 3
     assert any("Contoso Systems: 3 of 4" in p for p in problems)  # every other job 2
     # each job's first and the figure bullets the rule allows (2 more in the current job, 1 more in every other) are
     # not counted in the share (prompt v38): only those over a job's limit, so here it adds nothing to the two above
     assert len(problems) == 2
+    # since v55 every other job carries 1, its first: Fabrikam's second figure bullet is one too many there
+    assert "Fabrikam: 2 of 2 bullets have figures" in validate.metric_density_problems(validate.build_resume(profile,
+                                                                                                             out))
     out = make_output()
     out.sections.experience[0].bullets = ["Cut runtime by 23.4%", "Saved 17.8% of spend", "Served 38 analysts",
                                           "Built pipelines", "Moved the loads to Airflow"]  # 3 figures: allowed here
@@ -81,9 +84,11 @@ def test_density_limits_per_role_and_overall(profile):
 
 def test_prompt_asks_for_fewer_figures():
     text = tailor_system("estimate")
-    assert "Every job's first bullet gives two figures, its size and its result" in text
-    assert "The current job also puts one figure in up to 2 more of its bullets" in text
-    assert "every other job has at most one more figure bullet, older or short roles usually none" in text
+    # prompt v55: the most recent job 2 or 3 bullets with figures, every other job exactly 1, its first
+    assert "The most recent job has 2 or 3 bullets with figures: its first bullet gives two figures" in text
+    assert "and 1 or 2 more of its bullets give one figure each" in text
+    assert "Every other job has exactly 1 bullet with figures, its first, with its size and its result." in text
+    assert "every other job has at most one more figure bullet" not in text
 
 
 class Dense(LLMClient):

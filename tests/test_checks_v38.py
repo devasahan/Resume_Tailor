@@ -308,34 +308,37 @@ def test_two_result_led_bullets_cost_no_rewrite(router, db, registry, profile):
                                     [6, 5, 4, 4, 3, 2, 2, 2], [3, 2, 2, 1, 1], [3, 2, 1, 2, 1], [5, 2, 1, 1, 1],
                                     [6, 3, 3], [3, 1, 1, 1, 1, 1, 1]])
 def test_a_draft_at_the_metrics_rules_allowance_has_no_density_problem(counts):
-    # the current job: its first bullet and 2 more with figures; every other job: its first and at most 1 more,
-    # older or short roles usually none ([5, 2, 1, 1, 1]: the plan of five stays of about three years, about half
-    # for the current job)
+    # a run made before prompt v55: the current job, its first bullet and 2 more with figures; every other job, its
+    # first and at most 1 more, older or short roles usually none ([5, 2, 1, 1, 1]: the plan of five stays of about
+    # three years, about half for the current job)
     usual = jobs_resume(counts, [2, 1] + [0] * (len(counts) - 2))
     most = jobs_resume(counts, [2] + [1] * (len(counts) - 1))
-    assert validate.metric_density_problems(usual) == validate.metric_density_problems(most) == []
+    assert validate.metric_density_problems(usual, "", "v54") == validate.metric_density_problems(most, "", "v54") == []
+    # since v55: the most recent job, its first bullet and up to 2 more; every other job, its first only
+    assert validate.metric_density_problems(jobs_resume(counts, [2] + [0] * (len(counts) - 1))) == []
 
 
 def test_too_many_figures_are_still_found():
+    """A run made before prompt v55 (its own rule: the current job 3, every other job 2)."""
     resume = jobs_resume([5, 3, 3], [3, 2, 0])  # 4 and 3 bullets with figures
-    assert validate.metric_density_problems(resume) == [
+    assert validate.metric_density_problems(resume, "", "v54") == [
         "Employer A: 4 of 5 bullets have figures", "Employer B: 3 of 3 bullets have figures"]
     resume = jobs_resume([4, 2, 2, 2], [2, 1, 1, 1])  # every older job's every bullet has one: its first and 1 more
-    assert validate.metric_density_problems(resume) == []  # within the rule
+    assert validate.metric_density_problems(resume, "", "v54") == []  # within the rule
     resume.experience[0].bullets[3] = FIGURE_MORE  # one more than the current job may have
-    assert validate.metric_density_problems(resume) == ["Employer A: 4 of 4 bullets have figures"]
+    assert validate.metric_density_problems(resume, "", "v54") == ["Employer A: 4 of 4 bullets have figures"]
 
 
 def test_the_share_counts_only_figures_beyond_the_rule():
-    resume = jobs_resume([3, 3, 3], [2, 2, 2])  # every older job one figure bullet over its limit
-    assert validate.metric_density_problems(resume) == [
+    resume = jobs_resume([3, 3, 3], [2, 2, 2])  # every older job one figure bullet over its limit (before v55)
+    assert validate.metric_density_problems(resume, "", "v54") == [
         "Employer B: 3 of 3 bullets have figures", "Employer C: 3 of 3 bullets have figures",
         ("2 of 2 bullets have figures, not counting each job's first or up to 2 more in the current job and 1 more in "
          "every other job")]
 
 
-FIVE_JOBS = [  # each first bullet with its size and result, the current job 2 more figures, jobs 2 and 3 one more; the
-    # current job names the post's most wanted language (Python), as the prompt asks since v39
+FIVE_JOBS = [  # each first bullet with its size and result, the current job 2 more figures, every other job its first
+    # only (prompt v55); the current job names the post's most wanted language (Python), as the prompt asks since v39
     [("Designed the Airflow ETL platform behind claims analytics, loading 1.7TB of daily events into Snowflake for "
       "38 analysts."),
      "Mentored 14 data engineers through code reviews on Spark jobs, cutting review rounds from 16 to 9 per release.",
@@ -343,10 +346,9 @@ FIVE_JOBS = [  # each first bullet with its size and result, the current job 2 m
       "reports.")],
     [("Built the Python ingestion service for 4.6K store feeds on AWS Lambda, cutting failed loads from 87 to 31 a "
       "month."),
-     ("Moved legacy SQL Server reports to Snowflake with tested models, saving analysts 12 hours of manual exports a "
-      "week.")],
+     "Moved legacy SQL Server reports to Snowflake with tested models, so analysts stopped running manual exports."],
     ["Rebuilt the Spark batch jobs for 23 regional offices on AWS EMR, bringing the nightly run from 6.4 to 2.9 hours.",
-     "Added CI/CD for the data pipelines with Jenkins and Docker, catching 19 broken transforms in the first quarter."],
+     "Added CI/CD for the data pipelines with Jenkins and Docker, catching broken transforms before each release."],
     [("Wrote the Python and SQL ETL jobs for the marketing mart on PostgreSQL, joining 3.2M campaign rows a night for "
       "analysts.")],
     [("Automated the weekly finance extracts in Python and SQL for 41 store managers, ending a 2-day manual "
@@ -394,7 +396,8 @@ class Dense(Rewrites):
                               "its batch schedule and adding checks to every load" for i in range(len(exp["bullets"]))]
 
 
-RULE = "at most 3 bullets with figures in the current job and 2 in every other job"
+RULE = "at most 3 bullets with figures in the most recent job and 1 in every other job"  # prompt v55
+RULE_V38 = "at most 3 bullets with figures in the current job and 2 in every other job"  # a run made before v55
 
 
 def test_every_density_text_says_the_metrics_rules_numbers(router, db, registry, profile):
@@ -405,12 +408,13 @@ def test_every_density_text_says_the_metrics_rules_numbers(router, db, registry,
     asked = client.fix_round()
     assert "Too many bullets carry numbers" in asked and RULE in asked
     assert "2 in 5" not in asked and "at most 2 bullets per employer" not in asked
-    dense = TailorResult(requested_model="demo-concise", resume=jobs_resume([5, 3, 3], [4, 2, 0]),
-                         analysis=result.analysis, page_target=1, metrics_mode="estimate",
-                         style=design_style("Letter"))
-    tailor.run_checks(dense, SAMPLE_JD)
-    warning = next(w for w in dense.ats_warnings if w.startswith("Many bullets carry figures"))
-    assert RULE in warning and "at most 2 per role" not in warning
+    for version, rule in (("v55", RULE), ("v54", RULE_V38), ("", RULE_V38)):  # each run's own rule
+        dense = TailorResult(requested_model="demo-concise", resume=jobs_resume([5, 3, 3], [4, 2, 0]),
+                             analysis=result.analysis, page_target=1, metrics_mode="estimate",
+                             style=design_style("Letter"), prompt_version=version)
+        tailor.run_checks(dense, SAMPLE_JD)
+        warning = next(w for w in dense.ats_warnings if w.startswith("Many bullets carry figures"))
+        assert rule in warning and "at most 2 per role" not in warning, version
 
 
 def test_the_first_bullet_fix_says_the_metrics_rules_numbers(router, db, registry, profile):

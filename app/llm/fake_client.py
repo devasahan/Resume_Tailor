@@ -26,9 +26,11 @@ a job that ended before 2023 is a "Machine Learning Engineer", not an "AI Engine
 Plan B (the Tailor page's switch, `plan` in the context) keeps each job's title as the profile holds it and builds
 each job's bullets from its own original bullets (plan_b_bullets): the most recent job's say each project with the
 post's terms, jobs 2-3 work one of the post's terms into the project's own words, and older jobs keep their bullets as
-written; its headline is the post's role at its level, which the summary opens with, followed by the years in the
-post's area when the person's own titles show it started later in the career and they meet the years the post asks for
-(area_years, v52).
+written; in estimate mode, as in Plan A, the most recent job has 2 or 3 bullets with figures and every other job 1, its
+first (v55: an older job's first bullet as written, with its size and its result after it, unless its own bullets give
+a figure: the person's own figures are kept); its headline is the post's role at its level, which the summary opens
+with, followed by the years in the post's area when the person's own titles show it started later in the career and
+they meet the years the post asks for (area_years, v52).
 Its cover letter has the shape the letter prompt asks for (v48): 4 paragraphs of 280-360 words in plain, confident
 sentences: why the person fits the role, the post's next needs one by one (each named as the post names it, then the
 resume's own result for it), two first steps on the work the post describes ("I will ..."), and a short close.
@@ -614,6 +616,16 @@ PLAN_B_FULL = [
     "{verb} {project} on {k1}, with {k2} reviews that kept the team's work consistent.",
 ]
 PLAN_B_TAILORED = "{verb} {project}, using {k1} for the parts that needed it."
+# Plan B in estimate mode (prompt v55): the most recent job's first bullet gives its size and its result and 1 or 2 more
+# of its bullets one figure each (CURRENT_COUNTS), up to 3 bullets with figures; every other job's first bullet gives
+# its size and its result, unless the job's own bullets give a figure already (the person's own figures are kept, and
+# estimates are added only where a job has fewer). A later bullet of the most recent job says its reach in words.
+PLAN_B_LEAD = "{verb} {project} with {k1} for {size}, cutting manual follow-up from {was} to {now} hours."
+PLAN_B_TAILORED_LEAD = "{verb} {project} with {k1} for {size}, cutting rework from {was} to {now} hours."
+PLAN_B_OLDER_LEAD = "{bullet}, covering {size} and cutting report errors from {was} to {now} a week."
+PLAN_B_COUNTED = ("{verb} {project} in {k1}, adding {k2} checks that caught {count} broken releases a quarter.",
+                  "{verb} {project} on {k1}, with {k2} reviews that kept {count} teams' work consistent.")
+PLAN_B_FULL_WORDS = "{verb} {project} with {k1} and {k2}, cutting manual follow-up for the teams that relied on it."
 # A project that carries a second bullet (a job given more bullets than its original has) opens with another verb, and
 # an older job's says the same project once more in other words
 PLAN_B_AGAIN = ("Extended", "Tested", "Documented", "Monitored", "Hardened", "Reviewed")
@@ -634,13 +646,16 @@ def _project(bullet: str) -> tuple[str, str]:
 
 
 def plan_b_bullets(company: dict, index: int, n: int, mine: list[str], language: str | None,
-                   current: bool) -> list[str]:
+                   current: bool, estimate: bool = False) -> list[str]:
     """Plan B's bullets for one job (the index-th most recent), `n` of them, from its own original bullets in order (a
     project carries a second bullet when there are fewer): the most recent job says each project with the post's
     terms (`mine`, what the job could use; the current job names `language` in its second bullet), jobs 2-3 work one
-    term into the project's own words, and older jobs keep each original bullet as written."""
+    term into the project's own words, and older jobs keep each original bullet as written. In estimate mode
+    (`estimate`, prompt v55) the figures follow the METRICS rule's counts (_estimated): 2 or 3 bullets with figures at
+    the most recent job, the first one at every other job (an older job's first bullet as written, with its size and
+    its result after it), the person's own figures kept."""
     originals = [str(b) for b in company.get("bullets") or []] or ["Delivered the team's planned work."]
-    bullets = []
+    bullets, parts = [], []
     for j in range(n):
         original = originals[j % len(originals)]
         verb, project = _project(original)
@@ -651,15 +666,45 @@ def plan_b_bullets(company: dict, index: int, n: int, mine: list[str], language:
         k1, k2 = fresh[j % len(fresh)], fresh[(j + 1) % len(fresh)]
         if current and language and j == 1 and not count(project, language):
             k1 = language
+        parts.append((verb, project, k1, k2, original))
         if index == 0:
-            bullets.append(PLAN_B_FULL[j % len(PLAN_B_FULL)].format(
-                verb=verb, project=project, k1=k1, k2=k2, size=LEAD_SIZES[j % len(LEAD_SIZES)]))
+            template = PLAN_B_FULL[j % len(PLAN_B_FULL)]
+            if estimate and j and "{size}" in template:  # estimate mode: a figure only where the METRICS rule asks
+                template = PLAN_B_FULL_WORDS
+            bullets.append(template.format(verb=verb, project=project, k1=k1, k2=k2,
+                                           size=LEAD_SIZES[j % len(LEAD_SIZES)]))
         elif index < PLAN_B_TAILORED_JOBS:
             bullets.append(PLAN_B_TAILORED.format(verb=verb, project=project, k1=k1))
         elif again:
             bullets.append(PLAN_B_OLDER_AGAIN.format(verb=verb, project=project))
         else:  # the same project, in the person's own words
             bullets.append(original if original.endswith(".") else original + ".")
+    return _estimated(bullets, parts, index) if estimate else bullets
+
+
+def _estimated(bullets: list[str], parts: list[tuple[str, str, str, str, str]], index: int) -> list[str]:
+    """Plan B's bullets of the index-th most recent job with the estimates the METRICS rule asks for (prompt v55): the
+    first bullet, when it has no figure, gives its size and its result (LEAD_SIZES, LEAD_BASES), at the most recent job
+    always and at every other job only when none of its bullets gives one of the person's own; then the most recent
+    job's second and third bullets one figure each (CURRENT_COUNTS) while it has fewer than 3 bullets with figures.
+    `parts`: each bullet's (verb, project, first term, second term, original bullet)."""
+    bullets = list(bullets)
+    figured = sum(map(has_figure, bullets))
+    if bullets and not has_figure(bullets[0]) and (index == 0 or not figured):
+        verb, project, k1, _k2, original = parts[0]
+        was, now = LEAD_BASES[index % len(LEAD_BASES)]
+        values = {"verb": verb, "project": project, "k1": k1, "size": LEAD_SIZES[index % len(LEAD_SIZES)],
+                  "was": was, "now": now, "bullet": original.strip().rstrip(".")}
+        template = (PLAN_B_LEAD if index == 0 else PLAN_B_TAILORED_LEAD if index < PLAN_B_TAILORED_JOBS
+                    else PLAN_B_OLDER_LEAD)
+        bullets[0] = template.format(**values)
+        figured += 1
+    for j in (1, 2) if index == 0 else ():
+        if j < len(bullets) and figured < 3 and not has_figure(bullets[j]):
+            verb, project, k1, k2, _original = parts[j]
+            bullets[j] = PLAN_B_COUNTED[j - 1].format(verb=verb, project=project, k1=k1, k2=k2,
+                                                      count=CURRENT_COUNTS[j - 1])
+            figured += 1
     return bullets
 
 
@@ -967,7 +1012,7 @@ class FakeClient(LLMClient):
                 mine = [term for term in k if fits_era(term, 0, end)] or GENERIC
                 held = is_current(Company.model_validate(company), index)
                 experience.append({"company_index": index, "job_title": str(company.get("job_title", "")),
-                                   "bullets": plan_b_bullets(company, index, n, mine, language, held)})
+                                   "bullets": plan_b_bullets(company, index, n, mine, language, held, estimate)})
                 continue
             mine = [term for term in k if fits_era(term, index, end)] or GENERIC  # only what this job could use
             lead = first_project(str(company.get("projects", "")))  # the person's own work, from their notes
@@ -975,7 +1020,9 @@ class FakeClient(LLMClient):
             held = is_current(Company.model_validate(company), index)  # the current job: its own figures
             for j in range(n):
                 template = bank[(index * 2 + j) % len(bank)]
-                if j >= len(bank) and "23.4%" in written(template, held):  # the one invented figure: once per job
+                # the one invented figure: once per job, and in estimate mode only at the current job, whose 3 bullets
+                # with figures the METRICS rule allows (prompt v55: every other job has 1, its first)
+                if "23.4%" in written(template, held) and (j >= len(bank) or (estimate and index != current)):
                     template = bank[(index * 2 + j + 1) % len(bank)]
                 if j == 0 and ctx.get("metrics", "estimate") == "estimate":  # opens with its size and its result
                     template = LEADS[index % len(LEADS)]

@@ -283,27 +283,17 @@ function showResult(run, view = 'resume') {
   preview(run.cover_letter ? view : 'resume');
 }
 
-// Check before you send, for every account: what the job asks for that the resume does not show, and what the AI
-// added to match the job (run.check, from the server). Hidden when both lists are empty. Words go in as text only.
+// Check before you send, for every account: what the job asks for that the resume does not show (run.check, from the
+// server). Nothing of what the AI added to match the job (prompt v55: written in, never marked), even from an answer
+// that still holds such a list. Hidden when the list is empty. Words go in as text only.
 const MISSING_LEAD = 'This job asks for, but your resume doesn\'t show:';
 const MISSING_TIP = ' If you have done any of these, add them to that job\'s Projects notes on the Profile page, then '
   + 'tailor again.';
-const ADDED_LEAD = 'Added to match this job. Check each is true, or edit them out:';
 function showCheck(run) {
-  const check = run.check || {};
-  const missing = check.missing || [], added = check.added || [];
-  const lines = [];
-  if (missing.length) {
-    lines.push(el('p', { class: 'small' }, el('strong', { text: MISSING_LEAD }), ` ${missing.join(', ')}.`,
-      MISSING_TIP));
-  }
-  if (added.length) {
-    const places = added.map(place => `${place.where}: ${(place.terms || []).join(', ')}`).join('; ');
-    lines.push(el('p', { class: 'small' }, el('strong', { text: ADDED_LEAD }), ` ${places}.`));
-  }
-  $('#check').classList.toggle('hidden', !lines.length);
-  $('#check').replaceChildren(lines.length ? el('h3', { class: 'certs-title', text: 'Check before you send' }) : null,
-    ...lines);
+  const missing = (run.check || {}).missing || [];
+  $('#check').classList.toggle('hidden', !missing.length);
+  $('#check').replaceChildren(...(missing.length ? [el('h3', { class: 'certs-title', text: 'Check before you send' }),
+    el('p', { class: 'small' }, el('strong', { text: MISSING_LEAD }), ` ${missing.join(', ')}.`, MISSING_TIP)] : []));
 }
 
 // The page's address names the run on screen ('/tailor?run=7'), and its history entry keeps the preview shown and

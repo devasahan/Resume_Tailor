@@ -94,7 +94,7 @@ def test_the_prompt_is_v54_and_both_plans_share_the_new_summary_and_specialties(
     """v52's summary and specialties, as v54 keeps them (v53's own first sentence is pinned in
     tests/test_summary_opening.py; v54 names an industry after the title only when it is the job's own, pinned
     in tests/test_job_match.py)."""
-    assert prompts.PROMPT_VERSION == "v54"
+    assert prompts.PROMPT_VERSION == "v55"
     plan_a, plan_b = (prompts.tailor_system(metrics, spelling, plan=plan) for plan in ("A", "B"))
     for name in ("SUMMARY", "SPECIALTIES"):
         assert section(plan_a, name) == section(plan_b, name)  # one text for both plans

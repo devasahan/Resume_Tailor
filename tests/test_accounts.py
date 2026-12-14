@@ -211,8 +211,9 @@ def test_users_never_choose_the_model_or_see_its_name_or_cost(client, user_clien
     run = tailor(user_client, model="demo-concise", compare=True).json()
     assert set(run) == {"run_id", "status", "error", "pages", "fits", "coverage", "cover_letter", "created_at",
                         "spelling", "plan", "certifications", "check"}  # the plan: Plan A or Plan B (the Tailor
-    # page's chip); the check: the Check before you send lists (prompt v54), never the notes they come from
-    assert set(run["check"]) == {"missing", "added"}
+    # page's chip); the check: the Check before you send list (prompt v54; since v55 only what is missing), never the
+    # notes it comes from
+    assert set(run["check"]) == {"missing"}
     stored = client.get(f"/api/runs/{run['run_id']}").json()
     assert stored["requested_model"] == "demo-detailed"  # the Settings model, not the one asked for
     assert user_client.post("/api/profile/parse", files={"file": ("b.txt", b"x")}, data={"model": "demo-concise"}).status_code == 403

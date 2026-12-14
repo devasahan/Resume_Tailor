@@ -87,7 +87,7 @@ def rule_1(text: str) -> str:
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("spelling", ["us", "eu"])
 def test_the_prompt_is_v54_and_sentence_1_always_says_what_the_candidate_builds(metrics, spelling):
-    assert prompts.PROMPT_VERSION == "v54"
+    assert prompts.PROMPT_VERSION == "v55"
     assert validate.made_since("v53", validate.STRONGER_SUMMARY) and validate.stronger_summary("v53")  # no new gate
     plan_a, plan_b = (prompts.tailor_system(metrics, spelling, plan=plan) for plan in ("A", "B"))
     assert section(plan_a, "SUMMARY") == section(plan_b, "SUMMARY")  # one text for both plans

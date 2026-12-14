@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import re
 import time
 from datetime import date
 
@@ -151,8 +150,18 @@ def draft_text(resume: Resume) -> str:
     return "\n".join(lines)
 
 
+def recent_job_words(resume: Resume) -> str:
+    """How the rewrite pass names the most recent job (validate.current_job: the one marked current, else the first):
+    'Northwind Labs, the most recent job', or 'the most recent job' for a resume without one."""
+    job = validate.current_job(resume)
+    return (f"{resume.profile.companies[job.company_index].name}, the most recent job" if job is not None
+            else "the most recent job")
+
+
 def coverage_feedback(resume: Resume, analysis: JDAnalysis) -> str | None:
-    """Rewrite instructions when must-have JD terms are not shown in the summary or a bullet, else None."""
+    """Rewrite instructions when must-have JD terms are not shown in the summary or a bullet, else None. Each goes in
+    the most recent company's bullets first (prompt v55: recent_job_words), or in the summary for a broad area, and at
+    an older job only when that job's own work used it."""
     absent, listed_only = validate.unshown_must_haves(resume, analysis)
     if len(absent) + len(listed_only) < MIN_UNCOVERED_FOR_RETRY:
         return None
@@ -164,10 +173,11 @@ def coverage_feedback(resume: Resume, analysis: JDAnalysis) -> str | None:
         parts.append("These are only listed (in the skills, headline, titles or certifications) but not shown in the "
                      "summary or a bullet: " + ", ".join(f'"{t}"' for t in listed_only) + ".")
     return " ".join(parts) + (
-        " Put each one in word for word, in the summary or in one existing bullet of the employer where it fits "
-        "best (usually the most recent role), as part of the work that bullet describes (a soft skill such as "
-        "\"stakeholder management\" goes in the summary or in a bullet about that work, never as a closing \"with "
-        "stakeholders\" phrase), replacing weaker words so each bullet stays 15-22 words and the summary "
+        f" Put each one in word for word, in one existing bullet of {recent_job_words(resume)}, as part of the work "
+        "that bullet describes, or in the summary for a broad area; at an older job only when that job's own work "
+        "used it (a soft skill such as \"stakeholder management\" goes in the summary or in a bullet about that "
+        "work, never as a closing \"with stakeholders\" phrase), replacing weaker words so each bullet stays 15-22 "
+        "words and the summary "
         f"{validate.SUMMARY_AIM} words. Do not add or remove bullets: each employer keeps exactly the number given in "
         "<employers>. Use at most two of these phrases per bullet, never as a list."
     )
@@ -187,7 +197,8 @@ def keyword_feedback(resume: Resume, analysis: JDAnalysis, names: list[str],
                      terms: list[str] | None = None) -> str | None:
     """Rewrite instructions when the draft matches under 80% of the job post's keywords (the owner: the AI rewrites
     then), naming the missing ones (keyword_fix_terms, or `terms` when already found), else None. Each is worked in
-    only where the candidate's work plausibly used it, never stuffed, never a certification, never a copied
+    only where the candidate's work plausibly used it, the most recent company's bullets first (prompt v55:
+    recent_job_words; an older job only for its own work), never stuffed, never a certification, never a copied
     sentence."""
     terms = keyword_fix_terms(resume, analysis, names) if terms is None else terms
     if not terms:
@@ -197,8 +208,9 @@ def keyword_feedback(resume: Resume, analysis: JDAnalysis, names: list[str],
         f"The resume shows only {round(score * 100)}% of the job post's keywords; aim for "
         f"{round(KEYWORD_AIM * 100)}% or more. These keywords are not anywhere in it yet: "
         + ", ".join(f'"{term}"' for term in terms) + ". Work in each one that the candidate's work plausibly used, "
-        "once, where it fits naturally: a tool or method in the bullet about the work that used it, or in its skills "
-        "row in place of a less related item (through skill_changes); a broader area in the summary. Leave out any "
+        f"once, where it fits naturally: a tool or method in a bullet of {recent_job_words(resume)}, about the work "
+        "that used it (at an older job only when that job's own work used it), or in its skills row in place of a "
+        "less related item (through skill_changes); a broader area in the summary. Leave out any "
         "that the candidate's jobs could not have used. Never add a certification, never copy a sentence or a run of "
         "four words from the job description, and never list keywords in a bullet or repeat one to raise the count. "
         f"Keep each bullet 15-22 words, the summary {validate.SUMMARY_AIM} words, and the number of bullets per "
@@ -353,6 +365,16 @@ def language_warning(company: str, language: str | None, analysis: JDAnalysis | 
             f"example {languages.usual_language(analysis) or 'Python'}) in one of its bullets.")
 
 
+def few_figures_fix(company: str, count: int) -> str:
+    """The rewrite pass's line for a most recent job with fewer than 2 bullets with a figure
+    (validate.few_figure_bullets, prompt v55, estimate mode): one plain line, never a reason on its own to run past the
+    time limit."""
+    has = "no bullet" if count == 0 else f"only {count} bullet"
+    return (f"{company}, the most recent job, has {has} with a figure: it needs 2 or 3 (METRICS rule). Give its first "
+            "bullet its size and its result, and 1 or 2 more of its bullets one figure each (users or runs per day, "
+            "tests run and regressions caught, a cost saved), the candidate's own numbers first.")
+
+
 def summary_strength_fix(named: list[str], more: list[str], no_figure: bool) -> str:
     """The rewrite pass's line for a summary that is weak for the post (rules.summary_strength, prompt v52): it names
     fewer than 3 of the post's must-haves that the bullets show (`named`; `more`: the others the bullets show, the
@@ -408,15 +430,18 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
         "reviewer": (reviewer_warnings(resume, result.style, analysis, result.prompt_version)
                      if result.page_target else []),
         "missing": validate.missing_language(resume, analysis, jd_text) if result.page_target else None,
-        "openers": validate.first_bullet_problems(resume, result.plan) if result.metrics_mode == "estimate" else [],
+        "openers": (validate.first_bullet_problems(resume, result.plan, result.prompt_version)
+                    if result.metrics_mode == "estimate" else []),
         "unshown": validate.unshown_must_haves(resume, analysis),
         # a figure the notes give whole is theirs
         "flags": validate.claim_flags(resume, jd_text, allowed, own, result.plan, result.prompt_version),
         "certifications": validate.certification_mentions(resume, names),
         "posting": posting_flags(result, backing, language),
-        # in hints-only mode, a figure the person gave is theirs to use: it never counts toward the density
+        # a figure the person gave is theirs to use: it never counts toward the density (since prompt v55 in either
+        # mode, before it in hints-only mode only)
         "dense": validate.metric_density_problems(
-            resume, f"{result.hints}\n{own}" if result.metrics_mode == "hints_only" else ""),
+            resume, f"{result.hints}\n{own}" if result.metrics_mode == "hints_only"
+            or validate.made_since(result.prompt_version, validate.RECENT_FIRST) else "", result.prompt_version),
         "rounded": validate.figure_style_problems(resume, allowed, own),
     }
 
@@ -447,52 +472,23 @@ def posting_flags(result: TailorResult, backing: str, language: str | None) -> l
             + [flag for flag in flags if not flag.section.startswith("experience:")])
 
 
-# The Tailor page's "Check before you send" lists (prompt v54, every account): at most this many terms the job asks for
-# that the resume does not show, and places where terms were added to match it
-CHECK_MISSING, CHECK_ADDED = 12, 10
-# How the note on what was added named its terms in a run saved before Flag.terms (Plan A's, then Plan B's own)
-_ADDED_TO_MATCH = re.compile(r"Added to match the posting \((?P<terms>.+)\)\. Confirm ")
-_ADDED_FOR_POST = re.compile(r"Added for this job post: (?P<terms>.+?) (?:is|are) not in your original bullets for ")
-
-
-def flagged_terms(flag: Flag) -> list[str]:
-    """The job post's terms a note on what was added to match it names (posting_flags): its `terms`, or in a run saved
-    before them, the terms its reason names ('Added to match the posting (Go, Kafka). ...', "Added for this job post:
-    'Go' and 'Kafka' are not in your original bullets for ..."); [] for any other note."""
-    if flag.terms:
-        return list(flag.terms)
-    found = _ADDED_TO_MATCH.match(flag.reason)
-    if found:
-        return [term.strip() for term in found.group("terms").split(", ") if term.strip()]
-    found = _ADDED_FOR_POST.match(flag.reason)
-    return re.findall(r"'([^']+)'", found.group("terms")) if found else []
-
-
-def _place_name(section: str, resume: Resume) -> str:
-    """How the Check before you send list names a note's place: 'Summary', or the employer's name for a bullet
-    ('experience:0' -> 'Northwind Labs'); '' for any other place, or a job the profile does not hold."""
-    if section == "summary":
-        return "Summary"
-    head, _colon, index = section.partition(":")
-    if head == "experience" and index.isdigit() and int(index) < len(resume.profile.companies):
-        return resume.profile.companies[int(index)].name
-    return ""
+# The Tailor page's "Check before you send" list (prompt v54, every account): at most this many terms the job asks for
+# that the resume does not show. Since prompt v55 (the owner: "write it in, no marks") it lists nothing else: the notes
+# on what was added to match the post (posting_flags) stay in the run's own flags, shown nowhere
+CHECK_MISSING = 12
 
 
 def check_lists(result: TailorResult) -> dict[str, list]:
-    """The Tailor page's "Check before you send" lists for a run (prompt v54, for every account). `missing`: what the
+    """The Tailor page's "Check before you send" list for a run, new or saved (for every account): `missing`, what the
     job asks for that the resume never names, its must-haves first (the coverage's missing ones) and then its
     nice-to-have skills (read as the coverage reads a term, validate.mentions), never a certification
     (certification_names_of, from the analysis's terms when the run was saved without its post), each once in any
-    letter case or plural, at most CHECK_MISSING. `added`: each place a note on what was added to match the post marks
-    (posting_flags, kept in the run's flags), as {"where": "Summary" or the employer's name, "terms": [...]}, a
-    place's notes as one, the jobs in the resume's order and then the summary, in both plans, at most CHECK_ADDED
-    places, the summary always kept; an employer the resume names for two jobs (a promotion) gives each marked one its
-    title ('Northwind Labs (Software Engineer)'), also when only one of them is marked; nothing else of the notes. A run
-    without a resume or an analysis (an older or a failed run): both lists empty."""
+    letter case or plural, at most CHECK_MISSING. Nothing else of the run's notes, and no list of what was added to
+    match the post (prompt v55, also for a run saved before). A run without a resume or an analysis (an older or a
+    failed run): an empty list."""
     resume, analysis = result.resume, result.analysis
     if resume is None or analysis is None:
-        return {"missing": [], "added": []}
+        return {"missing": []}
     # the post's credential abbreviations from the analysis when the run was saved without its post, as run_checks
     # reads them (main.py)
     names = certification_names_of(result, result.jd or analysis_terms(analysis))
@@ -505,26 +501,7 @@ def check_lists(result: TailorResult) -> dict[str, list]:
         if (term and not validate.names_certification(term, names)
                 and not any(validate.mentions(term, kept) and validate.mentions(kept, term) for kept in missing)):
             missing.append(term)
-    places: dict[str, dict] = {}  # by the note's section: two jobs at one employer stay two places
-    for flag in result.flags:
-        terms, where = flagged_terms(flag), _place_name(flag.section, resume)
-        if not terms or not where:
-            continue
-        entry = places.setdefault(flag.section, {"where": where, "terms": []})
-        for term in terms:
-            if term.casefold() not in {kept.casefold() for kept in entry["terms"]}:
-                entry["terms"].append(term)
-    titles = {f"experience:{exp.company_index}": exp.job_title.strip() for exp in resume.experience}
-    order = list(titles)
-    jobs = sorted((section for section in places if section != "summary"),
-                  key=lambda section: order.index(section) if section in titles else len(order))
-    named = [_place_name(section, resume) for section in titles]  # every job the resume prints, marked or not
-    for section in jobs:
-        if named.count(places[section]["where"]) > 1 and titles.get(section):
-            places[section]["where"] += f" ({titles[section]})"
-    summary = [places["summary"]] if "summary" in places else []
-    return {"missing": missing[:CHECK_MISSING],
-            "added": [places[section] for section in jobs][:CHECK_ADDED - len(summary)] + summary}
+    return {"missing": missing[:CHECK_MISSING]}
 
 
 def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) -> None:
@@ -634,7 +611,7 @@ def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) 
     if dense:
         result.ats_warnings.append(
             "Many bullets carry figures (" + "; ".join(dense) + "). Recruiters read a few strong numbers better "
-            f"than many: consider keeping {validate.FIGURE_BULLETS_RULE}."
+            f"than many: consider keeping {validate.figure_bullets_rule(result.prompt_version)}."
         )
     rounded = done["rounded"]
     if rounded:
@@ -765,7 +742,9 @@ async def run_tailor(
     none) overrides the Settings time limit (the bake-off compares models without one). `cover_letter`: also write
     the cover letter, from the final resume text, while the layout and the trimming run; the one run row then holds
     both, with the letter's cost and tokens. A letter that cannot be written never fails the resume: the run's notes
-    say why."""
+    say why. The time limit decides whether the rewrite pass runs, except for one that removes a certification claim
+    or adds what the post requires (prompt v55: a required skill, the post's language or its keywords, under 80% of
+    them), which always runs, so such a resume takes a little longer."""
     started, steps = time.perf_counter(), steps or Steps()
     settings = router.settings()
     paper = settings["paper_size"]
@@ -924,8 +903,9 @@ async def run_tailor(
                 "keywords": [k for k in out.jd_analysis.keywords if not validate.names_certification(k, names)]})
 
         allowed_figures = f"{hints}\n{facts}"  # and the figures own_notes give whole
-        # in hints-only mode, a figure the person gave is theirs to use: it never counts toward the density
-        own_figures = f"{hints}\n{own_notes}" if metrics_mode == "hints_only" else ""
+        # a figure the person gave (the hints, the project notes and, in Plan B, each job's own bullets) is theirs to
+        # use, in either mode: it never counts toward the density (prompt v55)
+        own_figures = f"{hints}\n{own_notes}"
 
         def reviewer_feedback(resume: Resume, asked: bool, analysis: JDAnalysis | None = None) -> list[str]:
             """The one-page rules' rewrite instructions (rules.py): each line when its problem is clear on its own
@@ -980,31 +960,30 @@ async def run_tailor(
                     f"{company}: {len(bullets)} bullets end with a \"so ...\" clause: "
                     + "; ".join(f"'{b}'" for b in bullets[:4]) + ". Keep at most one; lead the others with their "
                     "result or join it with \"cutting\", \"saving\", \"letting\" or \"to\".")
-            figures = rules.current_job_figures(resume) if metrics_mode == "estimate" else None
-            if figures:
-                soft.append(f"{figures[0]}, the current job, has only {figures[1]} bullet(s) with a figure: give its "
-                            "scale and results as figures (users or runs per day, tests run and regressions caught, a "
-                            "cost saved), the candidate's own numbers first (METRICS rule).")
             return strong + soft if strong or asked else []
 
         def refine(value) -> Ask | None:
-            """Ask once to fix the draft if it uses too many figures, round guesses, thin text, leaves must-have
-            JD terms out of the summary and bullets, copies the posting's voice, repeats its phrases, repeats a word
-            by mistake, copies the posting's sentences or lists its phrases as skills, lists qualities as skills,
-            sounds machine-written, names tools a job could not have used, opens jobs without a measured result, has
-            job titles that do not read as a career path or never reach the target's field (only the job before the
-            current one outside it: along with other fixes), a current job that does not name the job post's most
-            wanted programming language, or breaks the one-page rules (reviewer_feedback: weak openings, bullets left
-            in the present tense, ...). The model gets the numbered draft and returns only what it changes (a
-            TailorRevision): far less to write than a whole new draft, and everything that was fine stays word for
-            word."""
+            """Ask once to fix the draft if it uses too many figures (or too few at the most recent job), round
+            guesses, thin text, leaves must-have JD terms out of the summary and bullets, copies the posting's voice,
+            repeats its phrases, repeats a word by mistake, copies the posting's sentences or lists its phrases as
+            skills, lists qualities as skills, sounds machine-written, names tools a job could not have used, opens
+            jobs without a measured result, has job titles that do not read as a career path or never reach the
+            target's field (only the job before the current one outside it: along with other fixes), a current job
+            that does not name the job post's most wanted programming language, or breaks the one-page rules
+            (reviewer_feedback: weak openings, bullets left in the present tense, ...). The model gets the numbered
+            draft and returns only what it changes (a TailorRevision): far less to write than a whole new draft, and
+            everything that was fine stays word for word. The pass is required, so it runs even past the time limit,
+            when it removes a certification claim or adds a must-have the summary and bullets do not show, the post's
+            language at the current job or the post's keywords (under 80% of them; prompt v55: the owner wants the
+            first resume to be strong); a draft whose only problems are polish (weak bullets, figures, plain words,
+            copies, the few-figures line) keeps the limit."""
             feedback = []
             density = validate.metric_density_problems(value[1], own_figures)
             if density:
                 feedback.append(
-                    "Too many bullets carry numbers (" + "; ".join(density) + f"). Keep {validate.FIGURE_BULLETS_RULE} "
-                    "(older or short roles usually only their first); rewrite the other bullets to describe the impact "
-                    "in words. Keep the candidate's own figures."
+                    "Too many bullets carry numbers (" + "; ".join(density) + "). Keep "
+                    f"{validate.FIGURE_BULLETS_RULE}; rewrite the other bullets to describe the impact in words. Keep "
+                    "the candidate's own figures."
                 )
             openers = validate.first_bullet_problems(value[1], plan) if metrics_mode == "estimate" else []
             first_job = value[1].profile.companies[value[1].experience[0].company_index].name if openers else ""
@@ -1013,8 +992,9 @@ async def run_tailor(
                     "These jobs open without a measured result: " + ", ".join(openers[:8]) + ". A recruiter reads "
                     "only the first bullet of each job in a six-second scan: rewrite it as the work that shows this "
                     + ("JD's core must-haves best, from that job's own original bullets, with that project's size and "
-                       "its result: a figure from that project's own original bullet exactly as written, or in words "
-                       "from what it says when it gives none. Never a new project or a result they do not support. "
+                       "its result: a figure from that project's own original bullet exactly as written, or, when it "
+                       "gives none, a realistic estimate as the METRICS rule asks. Never a new project or work they do "
+                       "not support. "
                        if plan_b else
                        "JD's core must-haves best, with that project's size and its result as figures (for example "
                        "'for 83K concurrent players, cutting queue-to-lobby time from 41 to 32 seconds'). ")
@@ -1022,6 +1002,11 @@ async def run_tailor(
                     "bullet and say the later one in words. Never move another project's figure or result into it: a "
                     f"bigger figure from other work stays in its own later bullet. Keep {validate.FIGURE_BULLETS_RULE}."
                 )
+            # the most recent job's scale and results (prompt v55: 2 or 3 bullets with figures): polish, never a reason
+            # on its own to run past the time limit
+            few = validate.few_figure_bullets(value[1]) if metrics_mode == "estimate" else None
+            if few:
+                feedback.append(few_figures_fix(*few))
             unbased = validate.unbased_percentage_problems(value[1]) if metrics_mode == "estimate" else []
             mismatched = validate.base_mismatch_problems(value[1]) if metrics_mode == "estimate" else []
             if len(unbased) >= validate.MIN_UNBASED_FOR_RETRY or mismatched:
@@ -1186,7 +1171,9 @@ async def run_tailor(
                 return out, fixed, first_draft_notes(first_notes, resume, fixed, written) + notes
 
             return Ask(
-                required=bool(named),  # a certification claim is removed even past the time limit
+                # a certification claim is removed, and a must-have the summary and bullets do not show, the post's
+                # language or its keywords (under 80%) written in, even past the time limit (prompt v55)
+                required=bool(named or coverage or missing or keywords),
                 user=revise_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
                                  analysis=without_certifications(output), plan=output.career_plan,
                                  draft=draft_text(resume), problems=" ".join(feedback),

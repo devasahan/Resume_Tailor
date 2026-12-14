@@ -99,7 +99,9 @@ class Ask(Generic[T]):
     schema_name: str
     parse: Callable[[dict], T]
     context: dict | None = None
-    required: bool = False  # a follow-up that runs even past the deadline (it removes a certification claim)
+    # a follow-up that runs even past the deadline, bounded by the model's own longest wait: it removes a certification
+    # claim, or adds a missing must-have, the post's language or its keywords (tailor.run_tailor, prompt v55)
+    required: bool = False
 
 
 class GenerationFailed(Exception):

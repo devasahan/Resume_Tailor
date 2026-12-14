@@ -367,8 +367,8 @@ def public_error(text: str, names: frozenset[str] = frozenset()) -> str:
 
 def public_run(result: TailorResult) -> dict:
     """A run as a user sees it: only what the Tailor page needs (no models, costs, notes or attempts). `check`: the
-    Check before you send lists (prompt v54: what the job asks for that the resume does not show, and what was added
-    to match it, tailor.check_lists), never anything else of the run's notes."""
+    Check before you send list (prompt v54: what the job asks for that the resume does not show, tailor.check_lists;
+    since prompt v55 nothing of what was added to match it), never anything else of the run's notes."""
     return {
         "run_id": result.run_id, "status": result.status, "error": failure_message(result.error) if result.error else "",
         "pages": result.pages, "fits": result.fits, "coverage": result.coverage.model_dump(),
@@ -1083,7 +1083,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
 
     def viewed(result: TailorResult, user: auth.User) -> dict:
         """A run as the page gets it: the admin's whole, the others' public_run; for every account with its Check
-        before you send lists (prompt v54)."""
+        before you send list (prompt v54)."""
         return {**result.model_dump(), "check": check_lists(result)} if user.is_admin else public_run(result)
 
     def job_error(message: str, user: auth.User) -> HTTPException:

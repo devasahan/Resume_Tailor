@@ -1556,18 +1556,6 @@ def so_endings(resume: Resume) -> list[tuple[str, list[str]]]:
 MIN_CURRENT_FIGURE_BULLETS = 2
 
 
-def current_job_figures(resume: Resume) -> tuple[str, int] | None:
-    """(employer, bullets with a figure) when the current job has fewer than 2 bullets with figures, else None."""
-    for exp in resume.experience:
-        company = resume.profile.companies[exp.company_index]
-        if is_current(company, exp.company_index):
-            count = sum(has_figure(bullet) for bullet in exp.bullets)
-            if count < min(MIN_CURRENT_FIGURE_BULLETS, len(exp.bullets)):
-                return company.name, count
-            return None
-    return None
-
-
 def notes_figure_tip(profile: Profile) -> str | None:
     """A tip when the current job's project notes give fewer than 2 figures: the AI uses the person's own numbers
     first, and the reviewer wants that job's scale and results."""

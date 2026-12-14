@@ -33,7 +33,10 @@ def test_prompt_opens_each_job_with_the_work_the_post_asks_for_most():
     for text in (estimate, words_only):
         assert "reads only the first bullet of each job" in text and "never a general duty" in text
         assert "Check that each job's first bullet is its strongest achievement" in text
-    assert "Every job's first bullet gives two figures, its size and its result" in estimate
+    # prompt v55: the most recent job's first bullet gives two figures, and every other job's first bullet its size
+    # and its result
+    assert "its first bullet gives two figures, its size and its result" in estimate
+    assert "Every other job has exactly 1 bullet with figures, its first, with its size and its result." in estimate
     assert "83K concurrent players" in estimate and "at most one figure in any other bullet" in estimate
     assert "first bullet shows its size and its result" in words_only and "83K" not in words_only
 
@@ -74,7 +77,7 @@ def test_the_one_fix_round_puts_the_figures_first(router, db, registry, profile,
     result = asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=jd, model_id="demo-concise"))
     assert result.status == "ok" and result.retries == 1 and len(client.prompts) == 2
     assert "These jobs open without a measured result: Northwind Labs, Contoso Systems, Fabrikam" in client.prompts[1]
-    assert "at most 3 bullets with figures in the current job and 2 in every other job" in client.prompts[1]
+    assert "at most 3 bullets with figures in the most recent job and 1 in every other job" in client.prompts[1]
     assert validate.first_bullet_problems(result.resume) == [] and result.metrics_mode == "estimate"
     assert not any("do not open with a measured result" in w for w in result.ats_warnings)
 
@@ -86,7 +89,7 @@ def test_every_demo_job_opens_with_its_size_and_result(router, db, profile, jd):
     # hours') or as the real numbers alone ('fell from 87 to 76 a week')
     assert [len(validate._numbers_in(exp.bullets[0])) for exp in result.resume.experience] == [4, 4, 3]
     assert validate.unbased_percentage_problems(result.resume) == validate.base_mismatch_problems(result.resume) == []
-    assert validate.metric_density_problems(result.resume) == []  # still at most 2 figure bullets per job
+    assert validate.metric_density_problems(result.resume) == []  # the most recent job 3, every other job 1 (v55)
 
 
 def test_no_figures_mode_asks_for_none(router, db, profile, jd):

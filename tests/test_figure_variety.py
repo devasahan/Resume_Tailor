@@ -511,7 +511,8 @@ def test_the_prompts_teach_varied_shapes_not_brackets():
         assert example in estimate
     # one page: each job's first bullet carries its figures, so the old share of 2 in 5 bullets is gone
     assert "about 2 of every 5 bullets" not in estimate and "never use numbers ending in 0 or 5" in estimate
-    assert "The current job also puts one figure in up to 2 more of its bullets" in estimate
+    # prompt v55: the most recent job's 1 or 2 more figure bullets, every other job its first only
+    assert "and 1 or 2 more of its bullets give one figure each" in estimate
     assert '"by 18%, or $41K a year"' in words
     assert "in brackets at most once in the letter" in letter and "as the real numbers alone" in letter
 

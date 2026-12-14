@@ -64,8 +64,7 @@ def test_the_posts_own_words_for_its_people_and_documentation_are_marked_at_each
                                        "keywords": MUST})
     result = checked_with(analysis, plan, bullets=[QA_BULLET, API_BULLET], summary=QA_SUMMARY)
     assert marked(result) == [("experience:0", DOCS_AND_QA), ("summary", DOCS_AND_QA)]
-    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": DOCS_AND_QA},
-                                                    {"where": "Summary", "terms": DOCS_AND_QA}]
+    assert "added" not in tailor.check_lists(result)  # kept in the run's flags: the box lists none (prompt v55)
 
 
 @pytest.mark.parametrize("plan", ["A", "B"])
@@ -80,7 +79,7 @@ def test_the_posts_own_words_only_a_keyword_or_a_nice_to_have_are_marked_too(pla
     if plan == "A":
         assert marked(result) == [("experience:0", ["QA engineers", "technical documentation"]),
                                   ("summary", ["QA engineers", "technical documentation"])]
-    assert [entry["where"] for entry in tailor.check_lists(result)["added"]] == ["Northwind Labs", "Summary"]
+    assert "added" not in tailor.check_lists(result)
 
 
 def test_a_title_or_a_skill_kept_as_a_keyword_stays_unmarked():
@@ -124,15 +123,14 @@ def test_which_terms_name_the_posts_people_or_its_documentation(term, people_or_
 @pytest.mark.parametrize("plan", ["A", "B"])
 def test_a_term_a_longer_one_holds_is_listed_as_that_one(plan):
     """'designers' inside 'UX designers' and 'product managers' inside 'technical product managers' are one mention
-    each: the place lists only the longer term."""
+    each: the place's notes name only the longer term."""
     analysis = TEAM.model_copy(update={"keywords": [*TEAM.keywords, "UX designers", "technical product managers"]})
     bullets = [("Built the TypeScript and React intake app with UX designers and technical product managers, "
                 "writing its documentation and cutting intake errors from 41 to 6 a week."), API_BULLET]
     result = checked_with(analysis, plan, bullets=bullets, summary=SUMMARY.replace("with designers",
                                                                                    "with UX designers"))
-    assert tailor.check_lists(result)["added"] == [
-        {"where": "Northwind Labs", "terms": ["documentation", "UX designers", "technical product managers"]},
-        {"where": "Summary", "terms": ["UX designers"]}]
+    assert marked_terms(result) == {"experience:0": ["documentation", "UX designers", "technical product managers"],
+                                    "summary": ["UX designers"]}
 
 
 def test_a_singular_and_its_plural_both_stay():
@@ -176,7 +174,7 @@ def test_a_term_a_bullet_also_names_on_its_own_keeps_its_mark(must, bullet, lang
 
 def test_a_term_named_only_inside_a_longer_one_is_marked_where_a_bullet_names_it_on_its_own():
     """React only inside 'React Native' in the first bullet and on its own in the second: the first bullet is React
-    Native's, and React is marked where it is named on its own, so the box still lists it."""
+    Native's, and React is marked where it is named on its own, so the run's notes still name it."""
     native = "Built the React Native mobile app for 40 clinics, cutting crashes from 41 to 6."
     web = "Rebuilt the React web pages for 12 leagues, cutting load time from 4 to 2 seconds."
     assert longer_marks(["React", "React Native"], [native, web]) == {native: ["React Native"], web: ["React"]}
@@ -184,7 +182,7 @@ def test_a_term_named_only_inside_a_longer_one_is_marked_where_a_bullet_names_it
                                        "keywords": []})
     result = checked_with(analysis, hints="I build TypeScript and GraphQL apps on AWS.", bullets=[native, web],
                           summary="Senior Software Engineer with 10+ years of experience.")
-    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": ["React", "React Native"]}]
+    assert marked_terms(result) == {"experience:0": ["React", "React Native"]}
 
 
 # ------------------------------------------------------------------ M4: the role the summary opens with
@@ -222,7 +220,7 @@ def test_the_role_the_summary_opens_with_is_the_persons_own(plan):
     the sentence about the post's people is marked."""
     result = manager_checked(plan, "Planned each release with product managers.")
     assert summary_marks(result) == [("Planned each release with product managers.", ["product managers"])]
-    assert tailor.check_lists(result)["added"][-1] == {"where": "Summary", "terms": ["product managers"]}
+    assert marked_terms(result)["summary"] == ["product managers"]
 
 
 def test_a_later_mention_of_the_same_people_keeps_its_mark():
@@ -231,8 +229,7 @@ def test_a_later_mention_of_the_same_people_keeps_its_mark():
     last = "Planned each release with engineering managers and product managers."
     result = manager_checked("A", last)
     assert summary_marks(result) == [(last, ["product managers", "engineering managers"])]
-    assert tailor.check_lists(result)["added"][-1] == {"where": "Summary",
-                                                       "terms": ["product managers", "engineering managers"]}
+    assert marked_terms(result)["summary"] == ["product managers", "engineering managers"]
 
 
 def test_a_sentence_that_opens_with_the_posts_people_keeps_its_mark():
@@ -243,8 +240,7 @@ def test_a_sentence_that_opens_with_the_posts_people_keeps_its_mark():
             "to 2.")
     result = manager_checked("A", last)
     assert summary_marks(result) == [(last, ["product managers", "engineering managers"])]
-    assert tailor.check_lists(result)["added"][-1] == {"where": "Summary",
-                                                       "terms": ["product managers", "engineering managers"]}
+    assert marked_terms(result)["summary"] == ["product managers", "engineering managers"]
 
 
 ANDROID_BULLETS = ["Built the Android SDK in Kotlin for 40 clinics, cutting crashes from 41 to 6 a week.",
@@ -281,13 +277,13 @@ def test_a_term_a_bullet_names_only_inside_a_longer_one_is_not_the_summarys_open
         headline, must, people, bullets, summary, hints, terms):
     """'Android' only inside a bullet's 'Android SDK', 'machine learning' only inside 'machine learning models',
     'engineers' only inside 'QA engineers': the role the summary opens with (the whole headline: 'Android Engineer
-    with 7+ years ...') is the person's own, so only the bullet is marked, with the longer term, and the box has no
-    Summary entry."""
+    with 7+ years ...') is the person's own, so only the bullet is marked, with the longer term, and the summary has
+    no mark."""
     result = opening_checked(headline, must, bullets, summary, hints, people)
     flags = validate.posting_match_flags(result.resume, result.analysis, hints)
     assert [(flag.section, flag.terms) for flag in flags] == [("experience:0", terms)]
     assert marked(result) == [("experience:0", terms)]
-    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": terms}]
+    assert "added" not in tailor.check_lists(result)
 
 
 def test_a_term_no_bullet_names_is_still_marked_in_the_summarys_opening():
@@ -299,10 +295,10 @@ def test_a_term_no_bullet_names_is_still_marked_in_the_summarys_opening():
                              f"{ANDROID_OPENING} Led 3 releases a quarter.", "I build mobile apps in Kotlin.")
     flags = validate.posting_match_flags(result.resume, result.analysis, "I build mobile apps in Kotlin.")
     assert [(flag.section, flag.text, flag.terms) for flag in flags] == [("summary", ANDROID_OPENING, ["Android"])]
-    assert tailor.check_lists(result)["added"] == [{"where": "Summary", "terms": ["Android"]}]
+    assert marked(result) == [("summary", ["Android"])]
 
 
-# ------------------------------------------------------------------ M2: a promotion in the Check before you send box
+# ------------------------------------------------------------------ M2: a promotion, and the Check before you send box
 PROMOTED = [JOBS[0], ("Northwind Labs", "Software Engineer", "Jun 2019", "Feb 2022",
                       ["Wrote the order services in Python and PostgreSQL for 300 stores."]), JOBS[2]]
 
@@ -314,29 +310,15 @@ def promoted() -> TailorResult:
                         spelling="us")
 
 
-@pytest.mark.parametrize(("sections", "names"), [
-    (["experience:1"], ["Northwind Labs (Software Engineer)"]),
-    (["experience:0"], ["Northwind Labs (Senior Software Engineer)"]),
-    (["experience:1", "experience:2"], ["Northwind Labs (Software Engineer)", "Contoso"]),
-    (["experience:0", "experience:1"], ["Northwind Labs (Senior Software Engineer)",
-                                        "Northwind Labs (Software Engineer)"]),
-    (["experience:2"], ["Contoso"]),
-])
-def test_a_promotion_names_the_marked_job_by_its_title(sections, names):
-    """Two jobs at Northwind Labs: the box says which one it means, also when only one of them is marked. An employer
-    the resume names once never gets a title."""
+@pytest.mark.parametrize("sections", [["experience:1"], ["experience:0", "experience:1"], ["experience:2"]])
+def test_the_box_names_no_marked_job_since_v55(sections):
+    """Two jobs at Northwind Labs, marked or not: since prompt v55 the box lists only what the job asks for that the
+    resume does not show, never a place where something was added (the run's own notes keep those)."""
     result = promoted()
     result.flags = [Flag(section=section, text="t", reason="r", level="verify", terms=["Kafka"])
                     for section in sections]
-    assert [entry["where"] for entry in tailor.check_lists(result)["added"]] == names
-
-
-def test_a_job_the_resume_leaves_out_does_not_count():
-    """Only the jobs the resume prints count: with the older Northwind Labs job left out, the employer is named once."""
-    result = promoted()
-    result.resume.experience = [exp for exp in result.resume.experience if exp.company_index != 1]
-    result.flags = [Flag(section="experience:0", text="t", reason="r", level="verify", terms=["Kafka"])]
-    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": ["Kafka"]}]
+    assert tailor.check_lists(result) == {"missing": tailor.check_lists(promoted())["missing"]}
+    assert [flag.section for flag in result.flags] == sections
 
 
 # ------------------------------------------------------------------ P2: the demo's required and plus parts
@@ -435,6 +417,11 @@ def test_the_demo_leaves_out_a_whole_plus_list(router, plus):
 
 
 # ------------------------------------------------------------------ the README, in plain words
-def test_the_readme_says_the_posts_own_words_count_too():
+def test_the_readme_says_a_required_skill_is_written_in_with_no_mark():
+    """Since prompt v55 nothing is marked for the person: the README no longer says how the marks read the post's own
+    words for its people and documentation."""
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    assert 'The post\'s own words for them count too, such as "technical documentation" or "QA engineers".' in readme
+    dropped = 'The post\'s own words for them count too, such as "technical documentation" or "QA engineers".'
+    assert dropped not in readme
+    assert ("A required skill that your resume and notes never show is written in as a small, careful mention. The app "
+            "does not mark it.") in readme

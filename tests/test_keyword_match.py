@@ -1,7 +1,8 @@
 """Keyword match over 80% (prompt v51): a first draft that shows under 80% of the job post's keywords and must-haves
 (the Tailor page's chip, green from 80%) gets the one rewrite pass, which names the missing keywords and asks to work
 them in where the candidate's work plausibly used them, never stuffed, never a certification, never a sentence of the
-post. The prompt aims for 85% or more. The time limit stays: the rewrite runs only when it fits."""
+post. The prompt aims for 85% or more. Since prompt v55 that rewrite always runs, even past the time limit (the owner:
+the first resume must already be strong)."""
 import asyncio
 
 import pytest
@@ -67,7 +68,7 @@ def first_draft(router, db, registry, profile, jd, model="demo-concise"):
 
 
 def test_the_prompt_asks_for_85_percent_since_v51():
-    assert PROMPT_VERSION == "v54"
+    assert PROMPT_VERSION == "v55"
     system = tailor_system("estimate", "us")
     assert "85%" in system
 
@@ -131,11 +132,12 @@ def test_only_runs_since_v51_ask_for_the_keyword_rewrite(profile):
     assert validate.keyword_gaps(resume, analysis, prompt_version="") == []
 
 
-def test_the_time_limit_still_applies(router, db, registry, quinn, monkeypatch):
-    """With no time left for the rewrite, the first draft is kept and nothing more is sent."""
+def test_the_keyword_rewrite_runs_past_the_time_limit(router, db, registry, quinn, monkeypatch):
+    """With no time left for a rewrite, a draft under 80% still gets its keyword rewrite since prompt v55: the rewrite
+    is required, so it is never skipped (a draft with only polish to do keeps the limit: tests/test_first_try.py)."""
     monkeypatch.setattr(generate, "MIN_FOLLOW_UP_SECONDS", 60.0)
     db.set_settings({"resume_time_limit_s": 10})
     result, client = run(router, db, registry, quinn, BIG_POST)
-    assert result.status == "ok" and client.kinds() == ["tailor_output"]
-    assert any("rewrite pass was skipped" in note for note in result.notes)
-    assert result.coverage.score < 0.8
+    assert result.status == "ok" and client.kinds() == ["tailor_output", "tailor_revision"]
+    assert not any("rewrite pass was skipped" in note for note in result.notes)
+    assert result.coverage.score >= 0.85

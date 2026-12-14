@@ -514,12 +514,14 @@ def test_long_bullets_and_a_long_summary_are_measured_in_lines(profile):
     assert long == [three_lines] and summary_lines >= 4
 
 
-def test_the_current_job_needs_two_figures(profile):
+def test_the_most_recent_job_needs_two_figures(profile):
+    """The current job (the most recent one) has 2 or 3 bullets with figures (prompt v55: validate.few_figure_bullets,
+    which the rewrite pass reads in estimate mode)."""
     resume = resume_of(profile, [["Built the Go order API for 450 partner stores", "Moved reports to dbt"],
                                  ["Cut costs by 12.4%", "Saved $41,300 a year"]])
-    assert rules.current_job_figures(resume) == ("Northwind Labs", 1)
+    assert validate.few_figure_bullets(resume) == ("Northwind Labs", 1)
     resume.experience[0].bullets[1] = "Moved 38 reports to dbt"
-    assert rules.current_job_figures(resume) is None
+    assert validate.few_figure_bullets(resume) is None
 
 
 def test_a_tip_when_the_current_jobs_notes_give_no_numbers():

@@ -123,7 +123,7 @@ def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
     the 45-60 words in at most 4 lines, the past tense, no size alone, no praise or fragments, and a special title's
     specialty kept out of both."""
     text = tailor_system("estimate")
-    assert PROMPT_VERSION == "v54"
+    assert PROMPT_VERSION == "v55"
     assert ('SPECIALTIES: `specialties` holds 4 short areas printed after the headline on the line under the name '
             '("Senior Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"): the areas this '
             "JD asks for most that the bullets show, the most important first, in the JD's words, each one to three "

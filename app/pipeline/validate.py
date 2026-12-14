@@ -2252,6 +2252,11 @@ COMMA_FIELD_TITLES = 53
 # (rules.clean_specialties), and the skills list every AI coding tool the bullets name (rules.add_ai_coding_tools); a
 # run made before keeps its own line under the name and its own skills
 JOB_MATCH = 54
+# prompt v55 (the owner's choices, item 17): the job's skills go in the most recent company's bullets first; in estimate
+# mode the most recent job has 2 or 3 bullets with figures and every other job 1, its first (metric_density_problems,
+# first_bullet_problems in Plan B too, few_figure_bullets), and the person's own figures never count toward the limit,
+# in either mode; a run made before keeps its own rules and notes
+RECENT_FIRST = 55
 
 
 def made_since(prompt_version: str | None, version: int) -> bool:
@@ -2372,10 +2377,11 @@ _MEASURE_AFTER = re.compile(
 
 def _numbers_in(text: str) -> list[str]:
     """The figures in a text; never the digits of a name or a version (p95, EC2, GPT-4, C++17, Microsoft 365, Node.js
-    20, Python 3.12), but a count after a metric or a team is one ('NPS 12 points', 'Finance 20 hours')."""
+    20, Python 3.12), but a count after a metric or a team is one ('NPS 12 points', 'Finance 20 hours'). A figure that
+    ends a line is read without the line break ('from 46 to 34.' then a new line: '34'), as one inside a line is."""
     found = []
     for match in _NUMBER.finditer(text):
-        token, before = match.group(0).strip(" ,."), text[max(0, match.start() - 60): match.start()]
+        token, before = match.group(0).strip().strip(" ,."), text[max(0, match.start() - 60): match.start()]
         if _NAMED_BEFORE.search(before):
             continue
         if re.fullmatch(r"\d+(?:\.\d+)*", token):
@@ -2465,14 +2471,25 @@ def figure_style_problems(resume: Resume, allowed_text: str, notes: str = "") ->
     return list(dict.fromkeys(problems))
 
 
-MAX_FIGURE_BULLETS_PER_JOB = 2
 MAX_FIGURE_BULLETS_CURRENT = 3  # the most recent job carries its scale and results (the reviewer's rule, prompt v38)
+MAX_FIGURE_BULLETS_PER_JOB = 1  # every other job: its first bullet only (prompt v55, the owner's choice)
+MAX_FIGURE_BULLETS_PER_JOB_V38 = 2  # ... in a run made before: its first and at most one more (prompt v38)
+MIN_RECENT_FIGURE_BULLETS = 2  # the most recent job's fewest (prompt v55): its first and at least one more
 # of the other bullets: never a job's first, which always carries a figure, nor the more each job may have (2 in the
-# current job, 1 in every other), so a draft within FIGURE_BULLETS_RULE never reaches it
+# most recent job, and in a run made before v55 1 in every other), so a draft within its rule never reaches it
 MAX_FIGURE_SHARE = 0.5
-# what the fix round and the admin's warnings ask for, in the METRICS rule's own numbers (prompt v38)
-FIGURE_BULLETS_RULE = (f"at most {MAX_FIGURE_BULLETS_CURRENT} bullets with figures in the current job and "
+# what the fix round and the admin's warnings ask for, in the METRICS rule's own numbers (prompt v55; a run made
+# before keeps prompt v38's: figure_bullets_rule)
+FIGURE_BULLETS_RULE = (f"at most {MAX_FIGURE_BULLETS_CURRENT} bullets with figures in the most recent job and "
                        f"{MAX_FIGURE_BULLETS_PER_JOB} in every other job, each job's first bullet among them")
+FIGURE_BULLETS_RULE_V38 = (f"at most {MAX_FIGURE_BULLETS_CURRENT} bullets with figures in the current job and "
+                           f"{MAX_FIGURE_BULLETS_PER_JOB_V38} in every other job, each job's first bullet among them")
+
+
+def figure_bullets_rule(prompt_version: str | None = None) -> str:
+    """The figure bullets a run's METRICS rule allows, in words: FIGURE_BULLETS_RULE for a run made since prompt v55
+    (None: a new run; see made_since), FIGURE_BULLETS_RULE_V38 for one made before."""
+    return FIGURE_BULLETS_RULE if made_since(prompt_version, RECENT_FIRST) else FIGURE_BULLETS_RULE_V38
 
 
 def has_figure(text: str) -> bool:
@@ -2496,18 +2513,24 @@ def _density_figure(text: str, own: frozenset[str] = frozenset()) -> bool:
     return False
 
 
-def metric_density_problems(resume: Resume, own: str = "") -> list[str]:
-    """Employers with more bullets carrying figures than the METRICS rule allows (FIGURE_BULLETS_RULE: the most recent
-    job 3, every other 2), and more than half of the other bullets with figures: each job's first bullet and the
-    figure bullets the rule allows after it (up to 2 more in the most recent job, 1 more in every other) are not counted
-    there, so a draft within the rule has no problem. A small count is no figure here, nor a figure the person gives
-    whole in `own` (in hints-only mode, their hints and project notes; see note_figures)."""
+def metric_density_problems(resume: Resume, own: str = "", prompt_version: str | None = None) -> list[str]:
+    """Employers with more bullets carrying figures than the run's METRICS rule allows (figure_bullets_rule: since
+    prompt v55, `prompt_version` None for a new run, the most recent job 3 and every other job 1; in a run made before,
+    the first job listed 3 and every other 2), and more than half of the other bullets with figures: each job's first
+    bullet and the figure bullets the rule allows after it (up to 2 more in the most recent job, and before v55 1 more
+    in every other) are not counted there, so a draft within the rule has no problem. The most recent job is the one
+    marked current, else the first (current_job), since v55. A small count is no figure here, nor a figure the person
+    gives whole in `own` (their hints and project notes, and in Plan B each job's own bullets; see note_figures): the
+    caller gives them in either mode since v55, and in hints-only mode only before it."""
     mine = note_figures(own) if own else frozenset()
+    recent_first = made_since(prompt_version, RECENT_FIRST)
+    others = MAX_FIGURE_BULLETS_PER_JOB if recent_first else MAX_FIGURE_BULLETS_PER_JOB_V38
+    recent = current_job(resume) if recent_first else next(iter(resume.experience), None)
     problems: list[str] = []
     total = with_figure = 0
-    for position, exp in enumerate(resume.experience):
+    for exp in resume.experience:
         figures = [_density_figure(bullet, mine) for bullet in exp.bullets]
-        allowed = MAX_FIGURE_BULLETS_CURRENT if position == 0 else MAX_FIGURE_BULLETS_PER_JOB
+        allowed = MAX_FIGURE_BULLETS_CURRENT if exp is recent else others
         if sum(figures) > allowed:
             company = resume.profile.companies[exp.company_index].name
             problems.append(f"{company}: {sum(figures)} of {len(exp.bullets)} bullets have figures")
@@ -2515,10 +2538,26 @@ def metric_density_problems(resume: Resume, own: str = "") -> list[str]:
         total += len(figures[1:]) - free
         with_figure += sum(figures[1:]) - free
     if total >= 2 and with_figure / total > MAX_FIGURE_SHARE:
+        more = (f"{MAX_FIGURE_BULLETS_CURRENT - 1} more in the most recent job" if recent_first else
+                f"{MAX_FIGURE_BULLETS_CURRENT - 1} more in the current job and {MAX_FIGURE_BULLETS_PER_JOB_V38 - 1} "
+                "more in every other job")
         problems.append(f"{with_figure} of {total} bullets have figures, not counting each job's first or up to "
-                        f"{MAX_FIGURE_BULLETS_CURRENT - 1} more in the current job and "
-                        f"{MAX_FIGURE_BULLETS_PER_JOB - 1} more in every other job")
+                        f"{more}")
     return problems
+
+
+def few_figure_bullets(resume: Resume, prompt_version: str | None = None) -> tuple[str, int] | None:
+    """(employer, its bullets with a figure) when the most recent job (current_job: the one marked current, else the
+    first) has fewer than MIN_RECENT_FIGURE_BULLETS bullets with a figure (none, when it has only one bullet): the
+    METRICS rule asks it for 2 or 3 (prompt v55, `prompt_version` None for a new run). Every figure counts here, the
+    person's own too. None when it has enough, and for a run made before v55."""
+    job = current_job(resume) if made_since(prompt_version, RECENT_FIRST) else None
+    if job is None:
+        return None
+    count = sum(has_figure(bullet) for bullet in job.bullets)
+    if count >= min(MIN_RECENT_FIGURE_BULLETS, len(job.bullets)):
+        return None
+    return resume.profile.companies[job.company_index].name, count
 
 
 MIN_FIRST_BULLETS_FOR_RETRY = 2  # two jobs that open without a figure (or the most recent one) are worth the fix round
@@ -3197,12 +3236,14 @@ def vary_letter_figures(letter: CoverLetter, allowed_text: str = "") -> list[str
     return [new for old, new in zip(paragraphs, letter.paragraphs) if new != old]
 
 
-def first_bullet_problems(resume: Resume, plan: str = "A") -> list[str]:
+def first_bullet_problems(resume: Resume, plan: str = "A", prompt_version: str | None = None) -> list[str]:
     """Jobs whose first bullet carries no figure, most recent first. A recruiter's six-second scan reads only that
     bullet, so it should show the work the post asks for most, with that project's size and its result (prompt v54;
-    the job's biggest win before). In Plan B (`plan`) only the most recent jobs (tailored_jobs): an older job's first
-    bullet is its own."""
-    return [resume.profile.companies[exp.company_index].name for exp in tailored_jobs(resume, plan)
+    the job's biggest win before). Every job, in both plans, since prompt v55 (`prompt_version` None for a new run:
+    every job's first bullet gives its size and its result); in a Plan B (`plan`) run made before, only the most recent
+    jobs (tailored_jobs), as an older job's first bullet was its own then."""
+    jobs = resume.experience if made_since(prompt_version, RECENT_FIRST) else tailored_jobs(resume, plan)
+    return [resume.profile.companies[exp.company_index].name for exp in jobs
             if exp.bullets and not has_figure(exp.bullets[0])]
 
 
@@ -4179,12 +4220,11 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
     language the current job names by the owner's rule (rule_language: the post's, or the usual one when the post names
     none), flagged the same way, a must-have or not: the current job names it even when the person never listed it
     (prompt v39); the hints back it as they back any term, or by any of its names ('Golang' backs Go, 'the Go gateway'
-    too). Each flag's `terms` are the terms it names (prompt v54: the Tailor page's "Check before you send" list), the
-    people the post asks the engineer to work with and its documentation too, in the prompt's words or the post's own
-    ('QA engineers', 'technical documentation'), once step 1 lists them as must-haves, or the analysis lists them only
-    as keywords or nice-to-haves (_PEOPLE_OR_DOCS). Every place is kept, with no cap: a cap would cut the summary, read
-    last, and Plan B (tailor.posting_flags) keeps only the summary's; the page's list has its own limit
-    (tailor.CHECK_ADDED)."""
+    too). Each flag's `terms` are the terms it names (prompt v54; kept in the run's own flags, which no page lists
+    since prompt v55), the people the post asks the engineer to work with and its documentation too, in the prompt's
+    words or the post's own ('QA engineers', 'technical documentation'), once step 1 lists them as must-haves, or the
+    analysis lists them only as keywords or nice-to-haves (_PEOPLE_OR_DOCS). Every place is kept, with no cap: a cap
+    would cut the summary, read last, and Plan B (tailor.posting_flags) keeps only the summary's."""
     places: list[tuple[str, str]] = [
         (f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets
     ]

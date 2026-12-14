@@ -407,8 +407,8 @@ class Flag(BaseModel):
     reason: str
     level: Literal["verify", "info"] = "verify"
     # A note on what was added to match the job post (validate.posting_match_flags, added_tool_flags): the post's terms
-    # it names, for the Tailor page's "Check before you send" list (prompt v54). [] for any other note, and in runs
-    # saved before (tailor.flagged_terms reads those from the reason).
+    # it names (prompt v54). Kept in the run's own flags only: since prompt v55 no page lists them. [] for any other
+    # note, and in runs saved before.
     terms: list[str] = Field(default_factory=list)
 
 
