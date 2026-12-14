@@ -436,12 +436,13 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # engineer to work with and its documentation, with step 4's checks), and the fix round's line that keeps the summary,
 # specialties and skills rules (tests/test_job_match.py), with the review's fixes: (1)'s one-industry example, the
 # post's people named as people, a post's term in the post's own meaning, the first bullet's full-stack guard, a
-# specialist tool over the notes' product name, and an industry in a special title. The user prompt is unchanged.
+# specialist tool over the notes' product name, an industry in a special title, and the job's own industry after
+# the title only when the candidate worked in it. The user prompt is unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "40bd9989e5c9ef3b", ("estimate", "us", False): "27b7174c96bad02e",
-    ("estimate", "eu", True): "473d3b6a0392142b", ("estimate", "eu", False): "f30b0e46e5e86396",
-    ("hints_only", "us", True): "83e1257a37d1fbac", ("hints_only", "us", False): "0b4512bbc7546088",
-    ("hints_only", "eu", True): "c4baa7f15a1fc3b7", ("hints_only", "eu", False): "5e7fbafeeaf7623c",
+    ("estimate", "us", True): "3fc70f0b1ab0515e", ("estimate", "us", False): "ccc65715d437e285",
+    ("estimate", "eu", True): "1e0570504b8167d3", ("estimate", "eu", False): "aace5719176da40f",
+    ("hints_only", "us", True): "e39a01051e180c45", ("hints_only", "us", False): "d76fadd276daf9bd",
+    ("hints_only", "eu", True): "b90969a3d487314f", ("hints_only", "eu", False): "c28ac2701ca179a8",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "36982c2d5e16587a"
 SAMPLE_JOBS = [

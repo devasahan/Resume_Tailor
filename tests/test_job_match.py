@@ -197,6 +197,43 @@ def test_a_domain_written_another_way_still_names_the_jobs_own_industry(industry
     assert resume.specialties == ["React", industry]
 
 
+@pytest.mark.parametrize("area", ["Healthcare AI", "AI for Healthcare", "Healthcare Data", "Healthcare-AI",
+                                  "Fintech APIs", "Banking APIs", "Insurance Claims", "Medical Imaging",
+                                  "E-commerce Search", "Telehealth Platforms"])
+def test_an_area_named_by_another_industry_leaves(area):
+    """The owner's review: the resume read like a healthcare AI specialist's. An area named by a word that only ever
+    means an industry ('Healthcare AI', 'Fintech APIs') still prints that industry under the name."""
+    summary = SUMMARY + f" Also built {area.lower()} work."
+    resume = resume_of(["React", area], summary=summary)
+    assert rules.clean_specialties(resume, (), "", None, domain=SPORTS) == [
+        f"Specialties: left out '{area}' (an industry this job is not in)."]
+    assert resume.specialties == ["React"]
+
+
+@pytest.mark.parametrize(("area", "domain"), [
+    ("Healthcare AI", "Healthcare"), ("Fintech APIs", "Fintech"), ("Banking APIs", "Consumer finance"),
+    ("Insurance Claims", "Insurtech"), ("E-commerce Search", "Ecommerce marketplace"),
+    ("Medical Imaging", "Healthcare"), ("Healthcare AI", "AI for digital health")])
+def test_an_area_named_by_the_jobs_own_industry_stays(area, domain):
+    summary = SUMMARY + f" Also built {area.lower()} work."
+    resume = resume_of(["React", area], summary=summary)
+    assert rules.clean_specialties(resume, (), "", None, domain=domain) == [] and resume.specialties == ["React", area]
+
+
+@pytest.mark.parametrize("area", ["System Health", "Health Checks", "Supply Chain Security", "Threat Defense",
+                                  "Media Pipelines", "Search & Retail Data", "Education Platforms"])
+def test_an_area_whose_word_has_another_sense_stays(area):
+    """A word with another sense ('health' of a system, a software supply chain, threat defense) is an industry only
+    as a whole specialty or a joined part."""
+    summary = SUMMARY + f" Also built {area.lower()} work."
+    resume = resume_of(["React", area], summary=summary)
+    assert rules.clean_specialties(resume, (), "", None, domain=SPORTS) == [] and resume.specialties == ["React", area]
+
+
+def test_every_industry_only_word_is_one_of_the_industries():
+    assert rules._INDUSTRY_ONLY and all(rules._industry(word) for word in rules._INDUSTRY_ONLY)
+
+
 class Wrapped(LLMClient):
     """The demo model, with what a test changes in its answers (`draft`: the first draft's data, changed in place;
     `fix`: the rewrite pass's, or None to keep the demo's own)."""
@@ -424,8 +461,8 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
     text = prompts.tailor_system(metrics, plan=plan)
     assert "{{" not in text
     # 1. an industry after the title only when it is the job's own
-    assert ('or the job\'s own industry, only when it is the JD\'s domain ("Healthcare" for a healthcare post), never '
-            "another industry the candidate worked in") in section(text, "SPECIALTIES")
+    assert ('or the job\'s own industry, only when it is the JD\'s domain and the candidate worked in it ("Healthcare" '
+            'for a healthcare post), never another industry the candidate worked in') in section(text, "SPECIALTIES")
     assert 'or an industry the candidate worked in ("Healthcare")' not in text
     # an industry inside a special posting title is its specialty, as the code reads it (validate.specialty)
     assert ('for a "Healthcare Data Engineer" post, its industry, even when it is the JD\'s domain) never appears in '
@@ -823,12 +860,12 @@ def test_the_check_is_sent_to_every_account_and_comes_back_with_the_saved_run(cl
     client.put("/api/settings", json={"resume_model": "demo-concise"})  # what another account's runs are made with
     admin = tailored(client)
     mine = tailored(user_client)
-    for run in (admin, mine):
-        assert run["status"] == "ok"
-        assert run["check"]["missing"] == ["C#", "MongoDB", "React Native"]
-        assert run["check"]["added"] and all(set(e) == {"where", "terms"} for e in run["check"]["added"])
-        assert {entry["where"] for entry in run["check"]["added"]} <= {"Northwind Labs", "Bluefin Commerce", "Contoso",
-                                                                      "Summary"}
+    for answer in (admin, mine):
+        assert answer["status"] == "ok"
+        assert answer["check"]["missing"] == ["C#", "MongoDB", "React Native"]
+        assert answer["check"]["added"] and all(set(e) == {"where", "terms"} for e in answer["check"]["added"])
+        assert {entry["where"] for entry in answer["check"]["added"]} <= {"Northwind Labs", "Bluefin Commerce",
+                                                                         "Contoso", "Summary"}
     assert "flags" not in mine and "notes" not in mine and "cost_usd" not in mine  # nothing else of the flags
     # a reload (or History) reads the saved run: the same check, for its owner and for the admin
     assert user_client.get(f"/api/runs/{mine['run_id']}").json()["check"] == mine["check"]
@@ -840,21 +877,21 @@ def test_the_check_is_sent_to_every_account_and_comes_back_with_the_saved_run(cl
 
 def test_the_check_comes_with_a_cover_letter_a_tick_and_an_edit(client):
     client.put("/api/settings", json={"certifications_section": True})
-    run = tailored(client)
-    assert run["certifications"]
-    letter = client.post(f"/api/runs/{run['run_id']}/cover-letter", json={})
-    assert letter.status_code == 200 and letter.json()["check"] == run["check"]
-    have = [not row["have"] for row in run["certifications"]]
-    ticked = client.put(f"/api/runs/{run['run_id']}/certifications", json={"have": have})
-    assert ticked.status_code == 200 and ticked.json()["check"]["missing"] == run["check"]["missing"]
+    answer = tailored(client)
+    assert answer["certifications"]
+    letter = client.post(f"/api/runs/{answer['run_id']}/cover-letter", json={})
+    assert letter.status_code == 200 and letter.json()["check"] == answer["check"]
+    have = [not row["have"] for row in answer["certifications"]]
+    ticked = client.put(f"/api/runs/{answer['run_id']}/certifications", json={"have": have})
+    assert ticked.status_code == 200 and ticked.json()["check"]["missing"] == answer["check"]["missing"]
     resume = ticked.json()["resume"]
     edit = {"headline": resume["headline"], "summary": resume["summary"], "experience": resume["experience"],
             "skills": [*resume["skills"][:-1], {**resume["skills"][-1],
                                                 "skills": [*resume["skills"][-1]["skills"], "MongoDB"]}]}
-    edited = client.put(f"/api/runs/{run['run_id']}/resume", json=edit)
+    edited = client.put(f"/api/runs/{answer['run_id']}/resume", json=edit)
     assert edited.status_code == 200, edited.text
     assert edited.json()["check"]["missing"] == ["C#", "React Native"]  # the edit names MongoDB now
-    assert client.get(f"/api/runs/{run['run_id']}").json()["check"] == edited.json()["check"]
+    assert client.get(f"/api/runs/{answer['run_id']}").json()["check"] == edited.json()["check"]
 
 
 def test_the_check_comes_with_a_slow_runs_answer(tmp_path, monkeypatch):
@@ -877,9 +914,9 @@ def test_the_check_comes_with_a_slow_runs_answer(tmp_path, monkeypatch):
                     break
                 threading.Event().wait(0.02)
                 response = user.get(f"/api/jobs/{started.json()['job']}")
-            run = response.json()
-            assert run["status"] == "ok" and run["check"]["missing"] == ["C#", "MongoDB", "React Native"]
-            assert user.get(f"/api/runs/{run['run_id']}").json()["check"] == run["check"]
+            answer = response.json()
+            assert answer["status"] == "ok" and answer["check"]["missing"] == ["C#", "MongoDB", "React Native"]
+            assert user.get(f"/api/runs/{answer['run_id']}").json()["check"] == answer["check"]
 
 
 def test_an_older_saved_run_reads_back_with_an_empty_check(client):
@@ -998,7 +1035,8 @@ def test_the_readme_says_the_new_rules_and_the_box():
         "5. **Check before you send**: a box under the result's chips lists two things, for every account.",
         "If you have done any of these, add them to that job's project notes",
         "Check that each one is true, or edit it out.",
-        "An industry is shown there only when it is the job's own industry",
+        "An industry is shown there only when it is the job's own industry and you worked in it:",
+        'the app leaves "Healthcare" off, and an area such as "Healthcare AI" too, with a note',
         "It names an industry, or a rule such as HIPAA, only when the job is in that industry or the post asks for it.",
         "- **Each job opens with the work the post asks for most.**",
         "A bigger number from other work comes in a later bullet.",

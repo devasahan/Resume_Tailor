@@ -145,7 +145,8 @@ def test_the_prompt_is_v54_and_both_plans_share_the_new_summary_and_specialties(
         'Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"): the areas this JD asks for '
         "most that the bullets show, the most important first, in the JD's words, each one to three words: a skill "
         'area ("Data Quality"), a platform ("Google Cloud") or the job\'s own industry, only when it is the JD\'s '
-        'domain ("Healthcare" for a healthcare post), never another industry the candidate worked in. The app leaves '
+        'domain and the candidate worked in it ("Healthcare" for a healthcare post), never another industry the '
+        'candidate worked in. The app leaves '
         "the last one out when the line would not fit on one line. Never the title or its level, a special title's "
         'specialty (see COMMON TITLE), a quality ("Leadership"), a certification, or a tool no bullet shows.')
     # step 4 checks the summary by the new rule

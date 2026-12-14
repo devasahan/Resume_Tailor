@@ -1162,15 +1162,29 @@ def _domain_names(group: tuple[str, ...], domain: str) -> bool:
                for size in (1, 2, 3) for start in range(len(words) - size + 1))
 
 
+# The industry names that have no other sense in a skill area: a specialty holding one names that industry ('Healthcare
+# AI', 'AI for Healthcare', 'Fintech APIs': the owner's review read such a line as a healthcare AI specialist's). A word
+# with another sense ('health' of a system, a software supply chain, threat defense, media pipelines) counts only as a
+# whole specialty or a joined part
+_INDUSTRY_ONLY = frozenset(_compact(name) for name in (
+    "healthcare", "healthtech", "medtech", "medical", "digital health", "telehealth", "telemedicine", "biotech",
+    "pharma", "life sciences", "fintech", "banking", "insurtech", "insurance", "e-commerce", "edtech", "proptech",
+    "real estate", "govtech", "adtech", "cleantech", "oil and gas", "esports", "nonprofit"))
+
+
 def _other_industry(item: str, domain: str) -> bool:
     """The specialty, or one of its joined parts ('AI Agents & Healthcare', 'Healthcare/AI'), is an industry the job's
-    `domain` does not name in any of that industry's forms (_domain_names)."""
+    `domain` does not name in any of that industry's forms (_domain_names), or a run of one to three of its words is
+    one of _INDUSTRY_ONLY that the domain does not name ('Healthcare AI', 'AI for Healthcare')."""
     parts = [item, *_SPECIALTY_JOIN.split(item)]
     for part in [*parts, *(name for joined in parts for name in _NAME_SLASH.split(joined))]:
         group = _industry(part) if part.strip() else None
         if group and not _domain_names(group, domain):
             return True
-    return False
+    words = [word for word in re.split(r"[\s/&+,()-]+", item) if word]
+    runs = {_compact(" ".join(words[start:start + size])) for size in (1, 2, 3)
+            for start in range(len(words) - size + 1)}
+    return any(not _domain_names(_INDUSTRY_OF[run], domain) for run in runs & _INDUSTRY_ONLY)
 
 
 def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: str = "",
