@@ -277,7 +277,10 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
     in no skill the first draft did not keep: those skills are still out, and build() has nothing to cut again. A note
     of a skill moved to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision
     changed no skill, and so does a note of AI coding tools added to a row ('Skills: added Claude Code after
-    Copilot ...', rules.add_ai_coding_tools: build() finds them listed now, and adds none again).
+    Copilot ...', rules.add_ai_coding_tools: build() finds them listed now, and adds none again). The note of the
+    post's people left out of the skills ('Skills: left out the people the post asks you to work with: ...') always
+    stays, whatever skills the revision changed: rules.shape_skills takes them out of every draft, so they are still
+    out, and build() finds none in the revision to name again (it starts from the skills the first draft kept).
     A note of phrases the bullets show ('Skills: left out phrases the bullets already show: ...') keeps the phrases
     the fixed draft's summary or bullets still show and its skills do not list (rules.phrases_still_shown): they are
     still out of the skills, and build() no longer sees them. The notes of qualities and certifications that no bullet
@@ -306,7 +309,8 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
         if (head in fields or (head in titles and rest.startswith(validate.TITLE_NOTE))
                 or (head in tensed and validate.TENSE_NOTE.match(rest))
                 or (head == "Skills" and ((room and rest.startswith("kept "))
-                                          or (same and rest.startswith(("moved ", "added ")))))
+                                          or (same and rest.startswith(("moved ", "added ")))
+                                          or rest.startswith("left out the people ")))  # always still out
                 or (specialties and note.startswith(rules.SPECIALTIES_NOTE))):
             kept.append(note)
         elif note.startswith(rules.PHRASES_NOTE):  # the phrases the fixed draft still shows, or none
@@ -888,9 +892,9 @@ async def run_tailor(
             validate.vary_figures(resume, own_text)  # the candidate's own figures are never dropped
             validate.spell_resume(resume, spelling, out.jd_analysis, (company_name, hiring_manager))
             # 4 short areas after the title that the summary or a bullet shows, in their final words; an industry only
-            # when it is the job's own (prompt v54: its domain)
+            # when it is the job's own (prompt v54: its domain, or an area the post itself names)
             notes += rules.clean_specialties(resume, certification_names(out), validate.specialty(out.jd_analysis),
-                                             result.prompt_version, domain=out.jd_analysis.domain)
+                                             result.prompt_version, domain=out.jd_analysis.domain, post=jd)
             # every AI coding tool the bullets or the summary name, next to the other one in the skills (prompt v54)
             notes += rules.add_ai_coding_tools(resume, result.prompt_version)
             # 3 rows, each one line as printed, the Languages row first: the posting's terms, what the bullets show,
@@ -1327,7 +1331,7 @@ async def run_tailor(
         if fitted.removed:  # a specialty only a removed bullet showed leaves the line under the name too
             notes += rules.clean_specialties(resume, certification_names(output),
                                              validate.specialty(output.jd_analysis), result.prompt_version,
-                                             domain=output.jd_analysis.domain)
+                                             domain=output.jd_analysis.domain, post=jd)
         tip = rules.notes_figure_tip(profile)
         if tip:
             notes.append(tip)

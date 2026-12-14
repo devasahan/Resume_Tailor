@@ -27,4 +27,4 @@ JOB TITLES: every employer's job title is fixed: it is the title given for it in
 @@ headline_line
 the headline and the summary's first words stay the post's role, word for word, and every job title stays as given.
 @@ specialist_tools
-In the three most recent jobs, a specialist tool the JD does not ask for and its reader would not know is said as the work it did ("keyword and vector search", not "BM25"); older jobs keep their tools as their original bullets name them.
+In the three most recent jobs, a specialist tool the JD does not ask for and its reader would not know is said as the work it did ("keyword search ranking", not "BM25"); older jobs keep their tools as their original bullets name them.

@@ -1,0 +1,355 @@
+"""The skills and the line under the name for the job (prompt v54), as a review of the job match rules found them: the
+AI coding tools a full row keeps together, an area the job post itself names, the post's people, the AI coding tools a
+skills item or a bullet names, and the example of a specialist tool said as the work it did. Every person, employer
+and figure here is invented."""
+from pathlib import Path
+
+import pytest
+
+from app import prompts
+from app.llm.fake_client import FakeClient
+from app.pipeline import rules, tailor
+from app.schemas import JDAnalysis, Resume, ResumeExperience, SkillGroup
+
+from .test_job_match import (
+    BULLETS,
+    HEALTH_POST,
+    POST,
+    SPORTS,
+    SUMMARY,
+    Revisions,
+    Wrapped,
+    resume_of,
+    rows,
+    run,
+    taylor,
+)
+
+README = Path(__file__).parent.parent / "README.md"
+
+
+def one_job(title: str = "Senior Software Engineer", specialties: list[str] | None = None,
+            skills: list[SkillGroup] | None = None, bullets: list[str] | None = None, summary: str = "") -> Resume:
+    """A resume of one current job at Contoso, its title under the name."""
+    profile = taylor([("Contoso", title, "Mar 2019", "Present", ["Did the work."])])
+    return Resume(profile=profile, headline=title, specialties=list(specialties or []),
+                  summary=summary or f"{title} with 7+ years of experience.",
+                  skills=skills or [SkillGroup(category="Tools", skills=["Excel"])],
+                  experience=[ResumeExperience(company_index=0, job_title=title, bullets=list(bullets or []))])
+
+
+def listed(resume: Resume) -> list[str]:
+    return [item for row in rows(resume) for item in row]
+
+
+# ------------------------------------------------------------------ K1. the AI coding tools a full row keeps together
+CLOUD_POST = JDAnalysis(
+    target_role="Senior Software Engineer", general_role="Software Engineer", seniority="Senior", domain=SPORTS,
+    must_have_skills=["TypeScript", "React", "GraphQL", "AWS", "CI/CD", "Copilot", "Docker", "Kubernetes", "Terraform",
+                      "product managers", "designers", "documentation"],
+    nice_to_have_skills=["C#", "MongoDB", "React Native"],
+    keywords=["TypeScript", "React", "GraphQL", "AWS", "CI/CD", "Copilot", "Node.js", "Jest", "Playwright", "Docker",
+              "Kubernetes", "Terraform", "GitHub Actions", "PostgreSQL", "Apollo", "Next.js", "code review",
+              "pair programming", "Storybook", "Webpack", "Vite"])
+CLOUD_SUMMARY = ("Senior Software Engineer with 10+ years of experience building web front ends and the APIs behind "
+                 "them. Built TypeScript, React and GraphQL apps on AWS with product managers and designers.")
+CLOUD_BULLETS = [
+    "Built the TypeScript and React video review app with a GraphQL API on AWS for 40 teams, cutting load time 30%.",
+    "Shipped 23 releases a quarter through CI/CD in GitHub Actions, writing the tests with Copilot.",
+    "Ran the Node.js upload service on Docker and Kubernetes with Terraform, cutting failed uploads from 41 to 6."]
+UNNAMED_TOOLS = ["Cursor", "Claude Code", "Windsurf"]  # neither the summary nor a bullet names them
+
+
+def full_rows() -> list[SkillGroup]:
+    return [SkillGroup(category="Languages", skills=["TypeScript", "JavaScript", "SQL", "C#", "React", "Node.js",
+                                                     "Next.js", "Apollo"]),
+            SkillGroup(category="Cloud and Tools", skills=["GraphQL", "AWS", "Copilot", *UNNAMED_TOOLS, "Docker",
+                                                           "Kubernetes", "Terraform"]),
+            SkillGroup(category="Practices", skills=["CI/CD", "GitHub Actions", "Code Review", "Pair Programming",
+                                                     "Jest", "Playwright", "Storybook", "MongoDB", "React Native"])]
+
+
+@pytest.mark.parametrize("more", [[], ["Claude Code"]])
+def test_a_full_row_cuts_the_ai_tools_nothing_names_before_a_must_have(more):
+    """Only the AI coding tools the posting asks for or the summary or a bullet shows move up together: one neither
+    the summary nor a bullet names stays a related tool, so a row too long for its line cuts it, never a must-have a
+    bullet names (Terraform), also when the post asks for another AI tool of the row (Claude Code)."""
+    analysis = CLOUD_POST.model_copy(update={"must_have_skills": [*CLOUD_POST.must_have_skills, *more]})
+    resume = one_job(skills=full_rows(), bullets=CLOUD_BULLETS, summary=CLOUD_SUMMARY)
+    notes = rules.add_ai_coding_tools(resume) + rules.shape_skills(resume, analysis)
+    assert "Terraform" in listed(resume), (rows(resume), notes)
+    assert all(term in listed(resume) for term in analysis.must_have_skills if term[0].isupper()), notes
+    assert not any("Terraform" in note for note in notes)
+    tools = next(row for row in rows(resume) if "Copilot" in row)
+    assert all(tools.index(tool) > tools.index("Terraform") for tool in UNNAMED_TOOLS
+               if tool in tools and tool not in more), tools
+    if more:  # the post's own AI tools stay next to each other
+        assert tools[tools.index("Copilot") + 1] == "Claude Code", tools
+
+
+def test_only_the_tools_the_post_asks_for_or_the_resume_shows_move_together():
+    shown, related = rules.SHOWN, rules.RELATED
+    pairs = [(shown, "GraphQL"), (0, "Copilot"), (related, "Cursor"), (shown, "Claude Code"), (related, "Windsurf"),
+             (0, "Terraform"), (None, "Teamwork")]
+    assert rules._ai_tools_together(pairs) == [
+        (shown, "GraphQL"), (0, "Copilot"), (related, "Cursor"), (0, "Claude Code"), (related, "Windsurf"),
+        (0, "Terraform"), (None, "Teamwork")]
+    alone = [(0, "Copilot"), (related, "Cursor"), (related, "Windsurf")]  # one such tool: nothing moves
+    assert rules._ai_tools_together(alone) == alone
+
+
+# ------------------------------------------------------------------ K2. an area the job post itself names stays
+BILLING_POST = ("Medical Billing Specialist at Fabrikam, a 400-bed hospital. You will submit insurance claims, run "
+                "insurance verification and prior authorization, and code visits with ICD-10 and CPT in Epic. 3+ years "
+                "of medical billing experience required.")
+# (title, the job's domain, the job post, its areas that hold a word of an industry, a bullet that shows them)
+OWN_AREAS = [
+    ("Medical Billing Specialist", "Healthcare", BILLING_POST, ["Insurance Verification", "Insurance Claims"],
+     "Ran insurance verification in Epic for 90 patients a day, cutting denied insurance claims from 14% to 6%."),
+    ("Medical Laboratory Scientist", "Healthcare",
+     "Medical Laboratory Scientist at Fabrikam. Run blood banking and crossmatching for our 400-bed hospital.",
+     ["Blood Banking"], "Ran blood banking for a 400-bed hospital, cutting release time from 50 to 35 minutes."),
+    ("Medical Science Liaison", "Pharmaceuticals",
+     "Medical Science Liaison at Contoso. Join our Medical Affairs team in oncology.", ["Medical Affairs"],
+     "Led medical affairs plans for 2 oncology launches, meeting 60 oncologists a year."),
+    ("Medical Writer", "Biotechnology", "Medical Writer at Contoso. Lead medical writing for our oncology trials.",
+     ["Medical Writing"], "Led medical writing for 14 oncology trial reports, all accepted the first time."),
+    ("Workplace Manager", "Technology",
+     "Workplace Manager at Northwind Labs. Own corporate real estate for our 12 offices.", ["Corporate Real Estate"],
+     "Ran corporate real estate for 12 offices, cutting rent 18% with new floor plans."),
+    ("E-commerce Manager", "Consumer packaged goods",
+     "E-commerce Manager at Tailspin Toys. Own e-commerce marketing for our toy brands on Shopify.",
+     ["E-commerce Marketing"], "Grew e-commerce marketing revenue 40% on Shopify for 3 toy brands."),
+    ("Compliance Manager", "Pharmaceuticals",
+     "Compliance Manager at Contoso. Lead healthcare compliance for our drug launches.", ["Healthcare Compliance"],
+     "Ran healthcare compliance reviews for 2,000 payments a year to doctors."),
+]
+
+
+@pytest.mark.parametrize(("title", "domain", "post", "areas", "bullet"), OWN_AREAS,
+                         ids=[title for title, *_case in OWN_AREAS])
+def test_an_area_the_post_itself_names_stays(title, domain, post, areas, bullet):
+    """A word that names an industry ('insurance', 'medical', 'real estate') is also a skill area of the job's own: one
+    the post names is the job's own, so it stays. Without the post it still reads as an industry."""
+    resume = one_job(title, areas, bullets=[bullet])
+    assert rules.clean_specialties(resume, (), "", None, domain=domain, post=post) == []
+    assert resume.specialties == areas
+    without = one_job(title, areas, bullets=[bullet])
+    assert rules.clean_specialties(without, (), "", None, domain=domain) == [
+        "Specialties: left out " + ", ".join(f"'{area}' (an industry this job is not in)" for area in areas) + "."]
+
+
+def test_an_area_of_another_industry_still_leaves_when_the_post_does_not_name_it():
+    summary = SUMMARY + " Also built healthcare AI and insurance claims work."
+    resume = resume_of(["React", "Healthcare AI", "Insurance Claims"], summary=summary)
+    assert rules.clean_specialties(resume, (), "", None, domain=SPORTS, post=POST) == [
+        ("Specialties: left out 'Healthcare AI' (an industry this job is not in), 'Insurance Claims' (an industry this "
+         "job is not in).")]
+    assert resume.specialties == ["React"]
+
+
+def test_a_whole_industry_leaves_even_when_the_post_names_it():
+    """Only an area holding an industry's word is read against the post: the industry itself, or a joined part that is
+    one, is the job's own only when its domain names it."""
+    post = POST.replace("for sports teams and leagues", "for sports teams, leagues and healthcare clinics")
+    summary = SUMMARY + " Also built AI agents."
+    resume = resume_of(["React", "Healthcare", "AI Agents & Healthcare"], summary=summary)
+    assert rules.clean_specialties(resume, (), "", None, domain=SPORTS, post=post) == [
+        ("Specialties: left out 'Healthcare' (an industry this job is not in), 'AI Agents & Healthcare' (an industry "
+         "this job is not in).")]
+
+
+def test_a_hospital_billing_run_keeps_the_posts_own_areas(router, registry):
+    def billing(data):
+        data["jd_analysis"]["domain"] = "Healthcare"
+        data["sections"]["specialties"] = ["Insurance Verification", "Insurance Claims", "Epic"]
+        job = data["sections"]["experience"][0]
+        job["bullets"][0] = ("Ran insurance verification and prior authorization in Epic for 90 patients a day, "
+                             "cutting denied insurance claims from 14% to 6%.")
+        job["bullets"][1] = "Coded 1,100 visits a month with ICD-10 and CPT, passing 3 payer audits without findings."
+
+    router.overrides["demo-concise"] = Wrapped(FakeClient(registry.get("demo-concise")), billing, fix={})
+    jobs = [("Contoso", "Medical Billing Specialist", "Mar 2019", "Present",
+             ["Filed insurance claims in Epic.", "Coded visits with ICD-10."])]
+    result = run(router, registry, jd=BILLING_POST, profile=taylor(jobs))
+    assert result.status == "ok" and result.analysis.domain == "Healthcare"
+    assert result.resume.specialties == ["Insurance Verification", "Insurance Claims", "Epic"], result.notes
+    assert not any("an industry this job is not in" in note for note in result.notes)
+
+
+@pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
+def test_both_readings_of_the_specialties_get_the_job_post(router, registry, monkeypatch, model):
+    """After the draft, and again after bullets were removed for the page (demo-detailed's draft is too long)."""
+    seen: list[str | None] = []
+    original = rules.clean_specialties
+
+    def recorded(*args, **kw):
+        seen.append(kw.get("post"))
+        return original(*args, **kw)
+
+    monkeypatch.setattr(tailor.rules, "clean_specialties", recorded)
+    assert run(router, registry, model, jd=HEALTH_POST).status == "ok"
+    assert seen and set(seen) == {HEALTH_POST}
+    if model == "demo-detailed":
+        assert len(seen) >= 2
+
+
+def test_the_readme_says_an_area_the_post_names_stays():
+    readme = README.read_text(encoding="utf-8")
+    sentence = 'An area the job post itself names stays, such as "Insurance Verification" for a hospital billing job.'
+    assert sentence in readme
+    assert readme.index("An industry is shown there only when it is the job's own industry") < readme.index(sentence)
+
+
+# ------------------------------------------------------------------ K3. a tool's kind that ends in a role noun stays
+@pytest.mark.parametrize("item", ["Password Managers", "Package Managers", "Code Owners", "Secrets Managers",
+                                  "Window Managers"])
+def test_a_tool_kind_named_like_people_stays(item):
+    assert not rules._PEOPLE_ITEM.search(item)
+
+
+@pytest.mark.parametrize("item", ["Managers", "Product Managers", "Technical Product Managers", "Engineering Managers",
+                                  "Hiring Managers", "Product Owners", "Key Stakeholders",
+                                  "Cross-functional Stakeholders", "UX Researchers", "Designers"])
+def test_the_posts_people_still_leave(item):
+    assert rules._PEOPLE_ITEM.search(item)
+
+
+def test_an_it_support_row_keeps_its_password_managers():
+    post = JDAnalysis(target_role="IT Support Specialist", general_role="IT Support Specialist", seniority="Mid",
+                      domain="Logistics",
+                      must_have_skills=["Active Directory", "Microsoft 365", "Intune", "password managers",
+                                        "ServiceNow"],
+                      nice_to_have_skills=["Jamf"],
+                      keywords=["Active Directory", "Microsoft 365", "Intune", "ServiceNow", "password managers", "MFA",
+                                "VPN", "Windows 11"])
+    skills = [SkillGroup(category="Systems", skills=["Active Directory", "Microsoft 365", "Intune", "Windows 11"]),
+              SkillGroup(category="Security", skills=["MFA", "Password Managers", "VPN", "BitLocker"]),
+              SkillGroup(category="Tools", skills=["ServiceNow", "Jamf", "Product Managers"])]
+    bullets = ["Rolled out password managers and MFA to 300 staff in Microsoft 365, cutting reset tickets 60%.",
+               "Enrolled 280 laptops in Intune and Active Directory, closing ServiceNow tickets in under 4 hours."]
+    resume = one_job("IT Support Specialist", skills=skills, bullets=bullets)
+    notes = rules.shape_skills(resume, post)
+    assert "Password Managers" in listed(resume) and "Product Managers" not in listed(resume)
+    assert "Skills: left out the people the post asks you to work with: Product Managers." in notes
+
+
+# ------------------------------------------------------------------ K4. the note of the post's people stays
+PEOPLE_NOTE = "Skills: left out the people the post asks you to work with: Product Managers, Stakeholders."
+
+
+def test_the_rewrite_pass_keeps_the_note_of_the_posts_people():
+    """shape_skills takes the post's people out of every draft, and the revision starts from the first draft's skills,
+    where build() finds none to name again: the first draft's note stays, whatever skills the revision changed."""
+    draft = resume_of()
+    fixed = draft.model_copy(deep=True)
+    assert tailor.first_draft_notes([PEOPLE_NOTE], draft, fixed) == [PEOPLE_NOTE]  # no skill changed
+    fixed.skills[1].skills.append("Kubernetes")  # a skill the first draft did not keep
+    assert tailor.first_draft_notes([PEOPLE_NOTE], draft, fixed) == [PEOPLE_NOTE]
+
+
+@pytest.mark.parametrize("fix", [None, {}])
+def test_a_run_with_a_rewrite_pass_notes_the_posts_people_once(router, registry, fix):
+    """The demo's own rewrite, or one that changes nothing: the people are still out, and the note says so once."""
+    def people(data):
+        data["sections"]["skills"][-1]["skills"][1:1] = ["Product Managers", "Stakeholders"]
+        data["sections"]["experience"][0]["bullets"][0] = (  # no figure: the run asks for the rewrite pass
+            "Built the ETL pipelines in Python and SQL with Airflow and Spark on AWS, so analysts read fresh data.")
+
+    client = Revisions(FakeClient(registry.get("demo-concise")), people, fix)
+    router.overrides["demo-concise"] = client
+    result = run(router, registry)
+    assert result.status == "ok" and client.asked
+    assert not {"Product Managers", "Stakeholders"} & set(listed(result.resume))
+    assert [note for note in result.notes if "the people the post" in note] == [PEOPLE_NOTE]
+
+
+# ------------------------------------------------------------------ K5. a skills item that is another product
+@pytest.mark.parametrize("item", ["AWS Copilot", "AWS Copilot CLI", "Einstein Copilot", "Claims Copilot",
+                                  "PL/SQL Cursor", "REF CURSOR"])
+def test_a_skills_item_that_is_another_product_is_no_ai_coding_tool(item):
+    assert rules._coding_tools(item, False) == []
+
+
+@pytest.mark.parametrize(("item", "keys"), [
+    ("Copilot", ["copilot"]), ("GitHub Copilot", ["copilot"]), ("Github Copilot", ["copilot"]),
+    ("Copilot Chat", ["copilot"]), ("OpenAI Codex", ["codex"]), ("Cursor AI", ["cursor"]),
+    ("AI Pair Programming (Copilot)", ["copilot"]), ("Cursor, Copilot", ["cursor", "copilot"]),
+    ("Copilot and Cursor", ["copilot", "cursor"]), ("Claude Code & Cursor", ["claude code", "cursor"])])
+def test_a_skills_item_that_names_the_tool_still_lists_it(item, keys):
+    assert [key for key, _name in rules._coding_tools(item, False)] == keys
+
+
+def cloud_skills() -> list[SkillGroup]:
+    return [SkillGroup(category="Languages", skills=["Python", "TypeScript"]),
+            SkillGroup(category="Platforms", skills=["AWS", "ECS", "Fargate", "AWS Copilot", "Terraform"]),
+            SkillGroup(category="Tools", skills=["Cursor", "Jest"])]
+
+
+def test_aws_copilot_never_stands_for_github_copilot():
+    """The row of AWS Copilot lists no AI coding tool: the tools the bullets name join the row that lists one, GitHub
+    Copilot too."""
+    bullets = ["Ran ECS services on Fargate for 40 teams with AWS Copilot, cutting deploy time from 40 to 9 minutes.",
+               ("Wrote the Terraform modules with GitHub Copilot and Claude Code, cutting review time 30% for 12 "
+                "engineers.")]
+    resume = one_job("Senior Cloud Engineer", skills=cloud_skills(), bullets=bullets)
+    assert rules.add_ai_coding_tools(resume) == [
+        "Skills: added GitHub Copilot and Claude Code after Cursor, as the bullets or the summary name them."]
+    assert rows(resume) == [["Python", "TypeScript"], ["AWS", "ECS", "Fargate", "AWS Copilot", "Terraform"],
+                            ["Cursor", "GitHub Copilot", "Claude Code", "Jest"]]
+    alone = one_job("Senior Cloud Engineer", skills=cloud_skills()[:2], bullets=bullets)  # no row of AI tools
+    assert rules.add_ai_coding_tools(alone) == [] and rows(alone) == rows(resume)[:2]
+
+
+def test_the_readme_names_aws_copilot_as_another_product():
+    assert ('It never takes another word or a product\'s own name for a tool ("cursor-based pagination", a database '
+            'cursor, "Claims Copilot", "AWS Copilot").') in README.read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------ K6. a noun two words back is the work's own
+def tool_row(sentence: str) -> tuple[list[str], list[list[str]]]:
+    """(notes, rows) of add_ai_coding_tools for a resume whose second bullet is `sentence`, its one row listing Claude
+    Code."""
+    bullets = [BULLETS[0], f"{sentence} for 40 clinics, cutting page loads from 912 to 684 ms."]
+    resume = resume_of(skills=[SkillGroup(category="Tools", skills=["GraphQL", "Claude Code", "Jest"])],
+                       bullets=bullets)
+    return rules.add_ai_coding_tools(resume), rows(resume)
+
+
+@pytest.mark.parametrize(("sentence", "tool"), [
+    ("Wrote the GraphQL server with Cursor", "Cursor"), ("Built the mobile client with Copilot", "Copilot"),
+    ("Generated tests for each service with Copilot", "Copilot"), ("Coached 4 teams on Copilot", "Copilot"),
+    ("Migrated to Azure with Copilot", "Copilot")])
+def test_a_word_two_back_is_the_works_own(sentence, tool):
+    """'server', 'client', 'service', 'teams' or 'Azure' two words before the tool belong to the work: only an article
+    or an owner reads that far ('the claims Copilot'); a maker or a database word must come right before it."""
+    notes, found = tool_row(sentence)
+    assert notes == [f"Skills: added {tool} after Claude Code, as the bullets or the summary name it."]
+    assert found == [["GraphQL", "Claude Code", tool, "Jest"]]
+
+
+@pytest.mark.parametrize("sentence", [
+    "Built the claims Copilot", "Microsoft Copilot drafted the replies", "Rolled out Microsoft 365 Copilot",
+    "Set up Dynamics 365 Sales Copilot", "Security Copilot triaged the alerts", "Moved the report to a database Cursor",
+    "Replaced the SQL Cursor loop", "Replaced each SQL Server Cursor", "Built Copilot Studio agents",
+    "Added Cursor pagination to the API", "Added cursor-based pagination to the API",
+    "Rolled out Copilot for Microsoft 365", "Launched Claims Copilot"])
+def test_another_products_copilot_or_cursor_is_still_not_the_tool(sentence):
+    assert tool_row(sentence) == ([], [["GraphQL", "Claude Code", "Jest"]])
+
+
+# ------------------------------------------------------------------ P3. the specialist tool's example
+@pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_specialist_tool_is_said_as_the_work_it_does(metrics, plan):
+    """BM25 ranks by keywords alone: its example never claims vector search the notes do not name."""
+    text = prompts.tailor_system(metrics, plan=plan)
+    assert 'is said as the work it did ("keyword search ranking", not "BM25")' in text
+    assert "vector search" not in text
+
+
+def test_the_readme_says_bm25_as_keyword_search_ranking():
+    readme = README.read_text(encoding="utf-8")
+    assert ('A specialist tool the post does not ask for, which its readers may not know (BM25), is said as the work '
+            'it did ("keyword search ranking")') in readme
+    assert "vector search" not in readme

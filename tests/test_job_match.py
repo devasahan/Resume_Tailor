@@ -510,8 +510,9 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
             "WORDING).") in text
     # 6. a specialist tool the post does not ask for is said as the work it did
     specialist = ('a specialist tool the JD does not ask for and its reader would not know is said as the work it did '
-                  '("keyword and vector search", not "BM25")')
-    # ... the notes' real product names too, so the two never disagree on a specialist tool the notes name ("BM25")
+                  '("keyword search ranking", not "BM25")')
+    # ... the notes' real product names too, so the two never disagree on a specialist tool the notes name ("BM25"),
+    # and the example says only the work that tool does (BM25 ranks by keywords: never a vector search)
     assert ('(Google Calendar, not "calendar"; HashiCorp Vault, not "vault"), but not a specialist tool the JD does '
             "not ask for (see below).") in text
     if plan == "A":
@@ -1045,7 +1046,7 @@ def test_the_readme_says_the_new_rules_and_the_box():
         "When a post uses it for the AI agents its product runs, it means that work.",
         "When the post asks you to work with product managers, designers or QA, or to write documentation",
         "Every AI coding tool your bullets or summary name (GitHub Copilot, Claude Code, Cursor) is in the skills too",
-        'is said as the work it did ("keyword and vector search")',
+        'is said as the work it did ("keyword search ranking")',
         "6. **Download resume PDF**",
         # the review's fixes: the box's order, the post's people out of the skills, a product's own name
         ("The jobs come in the order of your resume, then the summary, and two jobs at one employer each show their "
@@ -1053,7 +1054,7 @@ def test_the_readme_says_the_new_rules_and_the_box():
         ("The people the post asks you to work with (product managers, designers) are never skills either: the app "
          "takes them out, with a note."),
         ('It never takes another word or a product\'s own name for a tool ("cursor-based pagination", a database '
-         'cursor, "Claims Copilot").'),
+         'cursor, "Claims Copilot", "AWS Copilot").'),
     ):
         assert phrase in readme, phrase
     assert "- **Each job opens with its biggest win.**" not in readme
