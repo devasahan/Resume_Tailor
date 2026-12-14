@@ -208,6 +208,10 @@ def post_industry(jd: str) -> str:
 # 'Nice to have: Kafka', 'Python is a plus'), and the same as a heading, whose terms follow it ('nice to have: MongoDB')
 _PREFERRED = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus|a plus|pluses)\b", re.IGNORECASE)
 _PREFERRED_HEAD = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus(?:es)?|pluses)\b[^:;.]{0,30}:", re.IGNORECASE)
+# What a post asks for outright, and where a sentence that also takes something as a plus turns to its next part
+# ('Kubernetes is required, and MongoDB is a plus')
+_REQUIRED = re.compile(r"\b(?:required|requirements?|must)\b", re.IGNORECASE)
+_CLAUSE = re.compile(r",\s+(?=(?:and|but|while|with)\s)", re.IGNORECASE)
 
 
 def preferred_only(jd: str, keywords: list[str]) -> list[str]:
@@ -215,20 +219,26 @@ def preferred_only(jd: str, keywords: list[str]) -> list[str]:
     (prompt v54: the Check before you send list shows the ones the resume leaves out). A sentence, a line or a part of
     one after a semicolon asks for its terms as a plus when it holds one of _PREFERRED ('MongoDB is a plus', 'Python
     (preferred)'); after such a heading only the terms that follow it do ('Must have: TypeScript, CI/CD, nice to have:
-    MongoDB'), and inside brackets only the bracket's own ('AWS (Kubernetes preferred)')."""
+    MongoDB'), and inside brackets only the bracket's own ('AWS (Kubernetes preferred)'). A sentence that holds both
+    one of _REQUIRED and one of _PREFERRED is read in parts, split before ', and', ', but', ', while' or ', with'
+    (_CLAUSE): 'Kubernetes and Terraform are required, and MongoDB is a plus' takes only MongoDB as a plus. Any other
+    sentence is read whole, so a list's last ', and' stays in its part ('Experience with AWS, GCP, and Azure is a
+    plus')."""
     plus: list[str] = []
     other: list[str] = []
-    for part in re.split(r"(?<=[.!?])\s+|\n+|;", jd):
-        for inside in re.findall(r"\(([^()]*)\)", part):
-            if _PREFERRED.search(inside) and _PREFERRED.sub("", inside).strip(" ,."):  # terms with their cue
-                plus.append(inside)
-                part = part.replace(f"({inside})", " ")
-        head = _PREFERRED_HEAD.search(part)
-        if head:
-            other.append(part[:head.start()])
-            plus.append(part[head.end():])
-        else:
-            (plus if _PREFERRED.search(part) else other).append(part)
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+|;", jd):
+        both = _REQUIRED.search(sentence) and _PREFERRED.search(sentence)  # 'X is required, and Y is a plus'
+        for part in (_CLAUSE.split(sentence) if both else [sentence]):
+            for inside in re.findall(r"\(([^()]*)\)", part):
+                if _PREFERRED.search(inside) and _PREFERRED.sub("", inside).strip(" ,."):  # terms with their cue
+                    plus.append(inside)
+                    part = part.replace(f"({inside})", " ")
+            head = _PREFERRED_HEAD.search(part)
+            if head:
+                other.append(part[:head.start()])
+                plus.append(part[head.end():])
+            else:
+                (plus if _PREFERRED.search(part) else other).append(part)
     return [term for term in keywords
             if any(count(part, term) for part in plus) and not any(count(part, term) for part in other)]
 

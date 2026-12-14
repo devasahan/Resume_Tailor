@@ -483,9 +483,9 @@ def check_lists(result: TailorResult) -> dict[str, list]:
     letter case or plural, at most CHECK_MISSING. `added`: each place a note on what was added to match the post marks
     (posting_flags, kept in the run's flags), as {"where": "Summary" or the employer's name, "terms": [...]}, a
     place's notes as one, the jobs in the resume's order and then the summary, in both plans, at most CHECK_ADDED
-    places, the summary always kept; an employer named for two jobs (a promotion) gives each its title ('Northwind Labs
-    (Software Engineer)'); nothing else of the notes. A run without a resume or an analysis (an older or a failed run):
-    both lists empty."""
+    places, the summary always kept; an employer the resume names for two jobs (a promotion) gives each marked one its
+    title ('Northwind Labs (Software Engineer)'), also when only one of them is marked; nothing else of the notes. A run
+    without a resume or an analysis (an older or a failed run): both lists empty."""
     resume, analysis = result.resume, result.analysis
     if resume is None or analysis is None:
         return {"missing": [], "added": []}
@@ -514,7 +514,7 @@ def check_lists(result: TailorResult) -> dict[str, list]:
     order = list(titles)
     jobs = sorted((section for section in places if section != "summary"),
                   key=lambda section: order.index(section) if section in titles else len(order))
-    named = [places[section]["where"] for section in jobs]
+    named = [_place_name(section, resume) for section in titles]  # every job the resume prints, marked or not
     for section in jobs:
         if named.count(places[section]["where"]) > 1 and titles.get(section):
             places[section]["where"] += f" ({titles[section]})"

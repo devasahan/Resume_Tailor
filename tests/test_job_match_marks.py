@@ -1,0 +1,260 @@
+"""The marks on what was added to match the job post (prompt v54), and the demo's reading of a plus, after a review.
+
+The review found: the post's people and documentation in the post's own words ("technical documentation", "QA
+engineers") lost their mark at every mention; a term and a longer one holding it ("designers", "UX designers") were
+both listed for one place; the role the summary opens with ("Engineering Manager with 10+ years ...") was read as the
+post's people ("engineering managers"); two jobs at one employer were told apart only when both were marked; and the
+demo read "Kubernetes and Terraform are required, and MongoDB is a plus." as three nice-to-haves. Every person,
+employer and figure here is invented."""
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from app import main, prompts
+from app.llm import fake_client
+from app.pipeline import tailor, validate
+from app.schemas import Flag, JDAnalysis, Resume, TailorResult
+
+from .test_job_match import JOBS, POST, SPORTS, SUMMARY, TEAM, marked, resume_of, taylor
+
+MUST = ["TypeScript", "React", "GraphQL", "AWS"]
+PLAIN_HINTS = "I build TypeScript, React and GraphQL apps on AWS."
+DOCS_AND_QA = ["technical documentation", "QA engineers"]
+QA_BULLET = ("Built the TypeScript and React intake app with the QA engineers, writing its technical documentation and "
+             "cutting intake errors from 41 to 6 a week.")
+API_BULLET = "Wrote the GraphQL API on AWS, shipping 23 releases a quarter without rollbacks."
+QA_SUMMARY = SUMMARY.replace("with designers", "with the QA engineers, writing the technical documentation")
+
+
+def checked_with(analysis: JDAnalysis, plan: str = "A", hints: str = PLAIN_HINTS, jd: str = POST,
+                 resume: Resume | None = None, **kw) -> TailorResult:
+    """A run of `plan` with this analysis, checked as a run is (tailor.run_checks, which makes posting_flags)."""
+    result = TailorResult(requested_model="demo-concise", resume=resume or resume_of(**kw), analysis=analysis,
+                          hints=hints, jd=jd, plan=plan, prompt_version=prompts.PROMPT_VERSION, page_target=1,
+                          spelling="us")
+    tailor.run_checks(result, jd)
+    return result
+
+
+def marked_terms(result: TailorResult) -> dict[str, list[str]]:
+    """Each place's marked terms, a place's notes as one (Plan B marks a bullet in a note of its own)."""
+    places: dict[str, list[str]] = {}
+    for where, terms in marked(result):
+        kept = places.setdefault(where, [])
+        kept += [term for term in terms if term not in kept]
+    return places
+
+
+# ------------------------------------------------------------------ M1: the post's own words for its people and docs
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_posts_own_words_for_its_people_and_documentation_are_marked_at_each_mention(plan):
+    """Step 1 keeps the post's own words, so the must-haves may be "technical documentation" and "QA engineers", not
+    the prompt's "documentation" and "QA": a bullet and the summary that both name them are both marked."""
+    analysis = TEAM.model_copy(update={"must_have_skills": [*MUST, *DOCS_AND_QA], "nice_to_have_skills": [],
+                                       "keywords": MUST})
+    result = checked_with(analysis, plan, bullets=[QA_BULLET, API_BULLET], summary=QA_SUMMARY)
+    assert marked(result) == [("experience:0", DOCS_AND_QA), ("summary", DOCS_AND_QA)]
+    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": DOCS_AND_QA},
+                                                    {"where": "Summary", "terms": DOCS_AND_QA}]
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_posts_own_words_only_a_keyword_or_a_nice_to_have_are_marked_too(plan):
+    """Only a keyword ("QA engineers") or a nice-to-have ("technical documentation"): the rewrite pass may still ask
+    for them, so the bullet and the summary are marked (Plan B marks its bullets in its own notes)."""
+    analysis = TEAM.model_copy(update={"must_have_skills": MUST, "nice_to_have_skills": ["technical documentation"],
+                                       "keywords": [*MUST, "CI/CD", "QA engineers", "Terraform"]})
+    result = checked_with(analysis, plan, bullets=[QA_BULLET, API_BULLET], summary=QA_SUMMARY)
+    places = {where: set(terms) for where, terms in marked_terms(result).items()}
+    assert places == {"experience:0": set(DOCS_AND_QA), "summary": set(DOCS_AND_QA)}
+    if plan == "A":
+        assert marked(result) == [("experience:0", ["QA engineers", "technical documentation"]),
+                                  ("summary", ["QA engineers", "technical documentation"])]
+    assert [entry["where"] for entry in tailor.check_lists(result)["added"]] == ["Northwind Labs", "Summary"]
+
+
+def test_a_title_or_a_skill_kept_as_a_keyword_stays_unmarked():
+    """A post's title kept as a keyword ("Customer Success Manager") names one person, the one the resume is for: the
+    summary's role and the people the person coached stay unmarked. So does a skill ("QA automation")."""
+    analysis = JDAnalysis(target_role="Customer Success Manager", general_role="Customer Success Manager",
+                          seniority="Mid", domain=SPORTS,
+                          must_have_skills=["customer success", "onboarding", "renewals", "Salesforce", "Gainsight"],
+                          nice_to_have_skills=[], keywords=["Customer Success Manager", "customer success",
+                                                            "onboarding", "renewals", "churn", "Salesforce",
+                                                            "Gainsight", "QBRs"])
+    resume = resume_of(
+        bullets=["Ran onboarding and renewals for 48 accounts in Salesforce, cutting churn from 14% to 6%.",
+                 "Coached 3 new customer success managers on Gainsight health scores for 60 accounts."],
+        summary=("Customer Success Manager with 8+ years of experience running onboarding and renewals for B2B "
+                 "software accounts. Coached customer success managers on Gainsight."))
+    resume.headline = resume.experience[0].job_title = "Customer Success Manager"
+    hints = "I run onboarding and renewals in Salesforce and Gainsight for customer success."
+    assert not any("Customer Success Manager" in flag.terms for flag in
+                   validate.posting_match_flags(resume, analysis, hints))
+    skills = TEAM.model_copy(update={"keywords": [*TEAM.keywords, "QA automation"]})
+    bullets = [QA_BULLET, "Set up QA automation for the intake app, catching 41 broken flows before each release."]
+    flags = validate.posting_match_flags(resume_of(bullets=bullets), skills, PLAIN_HINTS)
+    assert flags and not any("QA automation" in flag.terms for flag in flags)
+
+
+@pytest.mark.parametrize(("term", "people_or_docs"), [
+    *((term, True) for term in ("technical documentation", "API documentation", "documentation", "QA", "QA engineers",
+                                "QA team", "quality assurance", "technical writers", "docs", "product managers",
+                                "designers", "UX researchers", "stakeholders")),
+    *((term, False) for term in ("product manager", "Engineering Manager", "Customer Success Manager",
+                                 "QA automation", "data analysts", "data scientists", "engineers", "Docker")),
+])
+def test_which_terms_name_the_posts_people_or_its_documentation(term, people_or_docs):
+    """The post's people in the plural and its documentation, in its own words too; never a singular title ('product
+    manager', 'Engineering Manager'), a skill ('QA automation') or the people a bullet served ('data analysts')."""
+    assert bool(validate._PEOPLE_OR_DOCS.search(term)) is people_or_docs
+
+
+# ------------------------------------------------------------------ M3: a term and a longer one holding it
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_a_term_a_longer_one_holds_is_listed_as_that_one(plan):
+    """'designers' inside 'UX designers' and 'product managers' inside 'technical product managers' are one mention
+    each: the place lists only the longer term."""
+    analysis = TEAM.model_copy(update={"keywords": [*TEAM.keywords, "UX designers", "technical product managers"]})
+    bullets = [("Built the TypeScript and React intake app with UX designers and technical product managers, "
+                "writing its documentation and cutting intake errors from 41 to 6 a week."), API_BULLET]
+    result = checked_with(analysis, plan, bullets=bullets, summary=SUMMARY.replace("with designers",
+                                                                                   "with UX designers"))
+    assert tailor.check_lists(result)["added"] == [
+        {"where": "Northwind Labs", "terms": ["documentation", "UX designers", "technical product managers"]},
+        {"where": "Summary", "terms": ["UX designers"]}]
+
+
+def test_a_singular_and_its_plural_both_stay():
+    """Each of a singular and its plural holds the other: neither is dropped for the other."""
+    pair = TEAM.model_copy(update={"must_have_skills": [*MUST, "product manager", "product managers"]})
+    flags = validate.posting_match_flags(resume_of(), pair, PLAIN_HINTS)
+    assert [(flag.section, flag.terms) for flag in flags] == [
+        ("experience:0", ["product manager", "product managers"])]
+
+
+# ------------------------------------------------------------------ M4: the role the summary opens with
+EM_POST = ("Engineering Manager at Tailspin Sports. Lead two teams building our video platform. You will partner with "
+           "other engineering managers and product managers, run hiring, and coach engineers. Requirements: 4+ years "
+           "managing engineers, experience with AWS and TypeScript teams.")
+EM_TEAM = JDAnalysis(target_role="Engineering Manager", general_role="Engineering Manager", seniority="Manager",
+                     domain=SPORTS,
+                     must_have_skills=["people management", "hiring", "AWS", "TypeScript", "product managers"],
+                     nice_to_have_skills=[], keywords=["people management", "hiring", "coaching", "AWS",
+                                                       "TypeScript", "engineering managers", "product managers"])
+EM_JOBS = [("Northwind Labs", "Engineering Manager", "Mar 2022", "Present",
+            ["Led the intake app team of 9 engineers on AWS and TypeScript.", "Ran hiring for 2 teams."]), *JOBS[1:]]
+EM_OPENING = "Engineering Manager with 10+ years of experience building web platforms and the teams behind them."
+
+
+def manager_checked(plan: str, last: str) -> TailorResult:
+    """An Engineering Manager's run: the summary opens with the headline, and its last sentence is `last`."""
+    resume = resume_of(profile=taylor(EM_JOBS), bullets=[
+        "Led the intake app team of 9 engineers on AWS, cutting release time from 14 to 6 days.",
+        "Ran hiring for 2 teams, growing the group from 5 to 9 engineers in a year."],
+        summary=f"{EM_OPENING} Led the intake app team of 9 engineers on AWS and TypeScript. {last}")
+    resume.headline = resume.experience[0].job_title = "Engineering Manager"
+    return checked_with(EM_TEAM, plan, hints="I lead TypeScript teams on AWS and run hiring.", jd=EM_POST,
+                        resume=resume)
+
+
+def summary_marks(result: TailorResult) -> list[tuple[str, list[str]]]:
+    return [(flag.text, flag.terms) for flag in result.flags if flag.section == "summary" and flag.terms]
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_role_the_summary_opens_with_is_the_persons_own(plan):
+    """'Engineering Manager with 10+ years ...' is the person, not the other engineering managers the post names: only
+    the sentence about the post's people is marked."""
+    result = manager_checked(plan, "Planned each release with product managers.")
+    assert summary_marks(result) == [("Planned each release with product managers.", ["product managers"])]
+    assert tailor.check_lists(result)["added"][-1] == {"where": "Summary", "terms": ["product managers"]}
+
+
+def test_a_later_mention_of_the_same_people_keeps_its_mark():
+    """Only the summary's opening role is the person's own: a later sentence that names the post's engineering
+    managers is marked with both terms."""
+    last = "Planned each release with engineering managers and product managers."
+    result = manager_checked("A", last)
+    assert summary_marks(result) == [(last, ["product managers", "engineering managers"])]
+    assert tailor.check_lists(result)["added"][-1] == {"where": "Summary",
+                                                       "terms": ["product managers", "engineering managers"]}
+
+
+# ------------------------------------------------------------------ M2: a promotion in the Check before you send box
+PROMOTED = [JOBS[0], ("Northwind Labs", "Software Engineer", "Jun 2019", "Feb 2022",
+                      ["Wrote the order services in Python and PostgreSQL for 300 stores."]), JOBS[2]]
+
+
+def promoted() -> TailorResult:
+    """A Plan B run for a career with two jobs at Northwind Labs (a promotion), its notes set by each test."""
+    return TailorResult(requested_model="demo-concise", resume=resume_of(profile=taylor(PROMOTED)), analysis=TEAM,
+                        hints="", jd=POST, plan="B", prompt_version=prompts.PROMPT_VERSION, page_target=1,
+                        spelling="us")
+
+
+@pytest.mark.parametrize(("sections", "names"), [
+    (["experience:1"], ["Northwind Labs (Software Engineer)"]),
+    (["experience:0"], ["Northwind Labs (Senior Software Engineer)"]),
+    (["experience:1", "experience:2"], ["Northwind Labs (Software Engineer)", "Contoso"]),
+    (["experience:0", "experience:1"], ["Northwind Labs (Senior Software Engineer)",
+                                        "Northwind Labs (Software Engineer)"]),
+    (["experience:2"], ["Contoso"]),
+])
+def test_a_promotion_names_the_marked_job_by_its_title(sections, names):
+    """Two jobs at Northwind Labs: the box says which one it means, also when only one of them is marked. An employer
+    the resume names once never gets a title."""
+    result = promoted()
+    result.flags = [Flag(section=section, text="t", reason="r", level="verify", terms=["Kafka"])
+                    for section in sections]
+    assert [entry["where"] for entry in tailor.check_lists(result)["added"]] == names
+
+
+def test_a_job_the_resume_leaves_out_does_not_count():
+    """Only the jobs the resume prints count: with the older Northwind Labs job left out, the employer is named once."""
+    result = promoted()
+    result.resume.experience = [exp for exp in result.resume.experience if exp.company_index != 1]
+    result.flags = [Flag(section="experience:0", text="t", reason="r", level="verify", terms=["Kafka"])]
+    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": ["Kafka"]}]
+
+
+# ------------------------------------------------------------------ P2: the demo's required and plus parts
+KEYWORDS = ["Kubernetes", "Terraform", "MongoDB", "Go", "Kafka", "Python", "SQL", "dbt", "Airflow", "AWS", "GCP",
+            "Azure", "Docker"]
+
+
+@pytest.mark.parametrize(("jd", "optional"), [
+    ("Kubernetes and Terraform are required, and MongoDB is a plus.", ["MongoDB"]),
+    ("Kubernetes and Terraform are required; MongoDB is a plus.", ["MongoDB"]),
+    ("You must know Go and Kubernetes, and Kafka experience is a bonus.", ["Kafka"]),
+    ("Required skills include Python and SQL, with dbt or Airflow a plus.", ["dbt", "Airflow"]),
+    ("Python and SQL are required, while Kafka is nice to have.", ["Kafka"]),
+    ("Experience with AWS is preferred, and Docker and Kubernetes are required.", ["AWS"]),
+    ("Experience with AWS, GCP, and Azure is a plus.", ["AWS", "GCP", "Azure"]),
+    ("Familiarity with Docker, Kubernetes, and Terraform is preferred.", ["Kubernetes", "Terraform", "Docker"]),
+])
+def test_the_demo_reads_the_required_and_the_plus_part_of_one_sentence(jd, optional):
+    """A sentence that asks for some skills and takes others as a plus: only the plus part is optional. A list in a
+    plus sentence stays whole, its last ', and' too (demo model)."""
+    assert fake_client.preferred_only(f"Senior Software Engineer at Tailspin Sports. {jd}", KEYWORDS) == optional
+
+
+def test_the_demo_writes_in_the_required_skills_of_a_mixed_sentence(router):
+    """A demo run: Kubernetes and Terraform, which the sentence requires, are written in; only MongoDB, the plus, is
+    left out (the person's own work never names it), and the Check before you send box lists only it."""
+    post = ("Senior Software Engineer at Tailspin Sports. Tailspin Sports builds video tools for sports teams and "
+            "leagues. You will build full-stack features in TypeScript and React on AWS and own CI/CD for the web "
+            "app. Kubernetes and Terraform are required, and MongoDB is a plus.")
+    result = asyncio.run(tailor.run_tailor(router, None, profile=taylor(), profile_id=None, jd=post,
+                                           model_id="demo-concise", save=False))
+    written = str(result.resume.model_dump(exclude={"profile"}))
+    assert "Kubernetes" in written and "Terraform" in written and "MongoDB" not in written
+    assert result.analysis.nice_to_have_skills[0] == "MongoDB" and "Kubernetes" in result.analysis.must_have_skills
+    assert main.public_run(result)["check"]["missing"] == ["MongoDB"]
+
+
+# ------------------------------------------------------------------ the README, in plain words
+def test_the_readme_says_the_posts_own_words_count_too():
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert 'The post\'s own words for them count too, such as "technical documentation" or "QA engineers".' in readme

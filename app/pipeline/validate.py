@@ -4152,11 +4152,15 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
     return flags
 
 
-# The post's people and its documentation as a term names them (prompt v54, step 1: "product managers", "designers",
-# "QA", "documentation"): marked wherever the analysis lists them, a must-have or only a keyword or nice-to-have, since
-# the keyword rewrite pass may ask for one. Never "engineers", "analysts" or "scientists": a bullet names the people it
-# mentored or served ('for 38 analysts')
-_PEOPLE_OR_DOCS = re.compile(r"(?:^|\s)(?:managers|designers|researchers|stakeholders|owners)$|^(?:qa|documentation)$",
+# The post's people and its documentation as a term names them, in the prompt's words (prompt v54, step 1: "product
+# managers", "designers", "QA", "documentation") or in the post's own, which step 1 keeps ("technical documentation",
+# "API documentation", "docs", "QA engineers", "technical writers"): marked wherever the analysis lists them, a
+# must-have or only a keyword or nice-to-have, since the keyword rewrite pass may ask for one. People only in the
+# plural: a singular is a post's title or the person's own role kept as a keyword ('Customer Success Manager',
+# 'Engineering Manager'), and a QA skill is no people ('QA automation'). Never other "engineers", "analysts" or
+# "scientists" (only QA's: "QA engineers"): a bullet names the people it mentored or served ('for 38 data analysts')
+_PEOPLE_OR_DOCS = re.compile(r"(?:^|\s)(?:managers|designers|researchers|stakeholders|owners|writers|documentation)$"
+                             r"|^(?:qa|quality assurance)(?:\s+(?:engineers|testers|analysts|teams?))?$|^docs$",
                              re.IGNORECASE)
 
 
@@ -4164,15 +4168,18 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
     """One 'info' flag per bullet or summary sentence that carries must-have terms the user's hints do not back
     up: the app writes those in to match the posting, so the user should confirm them. The first place each term
     appears is flagged, most recent employer first, then the summary; the post's people and documentation
-    (_PEOPLE_OR_DOCS) at each place, so a second mention is marked too. `language`: the programming language the
-    current job names by the owner's rule (rule_language: the post's, or the usual one when the post names none),
-    flagged the same way, a must-have or not: the current job names it even when the person never listed it (prompt
-    v39); the hints back it as they back any term, or by any of its names ('Golang' backs Go, 'the Go gateway' too).
-    Each flag's `terms` are the terms it names (prompt v54: the Tailor page's "Check before you send" list), the
-    people the post asks the engineer to work with and its documentation too, once step 1 lists them as must-haves, or
-    the analysis lists them only as keywords or nice-to-haves (_PEOPLE_OR_DOCS). Every place is kept, with no cap: a
-    cap would cut the summary, read last, and Plan B (tailor.posting_flags) keeps only the summary's; the page's list
-    has its own limit (tailor.CHECK_ADDED)."""
+    (_PEOPLE_OR_DOCS) at each place, so a second mention is marked too, but never in the role a summary sentence opens
+    with when that is the headline ('Engineering Manager with 10+ years ...' is the person, not the post's
+    'engineering managers'). `language`: the programming language the current job names by the owner's rule
+    (rule_language: the post's, or the usual one when the post names none), flagged the same way, a must-have or not:
+    the current job names it even when the person never listed it (prompt v39); the hints back it as they back any
+    term, or by any of its names ('Golang' backs Go, 'the Go gateway' too). Each flag's `terms` are the terms it names
+    (prompt v54: the Tailor page's "Check before you send" list), the people the post asks the engineer to work with
+    and its documentation too, in the prompt's words or the post's own ('QA engineers', 'technical documentation'),
+    once step 1 lists them as must-haves, or the analysis lists them only as keywords or nice-to-haves
+    (_PEOPLE_OR_DOCS); a term that a longer one at the same place holds ('designers' in 'UX designers') is named as
+    that one. Every place is kept, with no cap: a cap would cut the summary, read last, and Plan B
+    (tailor.posting_flags) keeps only the summary's; the page's list has its own limit (tailor.CHECK_ADDED)."""
     places: list[tuple[str, str]] = [
         (f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets
     ]
@@ -4182,16 +4189,24 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
     if language and not any(languages.names(term, language) for term in terms):
         terms.append(language)
     grouped: dict[tuple[str, str], list[str]] = {}
+    opening = resume.headline.strip()  # the person's own role, which the summary opens with
     for term in terms:
         named = bool(language) and languages.names(term, language)  # the language, by any of its names
         if mentions(hints, term) or (named and languages.names(hints, language)):
             continue
         every = bool(_PEOPLE_OR_DOCS.search(term.strip()))  # the post's people and documentation: each mention
         for place in places:
-            if languages.names(place[1], language) if named else mentions(place[1], term):
+            text = place[1]
+            if every and place[0] == "summary" and opening and text.casefold().startswith(opening.casefold()):
+                text = text[len(opening):]  # the role the summary opens with is the person's own, not the post's people
+            if languages.names(text, language) if named else mentions(text, term):
                 grouped.setdefault(place, []).append(term)
                 if not every:
                     break
+    # a term that a longer one at the same place holds ('designers' in 'UX designers') is that one; read one way only,
+    # so a singular and its plural, each holding the other, both stay
+    for place, found in grouped.items():
+        grouped[place] = [t for t in found if not any(o != t and mentions(o, t) and not mentions(t, o) for o in found)]
     flags = [
         Flag(section=section, text=text, level="info", terms=terms,
              reason="Added to match the posting (" + ", ".join(terms) + "). Confirm you can speak to it in an "
