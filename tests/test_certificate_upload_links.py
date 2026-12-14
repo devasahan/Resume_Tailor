@@ -874,7 +874,9 @@ def test_linkedins_dates_line_ending_with_a_link_still_gives_it_to_the_name_abov
     assert line.startswith(f"{CKAD} | The Linux Foundation | Jan 2025") and line.endswith(f" | {B1}")
 
 
-@pytest.mark.parametrize("heading", ["My certifications", "Taylor Quinn – Certifications", "Badges", "Taylor Quinn"])
+@pytest.mark.parametrize("heading", ["My certifications", "Taylor Quinn – Certifications", "Badges", "Taylor Quinn",
+                                     "Certificate List", "Achievements", "Training & Certification",
+                                     "Taylor Quinn | Certifications", "Taylor Quinn, PMP"])
 def test_links_written_above_each_name_under_a_heading_go_to_no_other_certification(client, heading):
     """A list that writes each link over its certification, under a heading or the person's name: whose each link is
     cannot be told, so no certification gets the next one's badge. The same list with each link under its
@@ -930,15 +932,75 @@ def test_a_link_longer_than_save_takes_is_never_given(client):
     assert answer(client, resume_id, [("list.txt", file)], text=CKAD_ROW)["links"] == []
 
 
-def test_an_abbreviation_alone_in_the_box_never_gets_another_issuers_badge(client):
-    """'CSP | Scrum Alliance' in the box and Certified Safety Professional (CSP) of another issuer in the file: two
-    certifications that share an abbreviation, so the Safety badge is never added to the Scrum line. The same issuer
-    (or a name of it: 'PMI' for Project Management Institute) still gets its link."""
+def test_an_abbreviation_alone_in_the_box_gets_its_files_link(client):
+    """'CKAD', 'PMP' or 'CKA' alone in the box gets the link of its full name in the file, also when the issuer is
+    written another way ('PMI' for Project Management Institute, 'CNCF' where the badge says The Linux Foundation)."""
     resume_id = taylor(client)
-    safety = word("My certifications", [("Certified Safety Professional (CSP)", B2), " | Fabrikam Safety Board | 2023"])
-    assert answer(client, resume_id, [("safety.docx", safety)], text="CSP | Scrum Alliance | 2022")["links"] == []
-    box = "CKAD | The Linux Foundation | 2024\nPMP | PMI | 2021"
+    box = "CKAD | The Linux Foundation | 2024\nPMP | PMI | 2021\nCKA | CNCF | 2023"
     file = word("My certifications", [(CKAD, B1), " | Linux Foundation | 2024"],
-                [(PMP, B4), " | Project Management Institute | 2021"])
+                [(PMP, B4), " | Project Management Institute | 2021"], [(CKA, B5), " | The Linux Foundation | 2023"])
     assert answer(client, resume_id, [("list.docx", file)], text=box)["links"] == [
-        {"line": "CKAD | The Linux Foundation | 2024", "url": B1}, {"line": "PMP | PMI | 2021", "url": B4}]
+        {"line": "CKAD | The Linux Foundation | 2024", "url": B1}, {"line": "PMP | PMI | 2021", "url": B4},
+        {"line": "CKA | CNCF | 2023", "url": B5}]
+
+
+def test_a_link_goes_only_to_its_own_certifications_line(client):
+    """The Safety certification's line has a link Save refuses, so it gets no other; its badge never goes to another
+    line that only shares its abbreviation ('CSP | Scrum Alliance')."""
+    safety = "Certified Safety Professional (CSP)"
+    refused = "https://www.credly.com/badges/csp copy"
+    box = f"{safety} | Fabrikam Safety Board | 2023 | {refused}\nCSP | Scrum Alliance | 2022"
+    file = word("My certifications", [(safety, B2), " | Fabrikam Safety Board | 2023"])
+    assert answer(client, taylor(client), [("safety.docx", file)], text=box)["links"] == []
+
+
+def test_a_name_before_a_cut_address_in_one_clickable_text_never_gives_its_link_to_the_row_above():
+    data = word("My certifications", AWS_ROW, [(f"{ANALYST} – https://www.credly.com/badges/00000000-…", B2)])
+    assert not any(line.startswith(AWS) and B2 in line for line in lines_of(data, "list.docx"))
+
+
+@pytest.mark.parametrize("target", ["mailto:taylor@example.com", "javascript:alert(1)", LF_PAGE,
+                                    "https://www.credly.com/", f"{B1}/" + "a" * 300])
+def test_a_cut_address_whose_target_is_no_certifications_link_gives_no_link(target):
+    """A cut address that opens an email, a script, a LinkedIn page, a site's home page or a link longer than Save
+    takes: no link at all, never the cut text."""
+    cut = "https://www.credly.com/badges/00000000-..."
+    data = word("My certifications", AWS_ROW, [(cut, target)], [f"{CKAD_ROW} | ", (cut, target)])
+    assert lines_of(data, "list.docx") == [AWS_ROW, CKAD_ROW]
+
+
+def test_a_list_whose_first_name_holds_a_list_word_keeps_the_links_under_its_names():
+    first = "Google Career Certificates – Data Analytics"
+    assert lines_of(word(first, B1, CKAD, B2, CSM), "list.docx") == [f"{first} | {B1}", f"{CKAD} | {B2}", CSM]
+
+
+def test_a_linkedin_profiles_skills_lines_end_nothing(client):
+    """A LinkedIn profile saved as a file has Experience and Education, as a resume does, and a 'Skills: ...' line
+    under each certification: every certification is read, with its link, and no skills line is one."""
+    profile = ["Taylor Quinn", "Senior Backend Engineer at Northwind Labs", "Austin, Texas, United States",
+               "Experience", "Senior Backend Engineer", "Northwind Labs · Full-time",
+               "Mar 2022 - Present · 2 yrs 10 mos",
+               "Education", "Tailspin University", "Bachelor of Science - BS, Computer Science", "2012 - 2016",
+               "Licenses & certifications",
+               AWS, "Amazon Web Services (AWS)", "Issued Mar 2025 · Expires Mar 2028", "Credential ID 9QX7B2KLD1E4",
+               [("Show credential", B1)], "Skills: Amazon Web Services (AWS) · Cloud Computing",
+               CKAD, "The Linux Foundation", "Issued Jan 2025 · Expires Jan 2027", [("Show credential", B2)],
+               "Skills: Kubernetes", CSM, "Scrum Alliance", "Issued Feb 2020", [("Show credential", B3)],
+               "Skills: Scrum",
+               PMP, "Project Management Institute", "Issued Feb 2021"]
+    data = answer(client, taylor(client), [("linkedin-profile.docx", word(*profile))])
+    assert data["lines"] == [f"{AWS} | Amazon Web Services (AWS) | Mar 2025 - Mar 2028 | {B1}",
+                             f"{CKAD} | The Linux Foundation | Jan 2025 - Jan 2027 | {B2}",
+                             f"{CSM} | Scrum Alliance | Feb 2020 | {B3}",
+                             f"{PMP} | Project Management Institute | Feb 2021"]
+
+
+@pytest.mark.parametrize("dates", ["Issued Jan 2025 • Expires Jan 2027", "Issued Jan 2025 / Expires Jan 2027",
+                                   "Issued Jan 2025 to Jan 2027", "Issued Jan 2025 (No Expiration)",
+                                   "Issued Jan 2025 · Does not expire", "Issued Jan 2025 · Expires: Never",
+                                   "Issued Jan 2025 · Expires Jan 2027 (Active)",
+                                   "Issued Jan 2025 · Credential ID LF-abc123"])
+def test_linkedins_dates_line_with_other_marks_or_words_still_gives_its_link_to_the_name_above(dates):
+    data = "\n".join(["My certifications", CKAD, "The Linux Foundation", f"{dates} | {B1}"]).encode()
+    [line] = lines_of(data, "list.txt")
+    assert line.startswith(f"{CKAD} | The Linux Foundation | Jan 2025") and line.endswith(f" | {B1}")

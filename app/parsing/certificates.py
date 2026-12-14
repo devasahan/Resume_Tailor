@@ -1294,14 +1294,18 @@ def _dates_then_link(line: str) -> list[str]:
     return [rest, link] if rest.strip() and _linkedins_dates_line(rest) and certification_url(link) else [line]
 
 
-_DATES_WORDS = re.compile(r"\b(?:no|obtained|expired)\b", re.IGNORECASE)  # in LinkedIn's dates line, not labels
+# What LinkedIn's dates line holds besides its dates and their labels: 'No Expiration Date', 'Does not expire',
+# 'Expires: Never', 'to', '(Active)', and its credential's ID after them ('Credential ID LF-abc123')
+_DATES_WORDS = re.compile(r"\b(?:no|not|never|does|expire[sd]?|expiration|obtained|to|active|inactive|n/a|present)\b"
+                          r"|\bcredential\s+id\b.*", re.IGNORECASE)
 
 
 def _linkedins_dates_line(line: str) -> bool:
-    """True for LinkedIn's dates line alone (_dates_line): its dates and their labels, nothing else ('Issued Jan 2025 ·
-    No Expiration Date')."""
-    left = _DATES_WORDS.sub("", _LABEL.sub("", _DATE.sub("", line)))
-    return _dates_line(line) and not left.strip(" :|·,;-–—\t")
+    """True for LinkedIn's dates line alone (_dates_line): its dates and their labels, with only _DATES_WORDS and marks
+    between them ('Issued Jan 2025 · No Expiration Date', 'Issued Jan 2025 • Expires Jan 2027'), never a row that
+    starts as one ('Earned Value Professional (EVP) | ...')."""
+    left = _DATES_WORDS.sub(" ", _LABEL.sub(" ", _DATE.sub(" ", line)))
+    return _dates_line(line) and not re.search(r"[^\W_]", left)
 
 
 def _parsed(lines: list[str], under: dict[int, list[str]]) -> list[Certification]:
@@ -1330,16 +1334,26 @@ def _list_of(lines: list[str], names: list[str] = ()) -> list[Certification]:
     return [cert for cert in _listed(lines, names) if _credential_like(cert)]
 
 
-# A list's heading: what it lists ('My certifications', 'Badges', 'Taylor Quinn – Certifications')
-_LIST_HEADING = re.compile(r"\b(?:certifications|certificates|badges|licen[cs]es|credentials)\b", re.IGNORECASE)
+# A list's heading: what it lists ('My certifications', 'Badges', 'Training & Certification', 'Achievements'), with
+# no other words than these plain ones (never a certification's: 'Google Career Certificates – Data Analytics')
+_LIST_HEADING = re.compile(r"\b(?:certifications?|certificates?|badges?|licen[cs]es?|credentials?|achievements?|"
+                           r"qualifications?|training|courses?|awards?)\b", re.IGNORECASE)
+_LIST_FILLER = re.compile(r"\b(?:my|our|the|list|of|and|as|professional|current|active|recent|selected|key)\b",
+                          re.IGNORECASE)
 
 
 def _heading(line: str, names: list[str]) -> bool:
-    """True for a line over a list that names what it lists or its person (`names`: 'Taylor Quinn'), with no dates
-    and no parts (' | ', ','), as a certification's line has."""
+    """True for a line over a list: what it lists (_LIST_HEADING, maybe with plain words and a year), the person's
+    name (`names`), maybe before other words ('Taylor Quinn, PMP', 'Taylor Quinn | Certifications'), or their contact
+    line (an email or a phone); never a certification's own line."""
     bare = _LIST_MARK.sub("", line).strip()
-    return bool(bare) and not _DATE.search(bare) and not re.search(r"\s[|·]\s|,", bare) and bool(
-        _LIST_HEADING.search(bare) or any(_letters(bare) == _letters(name) for name in names))
+    if _EMAIL.search(bare) or PHONE_RE.search(bare):
+        return True
+    first = re.split(r"\s[|·–—-]\s|,", bare)[0]
+    if any(_letters(first) == _letters(name) for name in names if _letters(name)):
+        return True
+    rest = _LIST_FILLER.sub(" ", _LIST_HEADING.sub(" ", _DATE.sub(" ", bare)))
+    return bool(_LIST_HEADING.search(bare)) and not re.search(r"[^\W\d_]", rest)
 
 
 # ------------------------------------------------------------------ one file's text, by the rules
@@ -1458,14 +1472,21 @@ def _tidied(rows: list[Certification], names: list[str]) -> list[Certification]:
 # never by commas as a resume's own 'Skills: Python, SQL' line is
 _SKILLS_LINE = re.compile(r"skills\s*:\s*[^\s,][^,]*", re.IGNORECASE)
 _ID_LINE = re.compile(r"(?:credential\s+id|show\s+credential)\b", re.IGNORECASE)  # LinkedIn's lines under a name
+# A resume's group of skills after its 'Skills:' line ('Languages: English · Spanish', 'Tools: Docker, Terraform')
+_SKILL_GROUP = re.compile(r"(?:languages?|tools?|frameworks?|librar(?:y|ies)|databases?|cloud|platforms?|technologies|"
+                          r"tech\s+stack|programming|devops|testing|methodolog(?:y|ies)|interests|hobbies|"
+                          r"soft\s+skills|other)\s*:", re.IGNORECASE)
 
 
 def _without_skills(lines: list[str]) -> list[str]:
     """The lines without LinkedIn's skills line under a certification (_SKILLS_LINE, right under its dates, its
     'Credential ID', its 'Show credential' or its link alone): read as a Skills heading, it would end the Licenses &
-    certifications section and drop the certifications after it, and a long one would be a row of its own."""
-    return [line for above, line in zip(["", *lines], lines) if not (_SKILLS_LINE.fullmatch(line) and (
-        _dates_line(above) or _ID_LINE.match(above) or _link_alone(above) is not None))]
+    certifications section and drop the certifications after it, and a long one would be a row of its own. A resume's
+    own 'Skills:' line, with its groups of skills under it ('Languages: ...', _SKILL_GROUP), stays: it ends the
+    resume's Certifications section."""
+    return [line for above, line, below in zip(["", *lines], lines, [*lines[1:], ""])
+            if not (_SKILLS_LINE.fullmatch(line) and not _SKILL_GROUP.match(below) and (
+                _dates_line(above) or _ID_LINE.match(above) or _link_alone(above) is not None))]
 
 
 def _lines(text: str) -> list[list[str]]:
@@ -1482,21 +1503,17 @@ def read_certificate_text(text: str, person: str = "") -> list[Certification]:
     several certificates, one for each page. Any other text is a list: each line that reads as a certification ('Name
     | Issuer | Mar 2024', LinkedIn's lines, a table's rows), as the box reads pasted ones. Nothing that is the person's
     name, a credential's number, a web address or a sentence of the certificate is ever a certification, and neither
-    is LinkedIn's skills line under one in a list (_without_skills; a resume's own 'Skills:' line ends its section)."""
-    pages = _lines(text)
+    is LinkedIn's skills line under one (_without_skills; a resume's own 'Skills:' line ends its section)."""
+    pages = [_without_skills(page) for page in _lines(text)]
     lines = [line for page in pages for line in page]
     if not lines:
         return []
-    _head, sections = _split_sections(lines)
-    resume = bool(sections["experience"]) or bool(sections["education"] and (_EMAIL.search(text)
-                                                                              or PHONE_RE.search(text)))
-    if not resume:
-        pages = [_without_skills(page) for page in pages]
-        lines = [line for page in pages for line in page]
-        _head, sections = _split_sections(lines)
     plain_pages = [[_unlinked(line) for line in page] for page in pages]  # what kind of text: told without links
     plain = [line for page in plain_pages for line in page]
     names = _people(plain, person)
+    _head, sections = _split_sections(lines)
+    resume = bool(sections["experience"]) or bool(sections["education"] and (_EMAIL.search(text)
+                                                                              or PHONE_RE.search(text)))
     certificate = _certificate_like(plain)
     if resume or (sections["certifications"] and not certificate):
         rows = _listed(sections["certifications"], names)
@@ -1687,15 +1704,6 @@ def _summary(found: int, added: int, files: int, linked: int = 0) -> str:
     return f"{read}{more}{links} Check them, then click Save certifications."
 
 
-def _other_issuer(held: Certification, read: Certification) -> bool:
-    """True for two certifications that only share an abbreviation, one written as it alone ('CSP | Scrum Alliance'
-    in the box, 'Certified Safety Professional (CSP) | Fabrikam Safety Board' in the file): their issuers differ, never
-    a name of one another ('PMI' for Project Management Institute: _named_in), so the file's link is not the box's."""
-    alone = _CERT_ABBREVIATION.fullmatch(held.name.strip()) or _CERT_ABBREVIATION.fullmatch(read.name.strip())
-    return bool(alone and held.issuer and read.issuer and not _named_in(held.issuer, read.issuer)
-                and not _named_in(read.issuer, held.issuer))
-
-
 def _lone_lines(box_lines: list[str]) -> tuple[_Seen, list[str]]:
     """The box's lines that each read alone as one certification without a link, as typed (a table's row is none),
     and their certifications' names, found as _Seen finds one: the line of a certification the box holds without its
@@ -1756,12 +1764,12 @@ async def read_certificate_files(router: Router, db: Database, files: list[tuple
             if held is None:
                 added.append(cert)
                 new += 1
-            elif cert.url and not in_box[held].url and not _other_issuer(in_box[held], cert):  # in the box without
-                # its link (also none on the line under it)
+            elif cert.url and not in_box[held].url:  # in the box without its link (also none on the line under it)
                 if lone is None:
                     lone = await asyncio.to_thread(_lone_lines, box_lines)
-                at = lone[0].first(cert.name)
-                if at is not None and lone[1][at] not in filled:
+                at = lone[0].first(cert.name)  # that certification's own line, never another's of its abbreviation
+                if at is not None and lone[1][at] not in filled and _letters(lone[0].names[at]) == _letters(
+                        in_box[held].name):
                     filled[lone[1][at]] = cert.url
                     new += 1
         if not new:

@@ -213,10 +213,11 @@ def site_word(text: str) -> bool:
 
 
 def cut_address(text: str) -> bool:
-    """True for a web address shown cut short ('https://www.credly.com/badges/0000…', 'credly.com/badges/00...'): a
-    link's text that names only the start of its address."""
+    """True for a link's text that is only a web address shown cut short ('https://www.credly.com/badges/0000…',
+    'credly.com/badges/00...'), never a name before one."""
     bare = text.strip()
-    return bare.endswith(("…", "...")) and bool(take_link(bare.rstrip(".…"))[0])
+    link, rest = take_link(bare.rstrip(".…"))
+    return bare.endswith(("…", "...")) and bool(link) and not rest.strip()
 
 
 def shows_address(text: str, address: str) -> bool:
@@ -352,8 +353,9 @@ def certificate_link_text(paragraph: Paragraph, budget: LinkBudget,
     ...' is (certificates._check_link), and a list reads it as a link alone; and for each other linked text, in
     order, the place in that text where its words end and its address). An address counts only when web_address
     keeps it, for other linked text only when credential_address does (never an issuer's home page or LinkedIn
-    page), and when the text is not the address itself (shows_address). An address shown cut short ('https://www.credly
-    .com/badges/0000…') is read as its whole address, in its place (cut_address). A site's word that is no item ('on
+    page), and when the text is not the address itself (shows_address). A text that is only an address shown cut short
+    ('https://www.credly.com/badges/0000…': cut_address) is read as its whole address as credential_address keeps it,
+    else as nothing, never as the cut address. A site's word that is no item ('on
     GitHub') stays a word, as in a resume. Links past the file's budget are read as their text. A paragraph without a
     link: paragraph.text. A text box's line (`deep`) is read whole (_link_pieces)."""
     if not has_web_link(paragraph._p):
@@ -373,8 +375,8 @@ def certificate_link_text(paragraph: Paragraph, budget: LinkBudget,
             if word and _item_word(before, after):
                 alone = not (before.rpartition("\n")[2].strip() or after.partition("\n")[0].strip())
                 shown = f"Verify: {word}" if alone and _link_key(text) in CERTIFICATE_LINK_WORDS else word
-            elif cut_address(text) and web_address(address):
-                shown = web_address(address)  # the address it shows cut short: the whole one, in its place
+            elif cut_address(text):  # the whole address in place of the cut one, or none: never the cut text
+                shown = credential_address(address)
             elif not site_word(text):
                 kept = credential_address(address)
                 if kept and not shows_address(text, kept):
