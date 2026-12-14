@@ -844,3 +844,101 @@ def test_an_empty_page_or_a_page_whose_links_cannot_be_read_is_read_as_text():
     assert linked_page(page, certificate=True) is page
     empty = _Page([], [{"uri": B1, "x0": 0.0, "x1": 10.0, "top": 100.0, "bottom": 110.0}])
     assert linked_page(empty, certificate=True).chars == []
+
+
+# ------------------------------------------------------------------ the second review
+CKAD_ROW = f"{CKAD} | The Linux Foundation | 2024"
+CSM_ROW = f"{CSM} | Scrum Alliance | 2020"
+AWS_ROW = f"{AWS} | Amazon Web Services | 2025"
+
+
+@pytest.mark.parametrize("row", [f"Earned Value Professional (EVP) | AACE International | 2024 | {B2}",
+                                 f"Issued Mar 2024 | AWS Certified Cloud Practitioner | Amazon Web Services | {B2}",
+                                 f"Earned Jan 2024: {ANALYST} | {B2}",
+                                 f"Obtained Mar 2023 – Fabrikam Certified Network Associate | {B2}"])
+@pytest.mark.parametrize("kind", ["txt", "docx"])
+def test_a_row_that_starts_as_linkedins_dates_line_never_gives_its_link_to_the_row_above(row, kind):
+    """Only LinkedIn's dates line itself ('Issued Jan 2025 · Expires Jan 2027') ending with a link gives that link to
+    the certification above it. A row whose name starts as that line does, or whose dates come first, keeps its link
+    with it (or loses it with itself), never on the row above."""
+    data = (f"My certifications\n{CSM_ROW}\n{row}".encode() if kind == "txt"
+            else word("My certifications", CSM_ROW, row))
+    got = lines_of(data, f"list.{kind}")
+    assert got[0] == CSM_ROW, got
+
+
+@pytest.mark.parametrize("dates", ["Issued Jan 2025 · Expires Jan 2027", "Issued Jan 2025 · No Expiration Date"])
+def test_linkedins_dates_line_ending_with_a_link_still_gives_it_to_the_name_above(dates):
+    data = "\n".join(["My certifications", CKAD, "The Linux Foundation", f"{dates} | {B1}"]).encode()
+    [line] = lines_of(data, "list.txt")
+    assert line.startswith(f"{CKAD} | The Linux Foundation | Jan 2025") and line.endswith(f" | {B1}")
+
+
+@pytest.mark.parametrize("heading", ["My certifications", "Taylor Quinn – Certifications", "Badges", "Taylor Quinn"])
+def test_links_written_above_each_name_under_a_heading_go_to_no_other_certification(client, heading):
+    """A list that writes each link over its certification, under a heading or the person's name: whose each link is
+    cannot be told, so no certification gets the next one's badge. The same list with each link under its
+    certification keeps them."""
+    resume_id = taylor(client)
+    above = answer(client, resume_id, [("list.docx", word(heading, B1, CKAD_ROW, B2, CSM_ROW, B3, AWS_ROW))])
+    assert above["lines"] == [CKAD_ROW, CSM_ROW, AWS_ROW]
+    under = answer(client, resume_id, [("list.docx", word(heading, CKAD_ROW, B1, CSM_ROW, B2, AWS_ROW))])
+    assert under["lines"] == [f"{CKAD_ROW} | {B1}", f"{CSM_ROW} | {B2}", AWS_ROW]
+
+
+def test_a_list_of_names_with_each_link_under_it_keeps_them_when_its_last_has_none():
+    assert lines_of(word(CKAD, B1, CSM, B2, AWS), "list.docx") == [f"{CKAD} | {B1}", f"{CSM} | {B2}", AWS]
+
+
+@pytest.mark.parametrize("skills", ["Skills: Python · Go · SQL · Docker", "Skills: Python | Go | SQL",
+                                    "Skills: Python / Go / SQL", "Skills: Python"])
+def test_a_resumes_own_skills_line_still_ends_its_certifications(client, skills):
+    """A resume's 'Skills:' line under its last certification's dates ends the Certifications section, whatever parts
+    its skills, so the lines after it are never read as certifications. LinkedIn's skills line in a list of
+    certifications is left out (test_linkedins_skills_line_under_a_certification_ends_nothing)."""
+    resume = word("Taylor Quinn", "Austin, TX | taylor@example.com | (555) 010-2030", "EXPERIENCE",
+                  "Northwind Labs | Senior Backend Engineer   Mar 2022 – Present", "• Built the payment API in Go.",
+                  "CERTIFICATIONS", AWS, "Issued Mar 2025 · Expires Mar 2028", skills,
+                  "Languages: English (native) · Spanish (fluent)", "Tools: Docker · Terraform · Kubernetes")
+    data = answer(client, taylor(client), [("resume.docx", resume)])
+    assert data["lines"] == [f"{AWS} | Mar 2025 - Mar 2028"]
+
+
+@pytest.mark.parametrize("cut", ["https://www.credly.com/badges/00000000-...", "www.credly.com/badges/00000000...",
+                                 "credly.com/badges/0000...", "https://www.credly.com/badges/00000000-…"])
+def test_a_clickable_address_cut_short_gives_its_whole_link(cut):
+    """The clickable text is the address shown cut short ('...' or '…'): its whole target is the link, alone under a
+    row or at its end, never the cut text."""
+    data = word("My certifications", AWS_ROW, [(cut, B1)], [f"{CKAD_ROW} | ", (cut, B2)])
+    assert lines_of(data, "list.docx") == [f"{AWS_ROW} | {B1}", f"{CKAD_ROW} | {B2}"]
+
+
+def test_a_box_line_whose_link_save_refuses_gets_no_second_link(client):
+    """The box line ends with a link Save refuses (a space in it): the upload gives that line no link of its own, so
+    the refused address is never kept as the line's issuer. The person fixes or removes it, as Save's note says."""
+    box = f"{CKAD} | 2024 | https://www.credly.com/badges/ckad copy\n{CSM} | Scrum Alliance | Feb 2020"
+    data = answer(client, taylor(client), [("names.docx", word("My certifications", *NAMES[:2]))], text=box)
+    assert data["links"] == [{"line": f"{CSM} | Scrum Alliance | Feb 2020", "url": B2}]
+
+
+def test_a_link_longer_than_save_takes_is_never_given(client):
+    """A file that prints a link of more than 300 characters: the line comes without it, as Save would refuse it."""
+    long = f"{B1}/" + "a" * 280
+    file = f"{CKAD_ROW} | {long}".encode()
+    resume_id = taylor(client)
+    assert answer(client, resume_id, [("list.txt", file)])["lines"] == [CKAD_ROW]
+    assert answer(client, resume_id, [("list.txt", file)], text=CKAD_ROW)["links"] == []
+
+
+def test_an_abbreviation_alone_in_the_box_never_gets_another_issuers_badge(client):
+    """'CSP | Scrum Alliance' in the box and Certified Safety Professional (CSP) of another issuer in the file: two
+    certifications that share an abbreviation, so the Safety badge is never added to the Scrum line. The same issuer
+    (or a name of it: 'PMI' for Project Management Institute) still gets its link."""
+    resume_id = taylor(client)
+    safety = word("My certifications", [("Certified Safety Professional (CSP)", B2), " | Fabrikam Safety Board | 2023"])
+    assert answer(client, resume_id, [("safety.docx", safety)], text="CSP | Scrum Alliance | 2022")["links"] == []
+    box = "CKAD | The Linux Foundation | 2024\nPMP | PMI | 2021"
+    file = word("My certifications", [(CKAD, B1), " | Linux Foundation | 2024"],
+                [(PMP, B4), " | Project Management Institute | 2021"])
+    assert answer(client, resume_id, [("list.docx", file)], text=box)["links"] == [
+        {"line": "CKAD | The Linux Foundation | 2024", "url": B1}, {"line": "PMP | PMI | 2021", "url": B4}]

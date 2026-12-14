@@ -22,6 +22,7 @@ import zipfile
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -211,6 +212,13 @@ def site_word(text: str) -> bool:
     return key in LINK_WORDS and key not in CERTIFICATE_LINK_WORDS
 
 
+def cut_address(text: str) -> bool:
+    """True for a web address shown cut short ('https://www.credly.com/badges/0000…', 'credly.com/badges/00...'): a
+    link's text that names only the start of its address."""
+    bare = text.strip()
+    return bare.endswith(("…", "...")) and bool(take_link(bare.rstrip(".…"))[0])
+
+
 def shows_address(text: str, address: str) -> bool:
     """True when a link's text is a web address (take_link), or a part of its own address (one a narrow page wraps
     onto two lines): the text shows the link, so nothing is added for it. An address cut short ('https://www.credly.com
@@ -233,6 +241,7 @@ _FIELD_PART = re.compile(r'"([^"]*)"|(\S+)')  # a field code's parts: a text in 
 _HYPERLINK_CODE = re.compile(r'\s*(?i:hyperlink)(?:\s+(?:"[^"]*"|[^\s"]+))*\s*')
 _W_R, _W_HYPERLINK, _W_FIELD, _W_INSTR = qn("w:r"), qn("w:hyperlink"), qn("w:fldSimple"), qn("w:instr")
 _W_FIELD_CHAR, _W_FIELD_TYPE, _W_INSTRUCTION = qn("w:fldChar"), qn("w:fldCharType"), qn("w:instrText")
+_W_RUN_CODE = f"{_W_R}/{_W_INSTRUCTION}"  # a paragraph's field code pieces, in its runs (lxml keeps the path compiled)
 _RUN_TEXT = frozenset(qn(tag) for tag in ("w:br", "w:cr", "w:noBreakHyphen", "w:ptab", "w:t", "w:tab"))  # CT_R.text's
 # What holds runs inside a paragraph: a content control (Word's certificate templates fill one in), a smart tag, custom
 # XML, a tracked insertion
@@ -266,7 +275,7 @@ def has_web_link(p) -> bool:
         return True
     if any(field_link(field.get(_W_INSTR) or "") is not None for field in p.iterchildren(_W_FIELD)):
         return True
-    codes = "".join((node.text or "")[:MAX_FIELD_CHARS] for node in p.xpath("./w:r/w:instrText")[:64])
+    codes = "".join((node.text or "")[:MAX_FIELD_CHARS] for node in islice(p.iterfind(_W_RUN_CODE), 64))
     return bool(re.search(r"(?i)\bhyperlink\b", codes))
 
 
@@ -343,9 +352,10 @@ def certificate_link_text(paragraph: Paragraph, budget: LinkBudget,
     ...' is (certificates._check_link), and a list reads it as a link alone; and for each other linked text, in
     order, the place in that text where its words end and its address). An address counts only when web_address
     keeps it, for other linked text only when credential_address does (never an issuer's home page or LinkedIn
-    page), and when the text is not the address itself (shows_address). A site's word that is no item ('on GitHub')
-    stays a word, as in a resume. Links past the file's budget are read as their text. A paragraph without a link:
-    paragraph.text. A text box's line (`deep`) is read whole (_link_pieces)."""
+    page), and when the text is not the address itself (shows_address). An address shown cut short ('https://www.credly
+    .com/badges/0000…') is read as its whole address, in its place (cut_address). A site's word that is no item ('on
+    GitHub') stays a word, as in a resume. Links past the file's budget are read as their text. A paragraph without a
+    link: paragraph.text. A text box's line (`deep`) is read whole (_link_pieces)."""
     if not has_web_link(paragraph._p):
         return paragraph.text, []
     pieces = _link_pieces(paragraph, deep)
@@ -363,6 +373,8 @@ def certificate_link_text(paragraph: Paragraph, budget: LinkBudget,
             if word and _item_word(before, after):
                 alone = not (before.rpartition("\n")[2].strip() or after.partition("\n")[0].strip())
                 shown = f"Verify: {word}" if alone and _link_key(text) in CERTIFICATE_LINK_WORDS else word
+            elif cut_address(text) and web_address(address):
+                shown = web_address(address)  # the address it shows cut short: the whole one, in its place
             elif not site_word(text):
                 kept = credential_address(address)
                 if kept and not shows_address(text, kept):
