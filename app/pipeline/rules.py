@@ -852,24 +852,28 @@ PHRASES_NOTE = "Skills: left out phrases the bullets already show: "
 # The people a post asks the engineer to work with, listed as a skill ('Product Managers', 'Designers', 'Stakeholders'):
 # never a skill (prompt v54, SKILLS: the summary or a bullet shows them), read as a plural role noun at its end, after
 # any team's or trade's words ('Brand Managers', 'Release Managers', 'UX Researchers', 'Designers and Product
-# Managers'), unless a kind of tool comes right before 'Managers' or 'Owners': those are tools ('Password Managers',
-# 'Package Managers', 'Node Version Managers', 'Context Managers', 'Code Owners' stay). 'QA' and 'Documentation' stay:
-# they are practices
+# Managers'), unless a kind of tool comes right before 'Managers': those are tools ('Password Managers', 'Package
+# Managers', 'Node Version Managers', 'Context Managers' stay). Before 'Owners' only 'Code' is one ('Code Owners', a
+# CODEOWNERS file, stays): the owners of a kind of thing are people ('Workload Owners', whom a cloud post asks the
+# engineer to partner with, 'Repository Owners', 'Package Owners'). 'QA' and 'Documentation' stay: they are practices
 _PEOPLE_ITEM = re.compile(
-    r"^(?!(?:.*\s)?(?:password|package|secrets?|window|tag|display|boot|download|session|key|certificate|credential"
-    r"|code|file|task|version|dependency|device|context|queue|volume|repository|artifact|workload)\s+(?:managers"
-    r"|owners)$).*(?:^|\s)(?:managers|designers|researchers|scientists|analysts|stakeholders|owners)$", re.IGNORECASE)
+    r"^(?!(?:.*\s)?(?:(?:password|package|secrets?|window|tag|display|boot|download|session|key|certificate|credential"
+    r"|code|file|task|version|dependency|device|context|queue|volume|repository|artifact|workload)\s+managers"
+    r"|code\s+owners)$).*(?:^|\s)(?:managers|designers|researchers|scientists|analysts|stakeholders|owners)$",
+    re.IGNORECASE)
 
 
 def _ai_tools_together(pairs: list[tuple[int | None, str]], named: set[str] | frozenset[str] = frozenset()
                        ) -> list[tuple[int | None, str]]:
     """A row's (place, item) pairs, each AI coding tool it lists that the posting asks for or the summary or a bullet
     shows (place SHOWN or better), or names by another of its names ('Copilot' for the row's 'GitHub Copilot': `named`,
-    the keys of the tools the bullets and the summary name, _named_tools), at the best place among them, SHOWN at worst
-    (prompt v54: the skills list every one the bullets or the summary name next to each other, add_ai_coding_tools),
-    so the sort keeps them where the model or add_ai_coding_tools put them, and a row too long for its line cuts its
-    later items first. A tool the posting does not ask for and neither the summary nor a bullet names keeps its place
-    among the related tools: it never pushes a posting's term off the line."""
+    the keys of the tools the bullets and the summary name, _named_tools), at the best place among them, SHOWN at
+    worst, when two or more such tools move together (prompt v54: the skills list every one the bullets or the summary
+    name next to each other, add_ai_coding_tools), so the sort keeps them where the model or add_ai_coding_tools put
+    them, and a row too long for its line cuts its later items first. One such tool alone keeps its own place: a
+    listed 'GitHub Copilot' that only the bullets name, as 'Copilot', stays among the related tools. A tool the posting
+    does not ask for and neither the summary nor a bullet names keeps its place among the related tools: it never
+    pushes a posting's term off the line."""
     keys = [{key for key, _name in _coding_tools(item, False)} for _spot, item in pairs]
     together = [place is not None and bool(own) and (place <= SHOWN or bool(own & named))
                 for (place, _item), own in zip(pairs, keys)]
@@ -1187,20 +1191,29 @@ _INDUSTRY_ONLY = frozenset(_compact(name) for name in (
 
 
 # A job post's benefits name what the job gives, never its work ('Benefits: health insurance, dental and vision
-# insurance, a 401(k) match'): a line that starts with a benefits heading's words ('Benefits', '**Perks & Benefits**',
-# 'What we offer:') starts them, to the post's end, and before it each sentence or line that names benefits, perks, a
-# 401(k), paid time off or what 'we offer' is one of them. A line of work read so ('Benefits verification for 90
-# patients a day') is the safe failure: an area only it names is read against the job's domain alone, as it was
-# before the post was read
-_BENEFITS_HEADING = re.compile(r"^[^\w\n]*(?:(?:our|employee|compensation\s*(?:&|and))\s+)?"
-                               r"(?:benefits|perks|what\s+we\s+offer|total\s+rewards)\b", re.IGNORECASE | re.MULTILINE)
+# insurance, a 401(k) match'): a benefits heading starts them, to the post's end, and before it each sentence or line
+# that names benefits, perks, a 401(k), paid time off or what 'we offer' is one of them. A heading starts a line: its
+# words alone on the line, marks around them allowed ('Benefits', '**Perks & Benefits**', 'Salary & Benefits'), its
+# words with a ':' right after them ('Benefits: health insurance ...', 'What we offer:', 'Pay and benefits:', "What
+# you'll get:", with either apostrophe), or its words and a few more before a ':' that ends the line ('Our benefits
+# include:'). A post's title or a line of its work that goes on past such words with no ':' is no heading ('Benefits
+# Verification Specialist', a common title in hospital billing, '- Benefits verification for 90 patients a day'): the
+# work after it still counts, and only that line goes, as it names benefits. An area only such a line names, or only
+# the work after a heading of work read as benefits ("What you'll get to do:"), is read against the job's domain
+# alone, as it was before the post was read: the safe failure
+_BENEFITS_HEADING = re.compile(
+    r"^[^\w\n]*(?:(?:our|employee|salary|pay|compensation)(?:\s*(?:&|and))?\s+)?"
+    r"(?:benefits|perks|(?:what\s+)?we\s+offer|total\s+rewards|what\s+you(?:['\u2019]ll|\s+will)?\s+get)"
+    r"(?:\s*(?:&|and)\s*(?:benefits|perks))?(?:[^\w\n:]*(?::|$)|[^\n:]{0,40}:[ \t]*$)", re.IGNORECASE | re.MULTILINE)
 _BENEFITS = re.compile(r"\b(?:benefits?|perks|401\s*\(?k|403\s*\(?b|paid\s+time\s+off|pto|we\s+offer)\b", re.IGNORECASE)
 _POST_PIECE = re.compile(r"(?<=[.!?])\s+|\n+")  # where a post's sentences and lines end
 
 
 def _job_part(post: str) -> str:
     """The job post without its benefits (_BENEFITS_HEADING, _BENEFITS), whose 'health insurance' is no area of the
-    job's own. Linear in the post's length: each line start reads only that line's marks before a heading's words."""
+    job's own. Linear in the post's length: each line start reads only that line's marks, a heading's few words and
+    what ends its line, and each run of spaces once (the '&' or 'and' a heading may hold after 'Our' or 'Salary' comes
+    after its own spaces, never between two runs that may share them: that took about 12 s on 20,000 spaces)."""
     heading = _BENEFITS_HEADING.search(post)
     work = post[:heading.start()] if heading else post
     return "\n".join(piece for piece in _POST_PIECE.split(work) if not _BENEFITS.search(piece))
@@ -1408,12 +1421,15 @@ def add_ai_coding_tools(resume: Resume, prompt_version: str | None = None) -> li
     run): one the skills do not list ('Claude Code' in a bullet, 'Copilot' alone in the skills) joins the first row
     that lists another AI coding tool, in the order the bullets (the most recent job first) and then the summary name
     them, as the text writes it ('GitHub Copilot'), right after the last tool there that the summary or a bullet shows
-    or names by another of its names ('Copilot' for the row's 'GitHub Copilot'). shape_skills keeps those next to each
-    other, and the note names the tool they follow. When the text names none of the row's tools, they go after the
-    last one there, and the note names no place: shape_skills puts what the bullets show before a related tool nothing
-    names, or cuts that tool for room. With no such row, nothing is added: the row is the model's to choose. 'GitHub
-    Copilot' and 'Copilot' are one tool. Runs before shape_skills, which keeps each row to one line. Changes the
-    resume; returns a note naming what was added."""
+    or names by another of its names ('Copilot' for the row's 'GitHub Copilot'): shape_skills keeps those next to each
+    other. When the text names none of the row's tools, they go after the last one there, and shape_skills puts what
+    the bullets show before a related tool nothing names, or cuts that tool for room. The note names what was added,
+    never where ('Skills: added Claude Code, as the bullets or the summary name it.'): the skills are shaped again
+    after the page fit removes bullets (run_tailor) and after the rewrite pass rewrites them (its build(), while
+    first_draft_notes keeps this note when no skill changed), and when the bullet that named the other tool goes or no
+    longer names it, that tool may drop among the related tools, away from the added one. With no such row, nothing is
+    added: the row is the model's to choose. 'GitHub Copilot' and 'Copilot' are one tool. Runs before shape_skills,
+    which keeps each row to one line. Changes the resume; returns a note naming what was added."""
     if not made_since(prompt_version, JOB_MATCH):
         return []
     named = _named_tools(resume)
@@ -1427,11 +1443,9 @@ def add_ai_coding_tools(resume: Resume, prompt_version: str | None = None) -> li
     shown = [index for index in tools if _shown(evidence, row.skills[index])
              or any(key in keys for key, _name in _coding_tools(row.skills[index], False))]
     at = max(shown or tools)
-    anchor = row.skills[at]
     row.skills[at + 1:at + 1] = new
     them = "it" if len(new) == 1 else "them"
-    where = f" after {anchor}" if shown else ""  # a related tool nothing names may move: no place
-    return [f"{AI_TOOLS_NOTE}{_joined(new)}{where}, as the bullets or the summary name {them}."]
+    return [f"{AI_TOOLS_NOTE}{_joined(new)}, as the bullets or the summary name {them}."]
 
 
 # ---------------------------------------------------------------------- checks

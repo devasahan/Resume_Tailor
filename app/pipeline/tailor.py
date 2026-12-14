@@ -276,8 +276,8 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
     note of skills cut for room ('Skills: kept each row to one line, so left out ...') stays while the revision brought
     in no skill the first draft did not keep: those skills are still out, and build() has nothing to cut again. A note
     of a skill moved to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision
-    changed no skill, and so does a note of AI coding tools added to a row ('Skills: added Claude Code after
-    Copilot ...', rules.add_ai_coding_tools: build() finds them listed now, and adds none again). The note of the
+    changed no skill, and so does a note of AI coding tools added to a row ('Skills: added Claude Code, as
+    the bullets ...', rules.add_ai_coding_tools: build() finds them listed now, and adds none again). The note of the
     post's people left out of the skills ('Skills: left out the people the post asks you to work with: ...') always
     stays, whatever skills the revision changed: rules.shape_skills takes them out of every draft, so they are still
     out, and build() finds none in the revision to name again (it starts from the skills the first draft kept).

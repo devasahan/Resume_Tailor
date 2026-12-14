@@ -2,6 +2,7 @@
 AI coding tools a full row keeps together and the tool an added one follows, an area the job post itself names (never
 only in its benefits), the post's people, the AI coding tools a skills item or a bullet names, and the example of a
 specialist tool said as the work it did. Every person, employer and figure here is invented."""
+import time
 from pathlib import Path
 
 import pytest
@@ -97,10 +98,13 @@ def test_only_the_tools_the_post_asks_for_or_the_resume_shows_move_together():
         (0, "Terraform"), (None, "Teamwork")]
     alone = [(0, "Copilot"), (related, "Cursor"), (related, "Windsurf")]  # one such tool: nothing moves
     assert rules._ai_tools_together(alone) == alone
+    named = [(shown, "GraphQL"), (related, "GitHub Copilot"), (related, "Cursor")]  # a bullet names 'Copilot'
+    assert rules._ai_tools_together(named, {"copilot"}) == named  # alone, it keeps its place: SHOWN only together
 
 
 # ------------------------------------------------------------------ K1. the tool an added AI coding tool follows
 CLAUDE_BULLETS = [BULLETS[0], "Wrote the GraphQL API tests with Claude Code, shipping 23 releases a quarter."]
+ADDED_NOTE = "Skills: added Claude Code, as the bullets or the summary name it."  # what was added, never where
 
 
 def added_and_shaped(tools: list[str], bullets: list[str]) -> tuple[list[str], list[str]]:
@@ -118,10 +122,11 @@ def added_and_shaped(tools: list[str], bullets: list[str]) -> tuple[list[str], l
     (["GraphQL", "AWS", "GitHub Copilot", "Cursor", "Docker", "Jest"], "GitHub Copilot")])
 def test_an_added_tool_goes_right_after_a_listed_tool_the_text_names(tools, anchor):
     """The bullets name Copilot and Claude Code, and nothing names the row's Cursor, a related tool the layout may
-    move or cut: Claude Code goes right after Copilot, also when the row writes it 'GitHub Copilot', and the note
-    says where it went."""
+    move or cut: Claude Code goes right after Copilot, also when the row writes it 'GitHub Copilot'. The note names
+    what was added, never where: the rows are shaped again after the page fit and the rewrite pass, which may remove
+    or rewrite the bullet that names Copilot."""
     notes, row = added_and_shaped(tools, BULLETS)
-    assert notes[0] == f"Skills: added Claude Code after {anchor}, as the bullets or the summary name it.", row
+    assert notes[0] == ADDED_NOTE, row
     assert row[row.index(anchor) + 1] == "Claude Code", row
 
 
@@ -129,17 +134,64 @@ def test_an_added_tool_goes_right_after_a_listed_tool_the_text_names(tools, anch
                                    ["GraphQL", "AWS", "Docker", "Jest", "Cursor"]])
 def test_an_added_tool_names_no_place_when_the_text_names_no_listed_tool(tools):
     """Nothing names the row's Cursor: the layout puts the Claude Code a bullet names before it, with what the bullets
-    show, so the note names no tool it went after."""
+    show. The note names no tool it went after, as it never does."""
     notes, row = added_and_shaped(tools, CLAUDE_BULLETS)
-    assert notes[0] == "Skills: added Claude Code, as the bullets or the summary name it.", row
+    assert notes[0] == ADDED_NOTE, row
     assert row.index("Claude Code") < row.index("Cursor"), row
 
 
+COPILOT_BULLET = "Wrote the Airflow DAGs in Python with Copilot, letting 23 teams ship weekly without rollbacks."
+CLAUDE_BULLET = "Moved the Spark jobs to Docker with Claude Code, cutting nightly run time from 40 to 9 minutes."
+
+
+def tool_notes(result) -> list[str]:
+    """The run's notes of the AI coding tools added to the skills."""
+    return [note for note in result.notes if note.startswith(rules.AI_TOOLS_NOTE)]
+
+
+def test_the_note_of_an_added_tool_stays_true_when_the_page_fit_removes_the_other_tools_bullet(router, registry):
+    """demo-detailed's draft is too long: the page fit removes the bullet that names Copilot, and the skills are shaped
+    again, so the Claude Code a kept bullet names may now come before the Copilot nothing names. The note named no
+    place, so it is still true, and Claude Code is still in the skills."""
+    def draft(data):
+        job = data["sections"]["experience"][0]
+        job["bullets"][1], job["bullets"][-1] = CLAUDE_BULLET, COPILOT_BULLET
+        data["sections"]["skills"][-1]["skills"].insert(0, "Copilot")
+
+    router.overrides["demo-detailed"] = Wrapped(FakeClient(registry.get("demo-detailed")), draft, fix={})
+    result = run(router, registry, "demo-detailed")
+    assert result.status == "ok"
+    assert not any("with Copilot" in bullet for exp in result.resume.experience for bullet in exp.bullets)
+    assert "Claude Code" in listed(result.resume), rows(result.resume)
+    assert tool_notes(result) == [ADDED_NOTE], rows(result.resume)
+
+
+def test_the_note_of_an_added_tool_stays_true_when_the_rewrite_takes_the_other_tool_out(router, registry):
+    """The rewrite pass takes 'with Copilot' out of its bullet and changes no skill: the first draft's note stays
+    (first_draft_notes), and it names no place the rewritten bullets could make untrue."""
+    def draft(data):
+        job = data["sections"]["experience"][0]
+        job["bullets"][0] = ("Built the ETL pipelines in Python and SQL with Airflow and Spark on AWS, so analysts "
+                             "read fresh data.")  # no figure: the run asks for the rewrite pass
+        job["bullets"][1], job["bullets"][-1] = COPILOT_BULLET, CLAUDE_BULLET
+        data["sections"]["skills"][-1]["skills"].insert(0, "Copilot")
+
+    fix = {"bullets": [{"company_index": 0, "bullet_index": 1, "text": COPILOT_BULLET.replace(" with Copilot", "")}]}
+    client = Revisions(FakeClient(registry.get("demo-concise")), draft, fix)
+    router.overrides["demo-concise"] = client
+    result = run(router, registry)
+    assert result.status == "ok" and client.asked
+    assert "Copilot" not in " ".join(result.resume.experience[0].bullets)
+    assert "Claude Code" in listed(result.resume), rows(result.resume)
+    assert tool_notes(result) == [ADDED_NOTE], rows(result.resume)
+
+
 def test_the_readme_says_where_an_added_ai_tool_goes():
+    """The row, never a place in it: the layout may move the tool."""
     readme = README.read_text(encoding="utf-8")
-    assert ("when one is missing, the app adds it to the row that lists another AI tool, with a note (with no such "
-            "row, it adds nothing). When your bullets or summary name that other tool too, the new one goes right "
-            "after it.") in readme
+    assert ("is in the skills too: when one is missing, the app adds it to the row that lists another AI tool, with a "
+            "note (with no such row, it adds nothing). It never takes another word") in readme
+    assert "the new one goes right after it" not in readme
     assert "right after the other AI tool in its row" not in readme
 
 
@@ -246,6 +298,10 @@ SPORTS_BENEFITS = [
     POST + "\n\n**Perks & Benefits**\n- Health insurance from your first day\n- Life insurance",
     POST + "\n\nWhat we offer:\n- Health insurance from your first day\n- Life insurance",
     POST + " We offer health insurance and life insurance from your first day.",
+    # a heading's words alone on their line, or ending in ':', in a post pasted with a typographic apostrophe too
+    *(POST + f"\n\n{heading}\n- Health insurance from your first day\n- Life insurance" for heading in (
+        "Salary & Benefits", "Pay and benefits:", "We offer:", "What you'll get:", "What you\u2019ll get:",
+        "Our benefits include:")),
 ]
 
 
@@ -271,6 +327,44 @@ def test_the_jobs_own_area_stays_beside_the_benefits():
     assert rules.clean_specialties(resume, (), "", None, domain="Healthcare", post=post) == [
         "Specialties: left out 'Health Insurance' (an industry this job is not in)."]
     assert resume.specialties == ["Insurance Verification"]
+
+
+# (a post whose title or a line of its work starts with 'Benefits', the work _job_part reads in it)
+CLINIC_WORK = "Fabrikam Health. You will run insurance verification and submit insurance claims in Epic."
+BENEFITS_WORDS_IN_THE_WORK = [
+    ("Benefits Verification Specialist\n" + CLINIC_WORK, CLINIC_WORK.replace(". ", ".\n")),
+    ("Benefits Coordinator\n" + CLINIC_WORK, CLINIC_WORK.replace(". ", ".\n")),
+    (("Patient Access Representative at Fabrikam Health.\nResponsibilities:\n- Benefits verification for 90 patients "
+      "a day\n- Run insurance verification in Epic\n- Submit insurance claims"),
+     ("Patient Access Representative at Fabrikam Health.\nResponsibilities:\n- Run insurance verification in Epic\n"
+      "- Submit insurance claims")),
+]
+
+
+@pytest.mark.parametrize(("post", "work"), BENEFITS_WORDS_IN_THE_WORK, ids=["title", "another title", "work line"])
+def test_a_title_or_a_line_of_work_that_starts_with_benefits_is_no_benefits_heading(post, work):
+    """'Benefits Verification Specialist' (a common title in hospital billing), 'Benefits Coordinator' or a work line
+    '- Benefits verification ...' is no heading of the post's benefits: only that line goes (it names benefits), and
+    the work after it still names the job's own areas."""
+    assert rules._job_part(post) == work
+    areas = ["Insurance Verification", "Insurance Claims"]
+    bullet = "Ran insurance verification in Epic for 90 patients a day, cutting denied insurance claims from 14% to 6%."
+    resume = one_job("Medical Billing Specialist", areas, bullets=[bullet])
+    assert rules.clean_specialties(resume, (), "", None, domain="Healthcare", post=post) == []
+    assert resume.specialties == areas
+
+
+@pytest.mark.parametrize("post", ["Our" + " " * 20000 + "x", "Salary" + "\n" * 20000 + "x",
+                                  "Pay and" + " " * 20000 + "x", "Benefits" + "*" * 20000 + "x",
+                                  "What you" + " " * 20000 + "x", "*" * 20000 + "x", "Our \n" * 4000],
+                         ids=["our", "salary", "pay and", "benefits", "what you", "marks", "lines"])
+def test_the_benefits_are_found_in_linear_time(post):
+    """Each line start reads only that line's marks and the few words of a heading: a post of 20,000 spaces after
+    'Our' takes about a millisecond (a heading read with the spaces before and after an optional '&' or 'and' as two
+    runs that may share them took about 12 s)."""
+    started = time.perf_counter()
+    rules._job_part(post)
+    assert time.perf_counter() - started < 0.5
 
 
 def test_a_sports_run_leaves_out_the_insurance_its_post_offers(router, registry):
@@ -301,7 +395,11 @@ def test_the_readme_says_an_area_the_post_names_stays():
 # ------------------------------------------------------------------ K3. a tool's kind that ends in a role noun stays
 @pytest.mark.parametrize("item", ["Password Managers", "Package Managers", "Code Owners", "Secrets Managers",
                                   "Window Managers", "Tag Managers", "Key Managers", "Certificate Managers",
-                                  "Node Version Managers", "Context Managers", "Password and Secrets Managers"])
+                                  "Node Version Managers", "Context Managers", "Password and Secrets Managers",
+                                  "Secret Managers", "Display Managers", "Boot Managers", "Download Managers",
+                                  "Session Managers", "Credential Managers", "File Managers", "Task Managers",
+                                  "Dependency Managers", "Device Managers", "Queue Managers", "Volume Managers",
+                                  "Repository Managers", "Artifact Managers", "Workload Managers"])
 def test_a_tool_kind_named_like_people_stays(item):
     assert not rules._PEOPLE_ITEM.search(item)
 
@@ -311,10 +409,12 @@ def test_a_tool_kind_named_like_people_stays(item):
                                   "Cross-functional Stakeholders", "UX Researchers", "Designers", "Brand Managers",
                                   "Sales Managers", "Release Managers", "Nurse Managers", "Process Owners",
                                   "Service Owners", "Designers and Product Managers",
-                                  "Product and Engineering Managers"])
+                                  "Product and Engineering Managers", "Workload Owners", "Repository Owners",
+                                  "Package Owners", "Task Owners", "Artifact Owners", "Device Owners"])
 def test_the_posts_people_still_leave(item):
     """Any plural role noun at the end is people, whatever team or trade comes before it ('Brand Managers', 'Nurse
-    Managers'): only a kind of tool before 'Managers' or 'Owners' makes it a skill."""
+    Managers'): only a kind of tool before 'Managers', or 'Code' before 'Owners' (CODEOWNERS), makes it a skill. A
+    cloud post's 'workload owners' are people."""
     assert rules._PEOPLE_ITEM.search(item)
 
 
@@ -425,7 +525,7 @@ def test_aws_copilot_never_stands_for_github_copilot():
                ("Wrote the Terraform modules with GitHub Copilot and Claude Code, cutting review time 30% for 12 "
                 "engineers.")]
     resume = one_job("Senior Cloud Engineer", skills=cloud_skills(), bullets=bullets)
-    assert rules.add_ai_coding_tools(resume) == [  # nothing names Cursor: no place in the note
+    assert rules.add_ai_coding_tools(resume) == [
         "Skills: added GitHub Copilot and Claude Code, as the bullets or the summary name them."]
     assert rows(resume) == [["Python", "TypeScript"], ["AWS", "ECS", "Fargate", "AWS Copilot", "Terraform"],
                             ["Cursor", "GitHub Copilot", "Claude Code", "Jest"]]
@@ -456,7 +556,7 @@ def test_a_word_two_back_is_the_works_own(sentence, tool):
     """'server', 'client', 'service', 'teams' or 'Azure' two words before the tool belong to the work: only an article
     or an owner reads that far ('the claims Copilot'); a maker or a database word must come right before it."""
     notes, found = tool_row(sentence)
-    assert notes == [f"Skills: added {tool}, as the bullets or the summary name it."]  # nothing names Claude Code
+    assert notes == [f"Skills: added {tool}, as the bullets or the summary name it."]
     assert found == [["GraphQL", "Claude Code", tool, "Jest"]]
 
 

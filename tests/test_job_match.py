@@ -294,7 +294,7 @@ def test_an_ai_coding_tool_a_bullet_names_joins_the_row_of_the_other_right_after
     resume = resume_of(FOUR)
     notes = rules.add_ai_coding_tools(resume)
     assert rows(resume)[1] == ["GraphQL", "AWS", "Copilot", "Claude Code", "Jest", "Docker"]
-    assert notes == ["Skills: added Claude Code after Copilot, as the bullets or the summary name it."]
+    assert notes == ["Skills: added Claude Code, as the bullets or the summary name it."]  # never where: it may move
     assert rules.add_ai_coding_tools(resume) == [] and rows(resume)[1].count("Claude Code") == 1  # once
 
 
@@ -305,7 +305,7 @@ def test_more_tools_follow_in_the_order_the_text_names_them():
     assert rows(resume)[1] == ["GraphQL", "AWS", "Copilot", "Cursor", "Claude Code", "Windsurf", "Codex", "Jest",
                                "Docker"]
     assert notes == [("Skills: added Cursor, Claude Code, Windsurf and Codex, as the bullets or the summary name "
-                      "them.")]  # nothing names the row's Copilot: no place in the note
+                      "them.")]
 
 
 def test_the_rows_keep_the_added_tools_next_to_the_other_one():
@@ -408,7 +408,7 @@ def test_github_copilot_is_written_as_the_bullet_names_it():
     skills = [SkillGroup(category="Tools", skills=["GraphQL", "Claude Code", "Jest"])]
     bullets = [BULLETS[0], "Wrote the GraphQL API with GitHub Copilot on AWS, shipping 23 releases a quarter."]
     resume = resume_of(skills=skills, bullets=bullets)
-    assert rules.add_ai_coding_tools(resume) == [  # nothing names the row's Claude Code: no place in the note
+    assert rules.add_ai_coding_tools(resume) == [
         "Skills: added GitHub Copilot, as the bullets or the summary name it."]
     assert rows(resume) == [["GraphQL", "Claude Code", "GitHub Copilot", "Jest"]]
 
@@ -438,7 +438,7 @@ def test_a_run_lists_the_ai_coding_tool_its_bullets_name(router, registry):
     assert result.status == "ok"
     row = next(group.skills for group in result.resume.skills if "Copilot" in group.skills)
     assert "Claude Code" in row
-    assert "Skills: added Claude Code after Copilot, as the bullets or the summary name it." in result.notes
+    assert "Skills: added Claude Code, as the bullets or the summary name it." in result.notes
 
 
 # ------------------------------------------------------------------ the prompt (v54), rules 1-7
