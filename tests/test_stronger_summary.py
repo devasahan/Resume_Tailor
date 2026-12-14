@@ -87,13 +87,14 @@ def sentences_of(summary: str) -> list[str]:
     return ["".join(parts).strip() for parts in rules._summary_parts(summary)]
 
 
-# ------------------------------------------------------------------ the prompt (v52, as v53 keeps it)
+# ------------------------------------------------------------------ the prompt (v52, as v54 keeps it)
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("spelling", ["us", "eu"])
-def test_the_prompt_is_v53_and_both_plans_share_the_new_summary_and_specialties(metrics, spelling):
-    """v52's summary and specialties, as v53 keeps them (v53's own first sentence is pinned in
-    tests/test_summary_opening.py)."""
-    assert prompts.PROMPT_VERSION == "v53"
+def test_the_prompt_is_v54_and_both_plans_share_the_new_summary_and_specialties(metrics, spelling):
+    """v52's summary and specialties, as v54 keeps them (v53's own first sentence is pinned in
+    tests/test_summary_opening.py; v54 names an industry after the title only when it is the job's own, pinned
+    in tests/test_job_match.py)."""
+    assert prompts.PROMPT_VERSION == "v54"
     plan_a, plan_b = (prompts.tailor_system(metrics, spelling, plan=plan) for plan in ("A", "B"))
     for name in ("SUMMARY", "SPECIALTIES"):
         assert section(plan_a, name) == section(plan_b, name)  # one text for both plans
@@ -143,9 +144,10 @@ def test_the_prompt_is_v53_and_both_plans_share_the_new_summary_and_specialties(
         'SPECIALTIES: `specialties` holds 4 short areas printed after the headline on the line under the name ("Senior '
         'Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"): the areas this JD asks for '
         "most that the bullets show, the most important first, in the JD's words, each one to three words: a skill "
-        'area ("Data Quality"), a platform ("Google Cloud") or an industry the candidate worked in ("Healthcare"). The '
-        "app leaves the last one out when the line would not fit on one line. Never the title or its level, a special "
-        'title\'s specialty (see COMMON TITLE), a quality ("Leadership"), a certification, or a tool no bullet shows.')
+        'area ("Data Quality"), a platform ("Google Cloud") or the job\'s own industry, only when it is the JD\'s '
+        'domain ("Healthcare" for a healthcare post), never another industry the candidate worked in. The app leaves '
+        "the last one out when the line would not fit on one line. Never the title or its level, a special title's "
+        'specialty (see COMMON TITLE), a quality ("Leadership"), a certification, or a tool no bullet shows.')
     # step 4 checks the summary by the new rule
     assert ("Rewrite the summary if it is over 3 sentences or 60 words, praises the candidate, does not show the JD's "
             "core must-haves (never a special title's specialty) as hands-on work and the strongest figure the "

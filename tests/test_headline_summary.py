@@ -118,11 +118,12 @@ LETTER = CoverLetter(greeting="Dear Hiring Manager,", paragraphs=["One.", "Two."
 
 # ------------------------------------------------------------------ the prompt (v45, as v52 keeps it)
 def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
-    """The specialties and the fuller summary of v45, as prompts v52 and v53 word them (their own new rules are pinned
-    in tests/test_stronger_summary.py and tests/test_summary_opening.py): the line's areas, the 45-60 words in at most
-    4 lines, the past tense, no size alone, no praise or fragments, and a special title's specialty kept out of both."""
+    """The specialties and the fuller summary of v45, as prompts v52 to v54 word them (their own new rules are pinned
+    in tests/test_stronger_summary.py, tests/test_summary_opening.py and tests/test_job_match.py): the line's areas,
+    the 45-60 words in at most 4 lines, the past tense, no size alone, no praise or fragments, and a special title's
+    specialty kept out of both."""
     text = tailor_system("estimate")
-    assert PROMPT_VERSION == "v53"
+    assert PROMPT_VERSION == "v54"
     assert ('SPECIALTIES: `specialties` holds 4 short areas printed after the headline on the line under the name '
             '("Senior Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"): the areas this '
             "JD asks for most that the bullets show, the most important first, in the JD's words, each one to three "

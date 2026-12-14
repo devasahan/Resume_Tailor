@@ -67,7 +67,7 @@ def first_draft(router, db, registry, profile, jd, model="demo-concise"):
 
 
 def test_the_prompt_asks_for_85_percent_since_v51():
-    assert PROMPT_VERSION == "v53"
+    assert PROMPT_VERSION == "v54"
     system = tailor_system("estimate", "us")
     assert "85%" in system
 

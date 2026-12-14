@@ -2248,6 +2248,10 @@ ALWAYS_BUILDS = 53
 # prompt v53: a generic software role's comma field is part of its title ('Backend Engineer' for 'Software Engineer,
 # Backend'); a Plan B run made before has its headline flag read both titles without it, as it was checked then
 COMMA_FIELD_TITLES = 53
+# prompt v54: the resume is written for the job: an industry after the title only when it is the job's own
+# (rules.clean_specialties), and the skills list every AI coding tool the bullets name (rules.add_ai_coding_tools); a
+# run made before keeps its own line under the name and its own skills
+JOB_MATCH = 54
 
 
 def made_since(prompt_version: str | None, version: int) -> bool:
@@ -4156,7 +4160,9 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
     appears is flagged, most recent employer first, then the summary. `language`: the programming language the
     current job names by the owner's rule (rule_language: the post's, or the usual one when the post names none),
     flagged the same way, a must-have or not: the current job names it even when the person never listed it (prompt
-    v39); the hints back it as they back any term, or by any of its names ('Golang' backs Go, 'the Go gateway' too)."""
+    v39); the hints back it as they back any term, or by any of its names ('Golang' backs Go, 'the Go gateway' too).
+    Each flag's `terms` are the terms it names (prompt v54: the Tailor page's "Check before you send" list), the
+    people the post asks the engineer to work with and its documentation too, once step 1 lists them as must-haves."""
     places: list[tuple[str, str]] = [
         (f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets
     ]
@@ -4174,7 +4180,7 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
                 grouped.setdefault(place, []).append(term)
                 break
     flags = [
-        Flag(section=section, text=text, level="info",
+        Flag(section=section, text=text, level="info", terms=terms,
              reason="Added to match the posting (" + ", ".join(terms) + "). Confirm you can speak to it in an "
                     "interview, or remove it.")
         for (section, text), terms in grouped.items()
@@ -4308,7 +4314,9 @@ def added_tool_flags(resume: Resume, analysis: JDAnalysis, hints: str, language:
     and the language the current job names by the owner's rule, `language`), or one of `tools` (the resume's skills
     and the tools the app knows by name), that its job's own original bullets and project notes do not name, nor the
     person's hints: the post's tools may be named freely (the owner's choice), and the person checks each one. Every
-    job's, the most recent first: an older job is where an added tool is least likely to be true."""
+    job's, the most recent first: an older job is where an added tool is least likely to be true. A must-have that
+    names people or a practice ('product managers', 'documentation', prompt v54) is read the same way, so a mention
+    the job's own bullets do not back is marked too; each flag's `terms` are the ones it names."""
     terms = _unique([*analysis.must_have_skills, *analysis.nice_to_have_skills, *analysis.keywords])
     if language and not any(languages.names(term, language) for term in terms):
         terms.append(language)
@@ -4325,7 +4333,7 @@ def added_tool_flags(resume: Resume, analysis: JDAnalysis, hints: str, language:
             if added:
                 one = len(added) == 1
                 flags.append(Flag(
-                    section=f"experience:{exp.company_index}", text=bullet, level="verify",
+                    section=f"experience:{exp.company_index}", text=bullet, level="verify", terms=added,
                     reason=f"Added for this job post: {_quoted(added)} {'is' if one else 'are'} not in your original "
                            f"bullets for {company.name}. Keep {'it' if one else 'them'} only if you used "
                            f"{'it' if one else 'them'} there."))

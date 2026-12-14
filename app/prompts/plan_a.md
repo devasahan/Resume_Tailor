@@ -24,3 +24,5 @@ JOB TITLES: exactly one per employer, in the same order as the employers are giv
 - titles: one entry (company_index, job_title) for each job title you change; [] when every title stays.
 @@ headline_line
 the headline and the summary's first words stay the current job's title, word for word.
+@@ specialist_tools
+A specialist tool the JD does not ask for and its reader would not know is said as the work it did ("keyword and vector search", not "BM25").

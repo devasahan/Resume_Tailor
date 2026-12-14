@@ -377,7 +377,8 @@ def test_another_accounts_choice_is_ignored_and_every_link_printed(client, user_
     assert response.status_code == 200, response.text
     run = response.json()
     assert set(run) == {"run_id", "status", "error", "pages", "fits", "coverage", "cover_letter", "created_at",
-                        "spelling", "plan", "certifications"}  # nothing new in what a user is sent but the plan
+                        "spelling", "plan", "certifications", "check"}  # nothing new in what a user is sent but the
+    # plan and the Check before you send lists (prompt v54)
     every = [MAIL, *OPENS.values()]
     for name in ("resume", "cover"):
         pdf = user_client.get(f"/api/runs/{run['run_id']}/{name}.pdf").content

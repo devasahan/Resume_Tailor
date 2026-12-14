@@ -1,26 +1,28 @@
 """Offline demo provider. No network, no key, no cost.
 
-It builds generic but structurally valid output from the job description so the whole app (compare
-mode, review, fit-to-one-page, export, history) can be tried before any API key exists. Its text
-is template-based and is NOT a measure of what real models write. Its bullets name only tools that each job
-could have used during its dates, are 15-22 words with a strong opening verb, in the past tense at every job, the
-current one too (v46), as the prompt asks. Its headline is followed by 4 short areas (v52: the post's top terms its
-bullets show, one to an area and never a programming language, then the post's industry when it names one of
-INDUSTRIES), and its summary is 3 sentences of 45-60 words in at most 4 lines (v52), in the past tense with no pronouns:
-the title, the years and the post's first two terms with that industry; the post's must-haves as hands-on work in the
-current job's lead result, with the figure its bullet gives; then an older job's lead result with its reach (for one
-job, its second bullet) and the post's other terms as a short list. Its skills are 3 rows that each fill one line (v43):
-the posting's terms first, then related tools from a small fixed map (RELATED), short names only, the first row
-"Languages" for work built in code (v44: the post's languages and SQL, then their frameworks from another small map,
-FRAMEWORKS). As the prompt asks (v39), its titles climb into the posting's field and stay in it (v50: Junior Platform
-Engineer, Platform Engineer, AI Platform Engineer, AI Platform Engineer II, Senior AI Platform Engineer), its headline
-and its summary's first words are the most recent title, and the current job names the post's most wanted programming
-language (Python for AI work when the post names none). Its common title takes the usual noun of the posting's field
-(v40: "AI Engineer" for a "Senior AI Developer" post, whose titles then climb to "Senior AI Engineer"), while the
-analysis keeps the posting's own title for the cover letter and History. Its middle jobs fit their work and each older
-title is one of its time (v42): a senior AI post's five jobs read Junior Data Scientist, Data Scientist, AI Engineer, AI
-Engineer II, Senior AI Engineer (v50), and a job that ended before 2023 is a "Machine Learning Engineer", not an "AI
-Engineer", unless its notes name that title.
+It builds generic but structurally valid output from the job description so the whole app (compare mode, review,
+fit-to-one-page, export, history) can be tried before any API key exists. Its text is template-based and is NOT a
+measure of what real models write. Its bullets name only tools that each job could have used during its dates, are 15-22
+words with a strong opening verb, in the past tense at every job, the current one too (v46), as the prompt asks. Its
+headline is followed by 4 short areas (v52: the post's top terms its bullets show, one to an area and never a
+programming language, then the post's industry when it names one of INDUSTRIES, which its analysis gives as the post's
+domain, v54). Its analysis lists the skills the post asks for only as a plus ("Preferred: C#, MongoDB") as nice-to-haves
+(v54), and when the person's own titles, bullets, notes or hints are there to read, it leaves out of the resume each one
+they never name, as a careful model does (the Tailor page's Check before you send box lists them). Its summary is 3
+sentences of 45-60 words in at most 4 lines (v52), in the past tense with no pronouns: the title, the years and the
+post's first two terms with that industry; the post's must-haves as hands-on work in the current job's lead result, with
+the figure its bullet gives; then an older job's lead result with its reach (for one job, its second bullet) and the
+post's other terms as a short list. Its skills are 3 rows that each fill one line (v43): the posting's terms first, then
+related tools from a small fixed map (RELATED), short names only, the first row "Languages" for work built in code (v44:
+the post's languages and SQL, then their frameworks from another small map, FRAMEWORKS). As the prompt asks (v39), its
+titles climb into the posting's field and stay in it (v50: Junior Platform Engineer, Platform Engineer, AI Platform
+Engineer, AI Platform Engineer II, Senior AI Platform Engineer), its headline and its summary's first words are the most
+recent title, and the current job names the post's most wanted programming language (Python for AI work when the post
+names none). Its common title takes the usual noun of the posting's field (v40: "AI Engineer" for a "Senior AI
+Developer" post, whose titles then climb to "Senior AI Engineer"), while the analysis keeps the posting's own title for
+the cover letter and History. Its middle jobs fit their work and each older title is one of its time (v42): a senior AI
+post's five jobs read Junior Data Scientist, Data Scientist, AI Engineer, AI Engineer II, Senior AI Engineer (v50), and
+a job that ended before 2023 is a "Machine Learning Engineer", not an "AI Engineer", unless its notes name that title.
 Plan B (the Tailor page's switch, `plan` in the context) keeps each job's title as the profile holds it and builds
 each job's bullets from its own original bullets (plan_b_bullets): the most recent job's say each project with the
 post's terms, jobs 2-3 work one of the post's terms into the project's own words, and older jobs keep their bullets as
@@ -64,7 +66,7 @@ from .registry import ModelSpec
 
 VOCAB = [
     "Python", "Java", "JavaScript", "TypeScript", "SQL", "NoSQL", "AWS", "Azure", "GCP", "Docker",
-    "Kubernetes", "Terraform", "React", "Node.js", "Spark", "Airflow", "Kafka", "Snowflake", "dbt",
+    "Kubernetes", "Terraform", "React", "React Native", "Node.js", "Spark", "Airflow", "Kafka", "Snowflake", "dbt",
     "Tableau", "Power BI", "Excel", "Git", "CI/CD", "REST APIs", "GraphQL", "Linux", "Agile", "Scrum",
     "Jira", "Salesforce", "SAP", "Figma", "Machine Learning", "Data Modeling", "ETL",
     "Stakeholder Management", "Project Management", "Budgeting", "Forecasting", "Compliance",
@@ -193,12 +195,28 @@ INDUSTRIES = (
     ("E-commerce", r"e-?commerce|retail"),
     ("Logistics", r"logistics|supply chain"),
     ("Insurance", r"insurance"),
+    ("Sports", r"sports?"),
 )
 
 
 def post_industry(jd: str) -> str:
     """The first of INDUSTRIES the post names ('Healthcare' for '... for our healthcare products'), else ''."""
     return next((name for name, words in INDUSTRIES if re.search(rf"\b(?:{words})\b", jd, re.IGNORECASE)), "")
+
+
+# What a post asks for only as a plus: a sentence or a line with one of these ('Preferred: C#, MongoDB', 'Nice to have:
+# Kafka', 'Python is a plus')
+_PREFERRED = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus|a plus|pluses)\b", re.IGNORECASE)
+
+
+def preferred_only(jd: str, keywords: list[str]) -> list[str]:
+    """The post's keywords it names only where it asks for them as a plus (a sentence or a line with _PREFERRED), in
+    its order: the demo's nice-to-have skills (prompt v54: the Check before you send list shows the ones the resume
+    leaves out)."""
+    parts = [part for part in re.split(r"(?<=[.!?])\s+|\n+", jd) if part.strip()]
+    return [term for term in keywords
+            if any(count(part, term) for part in parts)
+            and all(_PREFERRED.search(part) for part in parts if count(part, term))]
 
 
 def job_facts(jd: str) -> dict:
@@ -862,12 +880,24 @@ class FakeClient(LLMClient):
         general = usual_title(base)  # the usual noun of the field: 'AI Engineer' for an 'AI Developer' post
         seniority = prefix or "Mid-level"
         target = f"{prefix} {base}".strip()
-        k = (keywords + GENERIC)[:12]
         # the post's most wanted language, else the one this work is usually built in (Python for AI work), named at
         # the current job (the first one marked 'Present', else the most recent), as the prompt asks
-        posting = JDAnalysis(target_role=target, general_role=general, seniority=seniority, domain="General",
-                             must_have_skills=[], nice_to_have_skills=[], keywords=keywords)
+        industry, paper = post_industry(jd), ctx.get("paper") or "Letter"
+        posting = JDAnalysis(target_role=target, general_role=general, seniority=seniority,
+                             domain=industry or "General", must_have_skills=[], nice_to_have_skills=[],
+                             keywords=keywords)
         language = languages.wanted_language(posting, jd) or languages.usual_language(posting)
+        # the post's nice-to-haves (only asked for as a plus) that the person's own titles, bullets, notes and hints
+        # never name: like a careful model, the demo leaves them out of the resume (prompt v54: the Check before you
+        # send list names them), but for the language the current job names by the owner's rule. With none of these
+        # to read, it has no history to judge by, and writes the post's terms in as before
+        own = " ".join([str(ctx.get("hints") or ""), *(str(c.get(key) or "") for c in companies
+                                                         for key in ("job_title", "projects")),
+                        *(str(b) for c in companies for b in c.get("bullets") or [])])
+        optional = ([term for term in preferred_only(jd, keywords) if term != language and not count(own, term)]
+                    if own.strip() else [])
+        written_in = [term for term in keywords if term not in optional]
+        k = (written_in + GENERIC)[:12]
         current = next((i for i, c in enumerate(companies) if is_current(Company.model_validate(c), i)), 0)
         titles = _title_ladder(prefix, general, len(companies), current)  # the current job's: the post's, usual noun
         plan_b = ctx.get("plan") == "B"
@@ -929,7 +959,6 @@ class FakeClient(LLMClient):
                 title = titles[index]  # the title the person's notes name
             experience.append({"company_index": index, "job_title": title, "bullets": bullets})
 
-        industry, paper = post_industry(jd), ctx.get("paper") or "Letter"
         if plan_b:  # the years in the post's area when the person's own titles show it started later (prompt v52)
             summary = self._summary_b(role, k, companies, current, experience, industry, paper,
                                       area_years(companies, role, asked_years(jd)))
@@ -940,7 +969,7 @@ class FakeClient(LLMClient):
         # its must-haves: the keywords it shows at least twice (a real model writes the posting's must-haves in), so a
         # test that swaps one bullet never takes away a must-have's only mention; and the language the post wants most,
         # shown at the current job, among the first 6, as a real model lists it
-        must = [term for term in keywords if count(shown, term) >= 2 or (term == language and count(shown, term))]
+        must = [term for term in written_in if count(shown, term) >= 2 or (term == language and count(shown, term))]
         if language in must[6:]:
             must = must[:5] + [language] + [term for term in must[5:] if term != language]
         # 3 rows that each fill one line, as the prompt asks (v43): the posting's own keywords (the must-haves first)
@@ -950,7 +979,7 @@ class FakeClient(LLMClient):
         # A first draft lists at most DRAFT_KEYWORDS of them, as a model short on room does, so a post with more
         # keywords can be matched under 80% (12 of 16); the rewrite pass (its context holds the draft) lists them all,
         # so a draft under 80% gets the rewrite with the missing ones named (prompt v51) and comes back matching them
-        shown_keywords = keywords if ctx.get("draft") else keywords[:DRAFT_KEYWORDS]
+        shown_keywords = written_in if ctx.get("draft") else written_in[:DRAFT_KEYWORDS]
         listed = must + [term for term in shown_keywords if term not in must] or k[:6]
         if language and language not in listed:
             listed = [language] + listed
@@ -964,9 +993,11 @@ class FakeClient(LLMClient):
                 "target_role": target,  # the posting's own title: the cover letter and History name it
                 "general_role": general,
                 "seniority": seniority,
-                "domain": "General",
+                "domain": industry or "General",  # the post's industry, as the specialties and the summary name it
                 "must_have_skills": must[:6],  # what it shows in the summary or a bullet, as a real model does
-                "nice_to_have_skills": [term for term in keywords if term not in must[:6]][:4],
+                # the post's own nice-to-haves first, then the keywords it shows less
+                "nice_to_have_skills": [*optional, *(term for term in written_in
+                                                     if term not in must[:6])][:max(4, len(optional))],
                 "keywords": keywords,
             },
             # none while the Certifications section is off (Settings): a real model then lists only the job post's

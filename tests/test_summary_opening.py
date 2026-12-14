@@ -54,7 +54,7 @@ from .test_stronger_summary import (
 )
 from .test_stronger_summary import FACTS as DATA_FACTS
 
-# ------------------------------------------------------------------ the prompt (v53)
+# ------------------------------------------------------------------ the prompt (v53, as v54 keeps it)
 NEW_RULE_1 = [
     # in every career, the build phrase right after the title and the total years (work not built in code too: what
     # the candidate does)
@@ -86,8 +86,8 @@ def rule_1(text: str) -> str:
 
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("spelling", ["us", "eu"])
-def test_the_prompt_is_v53_and_sentence_1_always_says_what_the_candidate_builds(metrics, spelling):
-    assert prompts.PROMPT_VERSION == "v53"
+def test_the_prompt_is_v54_and_sentence_1_always_says_what_the_candidate_builds(metrics, spelling):
+    assert prompts.PROMPT_VERSION == "v54"
     assert validate.made_since("v53", validate.STRONGER_SUMMARY) and validate.stronger_summary("v53")  # no new gate
     plan_a, plan_b = (prompts.tailor_system(metrics, spelling, plan=plan) for plan in ("A", "B"))
     assert section(plan_a, "SUMMARY") == section(plan_b, "SUMMARY")  # one text for both plans

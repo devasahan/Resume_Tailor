@@ -406,6 +406,10 @@ class Flag(BaseModel):
     text: str
     reason: str
     level: Literal["verify", "info"] = "verify"
+    # A note on what was added to match the job post (validate.posting_match_flags, added_tool_flags): the post's terms
+    # it names, for the Tailor page's "Check before you send" list (prompt v54). [] for any other note, and in runs
+    # saved before (tailor.flagged_terms reads those from the reason).
+    terms: list[str] = Field(default_factory=list)
 
 
 class Coverage(BaseModel):

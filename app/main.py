@@ -57,6 +57,7 @@ from .pipeline.job_facts import fill_job_facts, fill_model
 from .pipeline.page_fit import pages_word, refitted_notes
 from .pipeline.tailor import (
     analysis_terms,
+    check_lists,
     fit_report,
     refit,
     run_checks,
@@ -365,13 +366,15 @@ def public_error(text: str, names: frozenset[str] = frozenset()) -> str:
 
 
 def public_run(result: TailorResult) -> dict:
-    """A run as a user sees it: only what the Tailor page needs (no models, costs, notes or attempts)."""
+    """A run as a user sees it: only what the Tailor page needs (no models, costs, notes or attempts). `check`: the
+    Check before you send lists (prompt v54: what the job asks for that the resume does not show, and what was added
+    to match it, tailor.check_lists), never anything else of the run's notes."""
     return {
         "run_id": result.run_id, "status": result.status, "error": failure_message(result.error) if result.error else "",
         "pages": result.pages, "fits": result.fits, "coverage": result.coverage.model_dump(),
         "cover_letter": result.cover_letter.model_dump() if result.cover_letter else None,
         "created_at": result.created_at, "spelling": result.spelling or "us", "plan": result.plan,
-        "certifications": [row.model_dump() for row in result.certifications],
+        "certifications": [row.model_dump() for row in result.certifications], "check": check_lists(result),
     }
 
 
@@ -1079,7 +1082,9 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         raise HTTPException(404, "Run not found (it may have passed the retention period).")
 
     def viewed(result: TailorResult, user: auth.User) -> dict:
-        return result.model_dump() if user.is_admin else public_run(result)
+        """A run as the page gets it: the admin's whole, the others' public_run; for every account with its Check
+        before you send lists (prompt v54)."""
+        return {**result.model_dump(), "check": check_lists(result)} if user.is_admin else public_run(result)
 
     def job_error(message: str, user: auth.User) -> HTTPException:
         return HTTPException(502, message if user.is_admin else failure_message(message))
@@ -1883,7 +1888,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         result.notes = refitted_notes(result.notes, notes)
         run_checks(result, result.jd or analysis_terms(result.analysis))
         db.update_run(result)
-        return result.model_dump()
+        return viewed(result, user)
 
     @app.put("/api/runs/{run_id}/certifications")
     async def api_certifications(run_id: int, body: CertificationTicks, user: auth.User = Depends(current_user)):

@@ -429,15 +429,19 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # tests/test_stronger_summary.py), with the review's fixes to the SUMMARY rule, step 4 and the CERTIFICATIONS rules;
 # then with prompt v53, the only change since: the SUMMARY rule's (1), whose first sentence always says what the
 # candidate builds or does (with "now" before it when the post's area started later and no area figure fits), and
-# step 4's check of it (the same in both plans: tests/test_summary_opening.py). The user prompt and the fix round's
-# are unchanged.
+# step 4's check of it (the same in both plans: tests/test_summary_opening.py); then with prompt v54, the only change
+# since: the resume written for the job (an industry after the title and in the summary only when it is the job's
+# own, a post's term only for the work it describes, every AI coding tool the bullets name in the skills, the first
+# bullet the work the post asks for most, a specialist tool said as the work it did, and the people the post asks the
+# engineer to work with and its documentation, with step 4's checks), and the fix round's line that keeps the summary,
+# specialties and skills rules (tests/test_job_match.py). The user prompt is unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "3467e4b1f4f6d50f", ("estimate", "us", False): "c22dc5f123da459f",
-    ("estimate", "eu", True): "f3ffb641837bfe6e", ("estimate", "eu", False): "3ee0ae9aef3c61e4",
-    ("hints_only", "us", True): "ab3c1db37345109f", ("hints_only", "us", False): "9a1f8798dcb3ac21",
-    ("hints_only", "eu", True): "29625f08c050419c", ("hints_only", "eu", False): "fd349a42cb32a245",
+    ("estimate", "us", True): "e78a17b2c119b701", ("estimate", "us", False): "1ab4942d270ad311",
+    ("estimate", "eu", True): "178f47d92ac6ba9b", ("estimate", "eu", False): "8ac20c853907ebed",
+    ("hints_only", "us", True): "0213c1d8c9d58b8d", ("hints_only", "us", False): "55fe2ac7236b5617",
+    ("hints_only", "eu", True): "02fe41ca97ef4fa3", ("hints_only", "eu", False): "716e717fe5e30a4b",
 }
-PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "df5b12b9a46fba3c"
+PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "36982c2d5e16587a"
 SAMPLE_JOBS = [
     Company(name="Northwind Labs", job_title="Senior Data Engineer", start="Mar 2022", end="Present", mode="Remote",
             bullets=["Built streaming pipelines in Python."], projects="Order tracking app: rebuilt its API"),
@@ -464,7 +468,7 @@ def sample_revise(**kw) -> str:
 
 
 def test_plan_as_prompts_are_byte_identical_to_before():
-    assert PROMPT_VERSION == "v53"
+    assert PROMPT_VERSION == "v54"
     for (metrics, style, section), digest in PLAN_A_SYSTEM.items():
         assert sha(tailor_system(metrics, style, section)) == digest
         assert tailor_system(metrics, style, section, plan="A") == tailor_system(metrics, style, section)

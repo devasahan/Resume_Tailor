@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
 from datetime import date
 
@@ -275,7 +276,8 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
     note of skills cut for room ('Skills: kept each row to one line, so left out ...') stays while the revision brought
     in no skill the first draft did not keep: those skills are still out, and build() has nothing to cut again. A note
     of a skill moved to another row ('Skills: moved Databricks to the Practices row, ...') stays while the revision
-    changed no skill.
+    changed no skill, and so does a note of AI coding tools added to a row ('Skills: added Claude Code after
+    Copilot ...', rules.add_ai_coding_tools: build() finds them listed now, and adds none again).
     A note of phrases the bullets show ('Skills: left out phrases the bullets already show: ...') keeps the phrases
     the fixed draft's summary or bullets still show and its skills do not list (rules.phrases_still_shown): they are
     still out of the skills, and build() no longer sees them. The notes of qualities and certifications that no bullet
@@ -304,7 +306,7 @@ def first_draft_notes(notes: list[str], draft: Resume, fixed: Resume,
         if (head in fields or (head in titles and rest.startswith(validate.TITLE_NOTE))
                 or (head in tensed and validate.TENSE_NOTE.match(rest))
                 or (head == "Skills" and ((room and rest.startswith("kept "))
-                                          or (same and rest.startswith("moved "))))
+                                          or (same and rest.startswith(("moved ", "added ")))))
                 or (specialties and note.startswith(rules.SPECIALTIES_NOTE))):
             kept.append(note)
         elif note.startswith(rules.PHRASES_NOTE):  # the phrases the fixed draft still shows, or none
@@ -386,12 +388,7 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
     # the person's project notes, as the model read them (Plan B: and each job's title and original bullets)
     own = validate.project_notes(resume.profile, result.plan)
     allowed = f"{result.hints}\n{result.facts}"
-    # the names the run's checks kept out of the text, in either Settings mode: the rows (or, while the section was
-    # off, the job post's certifications the model listed), the person's own and the job post's credential
-    # abbreviations (CISSP, PMP)
-    names = ([row.name for row in result.certifications] + result.posting_certifications
-             + [cert.name for cert in resume.profile.certifications]
-             + validate.credential_abbreviations(jd_text))
+    names = certification_names_of(result, jd_text)
     # the language the owner's rule has the current job name (the post's, or the usual one when it names none):
     # flagged for the person to confirm unless their hints or notes name it
     backing = f"{result.hints}\n{own}"
@@ -420,6 +417,16 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
     }
 
 
+def certification_names_of(result: TailorResult, jd_text: str) -> list[str]:
+    """The names a run's checks keep out of the text, in either Settings mode: the rows (or, while the section was
+    off, the job post's certifications the model listed), the person's own and the job post's credential
+    abbreviations (CISSP, PMP) in `jd_text`."""
+    assert result.resume is not None
+    return ([row.name for row in result.certifications] + result.posting_certifications
+            + [cert.name for cert in result.resume.profile.certifications]
+            + validate.credential_abbreviations(jd_text))
+
+
 def posting_flags(result: TailorResult, backing: str, language: str | None) -> list[Flag]:
     """The notes on what was added to match the job post: Plan A's must-haves the hints do not back
     (validate.posting_match_flags); in Plan B, the post's terms each bullet names that its job's original bullets and
@@ -434,6 +441,70 @@ def posting_flags(result: TailorResult, backing: str, language: str | None) -> l
              *validate.AI_TOOLS, *validate.COMMON_YEAR, *validate.KNOWN_TOOLS]
     return (validate.added_tool_flags(result.resume, result.analysis, result.hints, language, tools)
             + [flag for flag in flags if not flag.section.startswith("experience:")])
+
+
+# The Tailor page's "Check before you send" lists (prompt v54, every account): at most this many terms the job asks for
+# that the resume does not show, and places where terms were added to match it
+CHECK_MISSING, CHECK_ADDED = 12, 10
+# How the note on what was added named its terms in a run saved before Flag.terms (Plan A's, then Plan B's own)
+_ADDED_TO_MATCH = re.compile(r"Added to match the posting \((?P<terms>.+)\)\. Confirm ")
+_ADDED_FOR_POST = re.compile(r"Added for this job post: (?P<terms>.+?) (?:is|are) not in your original bullets for ")
+
+
+def flagged_terms(flag: Flag) -> list[str]:
+    """The job post's terms a note on what was added to match it names (posting_flags): its `terms`, or in a run saved
+    before them, the terms its reason names ('Added to match the posting (Go, Kafka). ...', "Added for this job post:
+    'Go' and 'Kafka' are not in your original bullets for ..."); [] for any other note."""
+    if flag.terms:
+        return list(flag.terms)
+    found = _ADDED_TO_MATCH.match(flag.reason)
+    if found:
+        return [term.strip() for term in found.group("terms").split(", ") if term.strip()]
+    found = _ADDED_FOR_POST.match(flag.reason)
+    return re.findall(r"'([^']+)'", found.group("terms")) if found else []
+
+
+def _place_name(section: str, resume: Resume) -> str:
+    """How the Check before you send list names a note's place: 'Summary', or the employer's name for a bullet
+    ('experience:0' -> 'Northwind Labs'); '' for any other place, or a job the profile does not hold."""
+    if section == "summary":
+        return "Summary"
+    head, _colon, index = section.partition(":")
+    if head == "experience" and index.isdigit() and int(index) < len(resume.profile.companies):
+        return resume.profile.companies[int(index)].name
+    return ""
+
+
+def check_lists(result: TailorResult) -> dict[str, list]:
+    """The Tailor page's "Check before you send" lists for a run (prompt v54, for every account). `missing`: what the
+    job asks for that the resume never names, its must-haves first (the coverage's missing ones) and then its
+    nice-to-have skills (read as the coverage reads a term, validate.mentions), never a certification
+    (certification_names_of), each once in any letter case or plural, at most CHECK_MISSING. `added`: each place a note
+    on what was added to match the post marks (posting_flags, kept in the run's flags), as {"where": "Summary" or the
+    employer's name, "terms": [...]}, a place's notes as one, in the notes' order, at most CHECK_ADDED places; nothing
+    else of the notes. A run without a resume or an analysis (an older or a failed run): both lists empty."""
+    resume, analysis = result.resume, result.analysis
+    if resume is None or analysis is None:
+        return {"missing": [], "added": []}
+    names, text = certification_names_of(result, result.jd), validate.resume_text(resume)
+    must = {" ".join(term.split()).casefold() for term in analysis.must_have_skills}
+    wanted = [term for term in result.coverage.missing if " ".join(term.split()).casefold() in must]
+    wanted += [term for term in analysis.nice_to_have_skills if not validate.mentions(text, term)]
+    missing: list[str] = []
+    for term in (" ".join(term.split()) for term in wanted):
+        if (term and not validate.names_certification(term, names)
+                and not any(validate.mentions(term, kept) and validate.mentions(kept, term) for kept in missing)):
+            missing.append(term)
+    places: dict[str, dict] = {}  # by the note's section: two jobs at one employer stay two places
+    for flag in result.flags:
+        terms, where = flagged_terms(flag), _place_name(flag.section, resume)
+        if not terms or not where:
+            continue
+        entry = places.setdefault(flag.section, {"where": where, "terms": []})
+        for term in terms:
+            if term.casefold() not in {kept.casefold() for kept in entry["terms"]}:
+                entry["terms"].append(term)
+    return {"missing": missing[:CHECK_MISSING], "added": list(places.values())[:CHECK_ADDED]}
 
 
 def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) -> None:
@@ -751,7 +822,9 @@ async def run_tailor(
             every word follows the spelling style (after the title fixes, which match the posting's own spelling), the
             same way in the three places. Then the specialties after the title keep 4 short areas the summary or a
             bullet shows (prompt v52), read in their final words, never a special posting title's specialty ('Voice'
-            for a 'Voice AI Engineer' post: rules.clean_specialties). Last, the skills get their 3 rows of one line
+            for a 'Voice AI Engineer' post: rules.clean_specialties), nor an industry the job is not in (prompt v54:
+            one its domain does not name). Then every AI coding tool the bullets or the summary name joins the skills
+            row of the other one (rules.add_ai_coding_tools, prompt v54). Last, the skills get their 3 rows of one line
             each, the Languages row first, measured at the run's design style as they are printed, so in their final
             spelling (rules.shape_skills).
             Plan B: every job keeps the title the profile holds (before the resume is built, so a title left out never
@@ -798,9 +871,12 @@ async def run_tailor(
             notes += rules.summary_tense(resume)  # 'At Northwind Labs, build ...' -> 'built': a result, no instruction
             validate.vary_figures(resume, own_text)  # the candidate's own figures are never dropped
             validate.spell_resume(resume, spelling, out.jd_analysis, (company_name, hiring_manager))
-            # 4 short areas after the title that the summary or a bullet shows, in their final words
+            # 4 short areas after the title that the summary or a bullet shows, in their final words; an industry only
+            # when it is the job's own (prompt v54: its domain)
             notes += rules.clean_specialties(resume, certification_names(out), validate.specialty(out.jd_analysis),
-                                             result.prompt_version)
+                                             result.prompt_version, domain=out.jd_analysis.domain)
+            # every AI coding tool the bullets or the summary name, next to the other one in the skills (prompt v54)
+            notes += rules.add_ai_coding_tools(resume, result.prompt_version)
             # 3 rows, each one line as printed, the Languages row first: the posting's terms, what the bullets show,
             # then related tools; a phrase from the post that a bullet shows leaves (the bullets hold it)
             notes += rules.shape_skills(resume, out.jd_analysis, design_style(paper))
@@ -915,12 +991,12 @@ async def run_tailor(
             if openers and (len(openers) >= validate.MIN_FIRST_BULLETS_FOR_RETRY or openers[0] == first_job):
                 feedback.append(
                     "These jobs open without a measured result: " + ", ".join(openers[:8]) + ". A recruiter reads "
-                    "only the first bullet of each job in a six-second scan: rewrite it as that job's biggest win for "
-                    + ("this JD, from that job's own original bullets, with its size and its result: a figure from "
-                       "them exactly as written, or in words from what they say when they give none. Never a new "
-                       "project or a result they do not support. " if plan_b else
-                       "this JD, with its size and its result as figures (for example 'for 83K concurrent players, "
-                       "cutting queue-to-lobby time from 41 to 32 seconds'). ")
+                    "only the first bullet of each job in a six-second scan: rewrite it as the work that shows this "
+                    + ("JD's core must-haves best, from that job's own original bullets, with that project's size and "
+                       "its result: a figure from them exactly as written, or in words from what they say when they "
+                       "give none. Never a new project or a result they do not support. " if plan_b else
+                       "JD's core must-haves best, with that project's size and its result as figures (for example "
+                       "'for 83K concurrent players, cutting queue-to-lobby time from 41 to 32 seconds'). ")
                     + "If a later bullet of the same job already has a figure, move that result into the first bullet "
                     f"and say the later one in words, keeping {validate.FIGURE_BULLETS_RULE}."
                 )
@@ -1232,7 +1308,8 @@ async def run_tailor(
             notes += rules.shape_skills(resume, output.jd_analysis, style)
         if fitted.removed:  # a specialty only a removed bullet showed leaves the line under the name too
             notes += rules.clean_specialties(resume, certification_names(output),
-                                             validate.specialty(output.jd_analysis), result.prompt_version)
+                                             validate.specialty(output.jd_analysis), result.prompt_version,
+                                             domain=output.jd_analysis.domain)
         tip = rules.notes_figure_tip(profile)
         if tip:
             notes.append(tip)
