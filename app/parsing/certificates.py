@@ -3,11 +3,14 @@
 The person uploads their certificates (one certification or one course in each, as AWS, Microsoft, Coursera and most
 other issuers give them), a list (one per line, or a table) or a whole resume (only its Certifications section is
 read). What is read is added to the box text, one per line, as the box writes a saved one ('AWS Certified Developer –
-Associate | Amazon Web Services | Mar 2024 - Mar 2027', and its link at the end when the file prints the link to check
-it), and saved only when they click Save certifications. The reader is the one Settings > Base-resume reader picks for
-resumes: a model (the file's text IS sent to that provider), or the built-in rules here (free, nothing is sent), which
-also read a file when the model fails or the daily cost cap is reached. The files are read in memory and never kept.
-A file that is only a picture (a scan, a photo) has no text to read: the person types that one.
+Associate | Amazon Web Services | Mar 2024 - Mar 2027', and its link at the end), and saved only when they click Save
+certifications. A certification's link is the one its line ends with or the line under it gives, as the box reads
+them, the one a certificate prints to check it, or the one behind a clickable name or word ('Verify', 'Link', 'Show
+credential') in a Word file or a PDF: certificate_text writes that address at the end of the line, so every reader
+sees it. The reader is the one Settings > Base-resume reader picks for resumes: a model (the file's text IS sent to
+that provider), or the built-in rules here (free, nothing is sent), which also read a file when the model fails or the
+daily cost cap is reached. The files are read in memory and never kept. A file that is only a picture (a scan, a
+photo) has no text to read: the person types that one.
 """
 from __future__ import annotations
 
@@ -17,9 +20,10 @@ import logging
 import re
 import unicodedata
 import zipfile
+from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from itertools import islice
+from itertools import accumulate, islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -67,8 +71,10 @@ from .resume_parser import (
     MAX_BYTES,
     MAX_CHARS,
     READ_BUSY_SECONDS,
+    LinkBudget,
+    certificate_link_text,
     file_kind,
-    linked_text,
+    has_web_link,
     open_docx,
     pdf_text,
     record_cost,
@@ -87,6 +93,8 @@ MAX_WORD_UNZIPPED = 10 * 1024 * 1024  # a Word certificate, list or resume unzip
 MAX_WORD_ELEMENTS = 200_000  # XML elements in a Word file's body: 10 pages hold 43,000 (247,000 with a run per letter)
 MAX_WORD_LINES = 5_000  # of a Word file, read (paragraphs, text box lines, table rows): far more than MAX_CHARS fills
 MAX_WORD_COLUMNS = 63  # cells of a Word table row, read: as many as Word allows
+MAX_WORD_LINKS = 1_000  # links of a Word file read (a list of 100 certifications has 200 at most); a crafted 60,000
+MAX_LINK_CELL = 400  # characters of a table's cell that may be its row's link: 'Credential URL: ' and a 300-long link
 
 # Each file's note, after its name ('badge.png: upload a PDF, Word (.docx) or TXT file.')
 TYPE_NOTE = "upload a PDF, Word (.docx) or TXT file."
@@ -115,7 +123,10 @@ def certificate_text(data: bytes, filename: str) -> str:
     holds far more than a certificate, a list or a resume needs (more than MAX_WORD_UNZIPPED unzipped, or more than
     MAX_WORD_ELEMENTS parts) is refused before it is read. A PDF keeps its own spaces (a letter-spaced heading's words
     stay apart) and its pages apart (_PAGE); a Word file gives its lines in order and the lines of its text boxes once.
-    A table, in a Word file or ruled in a PDF, gives each of its rows as one line (_table_lines). A file is read as
+    A table, in a Word file or ruled in a PDF, gives each of its rows as one line (_table_lines). Every web link of
+    the file is read: a word that stands for its link ('Verify', 'Link', 'Show credential') is its address, and other
+    linked text (a certification's name) keeps its words, its address at the end of its line ('Name | Issuer | 2024 |
+    https://...'), or of its table's row (resume_parser.certificate_link_text, linked_page). A file is read as
     what it holds when its name says otherwise: a PDF whatever its name ('certificate', 'Download'), a Word file named
     as text or with no extension ('list.txt'). A file named as text that holds no text (a picture renamed
     'badge.txt') gets the type note, never its bytes as lines. ValueError with the file's note when it cannot be read;
@@ -131,7 +142,7 @@ def certificate_text(data: bytes, filename: str) -> str:
         raise ValueError(TYPE_NOTE)
     try:
         if kind == "pdf":
-            text = pdf_text(data, page_text=_page_text, separator=_PAGE)
+            text = pdf_text(data, page_text=_page_text, separator=_PAGE, certificate=True)
         elif kind == "docx":
             with zipfile.ZipFile(io.BytesIO(data)) as archive:  # checked before python-docx reads it all
                 if sum(info.file_size for info in archive.infolist()) > MAX_WORD_UNZIPPED:
@@ -157,10 +168,10 @@ def certificate_text(data: bytes, filename: str) -> str:
 
 def _docx_text(doc) -> str:
     """A Word file's lines, read only until there is more than the MAX_CHARS characters kept: a crafted file can hold
-    600,000 lines, and reading them all took 16 seconds."""
+    600,000 lines, and reading them all took 16 seconds. Its first MAX_WORD_LINKS links are read (LinkBudget)."""
     lines: list[str] = []
     size = 0
-    for line in _docx_lines(doc):
+    for line in _docx_lines(doc, LinkBudget(MAX_WORD_LINKS)):
         lines.append(line)
         size += len(line) + 1
         if size > 2 * MAX_CHARS or len(lines) >= MAX_WORD_LINES:
@@ -168,12 +179,12 @@ def _docx_text(doc) -> str:
     return "\n".join(lines)
 
 
-def _docx_lines(doc) -> Iterator[str]:
+def _docx_lines(doc, budget: LinkBudget) -> Iterator[str]:
     left = 2 * MAX_CHARS  # characters of table cells read, in all the tables: more than is kept
     for block in doc.iter_inner_content():
         if isinstance(block, Table):
             rows = []
-            for cells in islice(_table_rows(block), MAX_LIST_LINES):
+            for cells in islice(_table_rows(block, budget), MAX_LIST_LINES):
                 rows.append([])
                 for cell in cells:  # a crafted cell can hold megabytes, and _table_lines reads each cell whole
                     rows[-1].append(cell[:max(left, 0)])
@@ -182,21 +193,49 @@ def _docx_lines(doc) -> Iterator[str]:
                     break
             yield from _table_lines(rows)
         else:
-            yield linked_text(block)  # a word that stands for its link ('Verify') read as the address
-            yield from _text_box_lines(block)
+            yield _linked_line(block, budget)  # each web link read: a word that stands for it as the address
+            yield from _text_box_lines(block, budget)
 
 
-def _table_rows(table: Table) -> Iterator[list[str]]:
+def _linked_line(paragraph: Paragraph, budget: LinkBudget) -> str:
+    """A Word paragraph of a certificate file, each web link read (resume_parser.certificate_link_text): a word that
+    stands for its link ('Verify', 'Link') as its address, and the address of other linked text (a certification's
+    name) at the end of its line (_lined)."""
+    return _lined(*certificate_link_text(paragraph, budget))
+
+
+def _lined(text: str, links: list[tuple[int, str]]) -> str:
+    """The text with each linked text's address at the end of the line where its words end, after ' | ', as the box
+    writes a link: the first one of each line, and none on a line that shows a link the box keeps (take_link), which
+    stays its link."""
+    if not links:
+        return text
+    lines = text.split("\n")
+    starts = list(accumulate((len(line) + 1 for line in lines[:-1]), initial=0))
+    done: set[int] = set()
+    for end, address in links:
+        index = bisect_right(starts, max(end - 1, 0)) - 1
+        if index not in done and not certification_url(take_link(lines[index])[0]):
+            lines[index] = f"{lines[index].rstrip()} | {address}"
+        done.add(index)
+    return "\n".join(lines)
+
+
+def _table_rows(table: Table, budget: LinkBudget | None = None) -> Iterator[list[str]]:
     """Each row of a Word table as the text of its cells, as python-docx's row.cells and cell.text give them: a cell
     merged across columns comes once, and a cell merged down from the row above gives that cell's text ('Amazon Web
     Services' on each row it spans). Read here in one pass, because row.cells looks for the cell above again for each
     merged cell (a crafted 38 KB file took 90 seconds) and gives a cell once for each column it spans (a crafted span
-    of 20 million columns took 300 MB)."""
+    of 20 million columns took 300 MB). Each web link is read (_linked): a word that stands for its link is its
+    address in its cell, and the address of other linked text (a clickable name) is one more cell at the end of its
+    row, which _table_lines reads as the row's link, unless a cell of the row shows one; a cell merged down gives it
+    to its first row only."""
+    budget = budget or LinkBudget(MAX_WORD_LINKS)
     above: dict = {}  # the row above: the column where each of its cells starts -> the cell whose text it shows
-    texts: dict = {}  # each cell's text, read once however many rows it spans
+    texts: dict = {}  # each cell's text and its linked text's addresses, read once however many rows it spans
     for tr in table._tbl.tr_lst:
         here: dict = {}
-        cells, seen, column = [], set(), tr.grid_before
+        cells, seen, column, links = [], set(), tr.grid_before, []
         for tc in tr.tc_lst[:MAX_WORD_COLUMNS]:
             if tc.vMerge == "continue":  # merged down: the cell above it holds the text
                 if column not in above:
@@ -208,29 +247,36 @@ def _table_rows(table: Table) -> Iterator[list[str]]:
             if shown not in seen:
                 seen.add(shown)
                 if shown not in texts:
-                    texts[shown] = "\n".join(_linked(p, table) for p in shown.p_lst[:MAX_WORD_LINES])
-                cells.append(texts[shown])
+                    read = [_linked(p, table, budget) for p in shown.p_lst[:MAX_WORD_LINES]]
+                    texts[shown] = ("\n".join(text for text, _links in read),
+                                    [address for _text, found in read for _end, address in found])
+                cells.append(texts[shown][0])
+                if shown is tc:
+                    links += texts[shown][1]
             column += tc.grid_span
         above = here
+        if links and not any(len(cell) <= MAX_LINK_CELL and _cell_link(cell)[0] for cell in cells):
+            cells.append(links[0])
         yield cells
 
 
-def _linked(p, parent) -> str:
-    """A paragraph's text in a table's cell (`p`, the paragraph's element, in `parent`, the table) as python-docx gives
-    it, a word that stands for its link ('Verify') read as the address (linked_text), as in the file's paragraphs."""
-    return linked_text(Paragraph(p, parent)) if p.xpath("./w:hyperlink") else p.text
+def _linked(p, parent, budget: LinkBudget) -> tuple[str, list[tuple[int, str]]]:
+    """A paragraph in a table's cell (`p`, the paragraph's element, in `parent`, the table): its text as python-docx
+    gives it, each word that stands for its link read as the address, and the addresses of its other linked text
+    (resume_parser.certificate_link_text), as in the file's paragraphs."""
+    return certificate_link_text(Paragraph(p, parent), budget)
 
 
-def _text_box_lines(paragraph: Paragraph) -> Iterator[str]:
+def _text_box_lines(paragraph: Paragraph, budget: LinkBudget) -> Iterator[str]:
     """The lines in a Word paragraph's text boxes (a certificate made in Word often puts its text in them). Word writes
-    each box twice, the second copy for old readers (inside mc:Fallback): that copy is left out. A line with a
-    hyperlink reads a word that stands for its link ('Verify') as the address (linked_text)."""
+    each box twice, the second copy for old readers (inside mc:Fallback): that copy is left out. A line with a web
+    link reads it as the file's paragraphs do (_linked_line)."""
     for box in paragraph._p.iter(qn("w:txbxContent")):
         if any(parent.tag == _MC_FALLBACK for parent in box.iterancestors()):
             continue
         for line in box.iter(qn("w:p")):
-            if line.xpath("./w:hyperlink"):
-                yield linked_text(Paragraph(line, paragraph))
+            if has_web_link(line):
+                yield _linked_line(Paragraph(line, paragraph), budget)
             else:
                 yield "".join(node.text or "" for node in line.iter(qn("w:t")))
 
@@ -334,20 +380,26 @@ def _table_lines(rows: list[list[str | None]]) -> list[str]:
     """A table's rows as lines in the box's own format ('AWS Certified Developer – Associate | Amazon Web Services |
     Mar 2024 - Mar 2027'), one for each row ("" for its header row and an empty one). A header row says which column
     is which (_columns). Without one, a row's first words are its name, its next ones its issuer (never an exam's
-    code: 'SAA-C03'), its first date the date earned and a second one the date it expires. A cell that is a link the
-    box keeps (certification_url) is the row's link, with a header or without. A number ('1.'), 'N/A' and 'No
-    expiration' are no value. Rows past MAX_LIST_LINES are not read (a list is read up to there)."""
+    code: 'SAA-C03'), its first date the date earned and a second one the date it expires. The first link a cell gives
+    is the row's link, with a header or without (_cell_link: the cell, maybe after its label, or the end of its words,
+    where a PDF's clickable name puts its address). A number ('1.'), 'N/A' and 'No expiration' are no value. Rows
+    past MAX_LIST_LINES are not read (a list is read up to there)."""
     cells = [["" if _NO_VALUE.fullmatch(text) else text for text in (" ".join((cell or "").split()) for cell in row)]
              for row in rows[:MAX_LIST_LINES]]
     columns = _columns(cells[0]) if cells else None
     lines = [""] if columns else []
     for row in cells[1:] if columns else cells:
-        url = next((cell for cell in row if certification_url(cell)), "")
+        url = ""
+        for index, cell in enumerate(row):
+            link, rest = _cell_link(cell)
+            if link:
+                url = url or link
+                row[index] = "" if _NO_VALUE.fullmatch(rest) else rest
         if columns:
             pick = {kind: row[index] for kind, index in columns.items() if index < len(row)}
             name, issuer, year, expires = (pick.get(kind, "") for kind in ("name", "issuer", "year", "expires"))
         else:
-            kept = [cell for cell in row if cell and not _ROW_NUMBER.fullmatch(cell) and cell != url]
+            kept = [cell for cell in row if cell and not _ROW_NUMBER.fullmatch(cell)]
             dates = [cell for cell in kept if _cell_of_dates(cell)]
             words = [cell for cell in kept if cell not in dates]
             name = words[0] if words else ""
@@ -356,6 +408,15 @@ def _table_lines(rows: list[list[str | None]]) -> list[str]:
         cert = Certification(name=name, issuer=issuer, year=year, expires=expires, url=url)
         lines.append(box_line(cert) if name else "")
     return lines
+
+
+def _cell_link(cell: str) -> tuple[str, str]:
+    """(the link a table's cell gives, as the box keeps it (certification_url): the whole cell, maybe after its label
+    ('Verify: https://...'), or at the end of the cell's words (a PDF table's clickable name: linked_page adds its
+    address after the last letter of its row); "" for none, and the cell without it)."""
+    link, rest = take_link(cell)
+    url = certification_url(link)
+    return (url, " ".join(rest.split())) if url else ("", cell)
 
 
 # ------------------------------------------------------------------ dates
@@ -926,13 +987,30 @@ def _check_link(lines: list[str]) -> str:
 
 def _certificate(lines: list[str], names: list[str]) -> list[Certification]:
     """One certificate's certification: its credential's or course's name, the issuer it names, its dates by their
-    labels and the link it prints to check it (_check_link). [] when no name is sure."""
-    name = _certificate_name(lines, names)
+    labels and the link it prints to check it (_check_link), else the link at the end of its name's line (a clickable
+    name: _name_link). Its lines are read without a link at their end (_unlinked), as without one. [] when no name is
+    sure."""
+    plain = [_unlinked(line) for line in lines]
+    name = _certificate_name(plain, names)
     if not name:
         return []
-    issued, expires = _certificate_dates(lines)
-    return [Certification(name=name, issuer=_issuer(lines, name, names), year=issued, expires=expires,
-                          url=_check_link(lines))]
+    issued, expires = _certificate_dates(plain)
+    return [Certification(name=name, issuer=_issuer(plain, name, names), year=issued, expires=expires,
+                          url=_check_link(lines) or _name_link(lines, name))]
+
+
+def _name_link(lines: list[str], name: str) -> str:
+    """The link (as the box keeps it) that a certificate's line ends with when that line holds its name, or ends the
+    name (a long name that goes on to it): a clickable name's address, which certificate_text adds at the end of its
+    line; "" for none."""
+    want = _letters(name)
+    for line in lines:
+        link, rest = take_link(line)
+        have = _letters(rest)
+        url = certification_url(link) if have and (want in have or want.endswith(have)) else ""
+        if url:
+            return url
+    return ""
 
 
 def _person_like(text: str) -> bool:
@@ -1006,12 +1084,32 @@ def _dates_cell(cell: str) -> bool:
                 or CERT_DATE_RE.fullmatch(f" {cell}"))
 
 
-def _tab_stop_row(line: str) -> str:
+_LAST_LINK = re.compile(r"\s[|·]\s+(\S+)\s*$")  # ' | https://...' at the end of a line
+
+
+def _tab_stop_row(line: str, header: bool = False) -> str:
     """A row whose dates sit on a tab stop after the rest ('Name · Issuer<TAB>Mar 2024 – Mar 2027', as the app's own
     Word resume and many others write it; '•<TAB>Name, Issuer<TAB>2022' pasted from Word), with a gap of three spaces
-    before its dates instead, as the list reader reads one. A row of more cells keeps them, its range of dates in two
-    cells ('Name<TAB>Issuer<TAB>Mar 2024<TAB>Mar 2027'), as a table's row is read. Any other line as it is: a table's
-    row ('Name<TAB>Issuer', 'Name<TAB>SAA-C03') is read by its cells, so its second cell is never added to the name."""
+    before its dates instead, as the list reader reads one (_tab_cells). A link after the row's last cell (' |
+    https://...', where certificate_text puts a clickable name's address) is read apart: it ends the row so read
+    ('Name · Issuer   Mar 2024 – Mar 2027 | https://...'), or is one more cell of a row of cells, as it is under a
+    header row (`header`: then the row is read by its cells, as it is)."""
+    if "\t" not in line:
+        return line
+    end = _LAST_LINK.search(line)
+    link = end.group(1) if end and certification_url(end.group(1)) else ""
+    row = line[:end.start()] if link else line
+    if not header:
+        row = _tab_cells(row)
+    if not link:
+        return row
+    return f"{row}\t{link}" if "\t" in row else f"{row} | {link}"
+
+
+def _tab_cells(line: str) -> str:
+    """_tab_stop_row of a row without its link. A row of more cells keeps them, its range of dates in two cells
+    ('Name<TAB>Issuer<TAB>Mar 2024<TAB>Mar 2027'), as a table's row is read. Any other line as it is: a table's row
+    ('Name<TAB>Issuer', 'Name<TAB>SAA-C03') is read by its cells, so its second cell is never added to the name."""
     if "\t" not in line:
         return line
     cells = [cell.strip() for cell in line.split("\t")]
@@ -1030,7 +1128,7 @@ def _with_issuer(joined: list[str], issuer: str) -> bool:
     row as the box writes one ('Microsoft Certified: Azure Fundamentals | Microsoft'). False when no row above can
     take it: none, or one that has its own issuer."""
     at = len(joined) - 1
-    if at > 0 and _DATE.search(joined[at]) and not _parse_certifications([joined[at]]):
+    if at > 0 and _DATE.search(_unlinked(joined[at])) and not _parse_certifications([joined[at]]):
         at -= 1  # over the row's dates
     above = _parse_certifications([joined[at]]) if at >= 0 and issuer else []
     if not above or above[0].issuer:
@@ -1040,6 +1138,21 @@ def _with_issuer(joined: list[str], issuer: str) -> bool:
     joined[at] = box_line(Certification(name=above[0].name, issuer=issuer, year=above[0].year,
                                         expires=above[0].expires, url=above[0].url))
     return True
+
+
+def _link_alone(line: str) -> str | None:
+    """The link of a list's line that is only a link, maybe after its label ('https://...', 'Verify: https://...',
+    'Credential URL: credly.com/...'), as the box keeps it (certification_url: "" for one it does not keep); None for
+    any other line."""
+    link, rest = take_link(_LIST_MARK.sub("", line))
+    return None if not link or rest.strip() else certification_url(link)
+
+
+def _unlinked(line: str) -> str:
+    """A line without the link the box keeps from it (take_link: at its end, maybe before its dates), when it has other
+    words: the line as the readers look at it apart from its link (is it a name, an issuer, a row with dates?)."""
+    link, rest = take_link(line)
+    return rest if rest.strip() and certification_url(link) else line
 
 
 def _number_line(text: str) -> bool:
@@ -1072,45 +1185,73 @@ def _listed(lines: list[str]) -> list[Certification]:
     name alone under a name is that one's issuer ('The Linux Foundation' under 'Certified Kubernetes Administrator'),
     which the list reader would take for a certification of its own, and so is one after 'Issued by' (_with_issuer),
     which it would drop as LinkedIn's dates line. A name that starts as LinkedIn's dates line does is left out
-    (_NAME_AFTER_ISSUED). A credential's number or link is left out, as the list reader leaves out LinkedIn's
-    'Credential ID' line: between a name and its dates ('Certification number: 7E4F2A-1B9C3D' over 'Earned on: Mar
-    2024', as Microsoft Learn's transcript lists them) it would take the dates. A tab before a row's dates only puts
-    them on the right (_tab_stop_row), unless a header row names the table's columns."""
+    (_NAME_AFTER_ISSUED). A credential's number is left out, as the list reader leaves out LinkedIn's 'Credential ID'
+    line: between a name and its dates ('Certification number: 7E4F2A-1B9C3D' over 'Earned on: Mar 2024', as Microsoft
+    Learn's transcript lists them) it would take the dates. A link alone on a line, maybe after its label
+    ('https://...', 'Verify: https://...', 'Credential URL: ...'; _link_alone), is the link of the certification above
+    it, also under the lines LinkedIn puts under a name, which keep their dates (_parsed); a second link for one
+    certification and a link with no certification above are left out. The lines above a line are looked at without
+    their own links (_unlinked), so a link changes nothing else. A tab before a row's dates only puts them on the right
+    (_tab_stop_row), unless a header row names the table's columns."""
     lines = [_as_dates_line(line) for line in lines[:MAX_LIST_LINES]]
-    if not any(_table_header(line.split("\t")) for line in lines if "\t" in line):
-        lines = [_tab_stop_row(line) for line in lines]
+    header = any(_table_header(line.split("\t")) for line in lines if "\t" in line)
+    lines = [_tab_stop_row(line, header) for line in lines]
     if any("\t" in line for line in lines):
         return read_certification_list("\n".join(lines))
     joined: list[str] = []
+    under: dict[int, list[str]] = {}  # the links alone on the lines under joined[index]
     read: list[Certification] = []
     for line in (_LEAD_NUMBER.sub("", line) for line in lines if line.lower().rstrip(":") not in _HEADER_CELLS):
+        alone = _link_alone(line)
         parts = re.split(r"\s[|·]\s", line)
-        if any(_number_line(part) for part in parts):  # its dates stay ('Certificate ID: 1234567 · Issued Mar 2024')
-            # ... and so does a link that ends a row after its other fields (and maybe before its dates), which
-            # the list reader keeps as the row's link ('Name | Issuer | 2024 | https://www.credly.com/badges/...')
+        if alone is None and any(_number_line(part) for part in parts):  # its dates stay ('Certificate ID: 1234567 ·
+            # Issued Mar 2024'), and so does a link that ends a row after its other fields (and maybe before its
+            # dates), which the list reader keeps as the row's link ('Name | Issuer | 2024 | https://...')
             line = " · ".join(part for index, part in enumerate(parts)
                               if not _number_line(part) or index and index == len(parts) - 1 and _row_link(part))
             if not line:
                 continue
+            alone = _link_alone(line)
+        if alone is not None:  # a link alone: the link of the certification above ("" for one the box refuses)
+            if alone and joined:
+                under.setdefault(len(joined) - 1, []).append(alone)
+            continue
         bare = _LIST_MARK.sub("", line)
         by = _ISSUED_BY.match(bare)
         if by and _with_issuer(joined, bare[by.end():]):
             continue
         if _NAME_AFTER_ISSUED.match(bare):
             continue
-        if (joined and _known_alone(line) and not _known_alone(joined[-1]) and not _DATE.search(joined[-1])
-                and not re.search(r"\s[|·]\s|,", joined[-1])):  # not under a row that has its issuer or dates
+        last = _unlinked(joined[-1]) if joined else ""
+        if (joined and _known_alone(line) and not _known_alone(last) and not _DATE.search(last)
+                and not re.search(r"\s[|·]\s|,", last)):  # not under a row that has its issuer or dates
             joined[-1] = f"{joined[-1]} | {line}"
         else:
-            if (len(joined) >= 2 and _ISSUED_LINE.match(line) and _DATE.search(line) and _dates_line(joined[-2])
-                    and not re.search(r"\s[|·]\s|,", joined[-1]) and not _DATE.search(joined[-1])
-                    and not _CREDENTIAL_LINE.search(joined[-1]) and not _known_alone(joined[-1])):
+            if (len(joined) >= 2 and _ISSUED_LINE.match(line) and _DATE.search(line)
+                    and _dates_line(_unlinked(joined[-2])) and not re.search(r"\s[|·]\s|,", last)
+                    and not _DATE.search(last) and not _CREDENTIAL_LINE.search(last) and not _known_alone(last)):
                 # a name under the dates of the one above ('PMP' under 'Issued Mar 2024'), never that one's issuer as
                 # the list reader guesses for LinkedIn's 'name / issuer / Issued ...': the lines above it are read apart
-                read += _parse_certifications(joined[:-1])
+                read += _parsed(joined[:-1], under)
+                under = {0: under[len(joined) - 1]} if len(joined) - 1 in under else {}
                 del joined[:-1]
             joined.append(line)
-    return read + _parse_certifications(joined)
+    return read + _parsed(joined, under)
+
+
+def _parsed(lines: list[str], under: dict[int, list[str]]) -> list[Certification]:
+    """_parse_certifications of a list's lines, with each link that was alone under a line put back under it, after
+    the LinkedIn dates lines that follow that line ('Issued ... · Expires ...'): a link under a name, or under the
+    issuer line that then joins that name, goes to that certification, whose dates stay its own."""
+    out: list[str] = []
+    waiting: list[str] = []
+    for index, line in enumerate(lines):
+        if waiting and not _dates_line(line):
+            out += waiting
+            waiting = []
+        out.append(line)
+        waiting += under.get(index, [])
+    return _parse_certifications(out + waiting)
 
 
 def _credential_like(cert: Certification) -> bool:
@@ -1219,14 +1360,28 @@ class _Seen:
 
 
 def _tidied(rows: list[Certification], names: list[str]) -> list[Certification]:
+    """The rows as the box will hold them (_tidy), each certification once, and each link given to the first row that
+    has it only (one certification for one link: two names a file links to one address are not one)."""
     kept: list[Certification] = []
     seen = _Seen()
+    links: set[str] = set()
     for row in rows:
         tidy = _tidy(row, names)
         if tidy is not None and not seen.has(tidy.name):
-            kept.append(tidy)
+            kept.append(_once(tidy, links))
             seen.add(tidy.name)
     return kept
+
+
+def _once(cert: Certification, links: set[str]) -> Certification:
+    """The certification without its link when an earlier one has that link (`links`: the addresses given, web_link),
+    else as it is, its link added to `links`."""
+    address = web_link(cert.url) if cert.url else ""
+    if address in links:
+        return cert.model_copy(update={"url": ""})
+    if address:
+        links.add(address)
+    return cert
 
 
 def _lines(text: str) -> list[list[str]]:
@@ -1242,23 +1397,26 @@ def read_certificate_text(text: str, person: str = "") -> list[Certification]:
     certificate gives one: its credential's or course's name, its issuer and its dates by their labels; a PDF of
     several certificates, one for each page. Any other text is a list: each line that reads as a certification ('Name
     | Issuer | Mar 2024', LinkedIn's lines, a table's rows), as the box reads pasted ones. Nothing that is the person's
-    name, a credential's number, a web address or a sentence of the certificate is ever a certification."""
+    name, a credential's number, a web address or a sentence of the certificate is ever a certification. One link goes
+    to one certification (_tidied)."""
     pages = _lines(text)
     lines = [line for page in pages for line in page]
     if not lines:
         return []
-    names = _people(lines, person)
+    plain_pages = [[_unlinked(line) for line in page] for page in pages]  # what kind of text: told without links
+    plain = [line for page in plain_pages for line in page]
+    names = _people(plain, person)
     _head, sections = _split_sections(lines)
     resume = bool(sections["experience"]) or bool(sections["education"] and (_EMAIL.search(text)
                                                                               or PHONE_RE.search(text)))
-    certificate = _certificate_like(lines)
+    certificate = _certificate_like(plain)
     if resume or (sections["certifications"] and not certificate):
         rows = _listed(sections["certifications"])
     elif certificate:
-        groups = [page for page in pages if _certificate_like(page)]
+        groups = [(page, bare) for page, bare in zip(pages, plain_pages) if _certificate_like(bare)]
         rows = []
-        for group in groups if len(groups) > 1 else [lines]:
-            if not any(_SENTENCE_MARK.search(line) for line in group) and len(_credential_lines(group, names)) > 1:
+        for group, bare in groups if len(groups) > 1 else [(lines, plain)]:
+            if not any(_SENTENCE_MARK.search(line) for line in bare) and len(_credential_lines(bare, names)) > 1:
                 rows += _list_of(group)  # dates under several names: a list ('Issue Date: ...' under each)
             else:
                 rows += _certificate(group, names)
@@ -1442,14 +1600,17 @@ async def read_certificate_files(router: Router, db: Database, files: list[tuple
     """Read uploaded certificate files together (one model call for each, all at once; the files' texts are taken out
     one at a time, as a resume upload reads one), for the Certifications box: `files` are (name, content), None for one
     not read (past MAX_CERTIFICATE_FILES); `model_id` is the Base-resume reader's model (None: the rules). Returns the
-    lines to add to the box (one already in `box_text`, or in an earlier file, is not added again), their rows, a note
-    for each file that gave none (plain words; the admin also reads why the rules read one instead of the model), the
-    status line, and the reader ('' for a user: no model is named to them). Nothing is saved."""
+    lines to add to the box (one already in `box_text`, or in an earlier file, is not added again; a link the box or an
+    earlier line has is not given again: _once), their rows, a note for each file that gave none (plain words; the
+    admin also reads why the rules read one instead of the model), the status line, and the reader ('' for a user: no
+    model is named to them). Nothing is saved."""
     reading = asyncio.Lock()
     reads = await asyncio.gather(*(_read_safely(router, db, name, data, model_id, user_id=user_id, person=person,
                                                 reading=reading) for name, data in files))
     box_lines = box_text[:MAX_BOX_CHARS].replace("\r", "").splitlines()[:MAX_BOX_LINES]
-    existing = _Seen(await asyncio.to_thread(read_certification_list, "\n".join(box_lines)))
+    in_box = await asyncio.to_thread(read_certification_list, "\n".join(box_lines))
+    existing = _Seen(in_box)
+    links = {web_link(cert.url) for cert in in_box if cert.url}
     seen = _Seen()
     found: list[Certification] = []
     added: list[Certification] = []
@@ -1472,7 +1633,7 @@ async def read_certificate_files(router: Router, db: Database, files: list[tuple
             seen.add(cert.name)
             found.append(cert)
             if not existing.has(cert.name):
-                added.append(cert)
+                added.append(_once(cert, links))
                 new += 1
         if not new:
             notes.append(f"{read.name}: {ALREADY_NOTE}")

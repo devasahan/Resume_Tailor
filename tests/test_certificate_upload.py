@@ -650,7 +650,8 @@ def test_the_rules_never_take_the_persons_name_a_number_a_link_or_a_sentence(cli
 
 def test_a_link_or_its_label_is_never_a_name_and_a_name_like_one_still_is(client):
     """A short link with no .com ('ude.my/UC-...', 'aka.ms/...') and a link's label ('Certificate url:') are never a
-    certification's name: not on a certificate, not in a list. Names with '.js/' or the word 'Link' still are."""
+    certification's name: not on a certificate, not in a list. Names with '.js/' or the word 'Link' still are. In a
+    list, the first link alone under a name (maybe after its label) is that one's link; a second one is left out."""
     from app.parsing.certificates import _name_ok
 
     for text in ("Certificate url: ude.my/UC-1a2b3c4d-5e6f", "ude.my/UC-1a2b3c4d-5e6f", "aka.ms/learn-share",
@@ -665,7 +666,7 @@ def test_a_link_or_its_label_is_never_a_name_and_a_name_like_one_still_is(client
               b"Certificate url: ude.my/UC-1a2b3c4d\nude.my/UC-1a2b3c4d-5e6f\n"
               b"Certified Kubernetes Administrator (CKA) | Jan 2023\n")
     listed = answer(client, taylor(client), [("list.txt", pasted)])
-    assert listed["lines"] == ["Python Developer Bootcamp: Zero to Job Ready | Udemy | Mar 2024",
+    assert listed["lines"] == ["Python Developer Bootcamp: Zero to Job Ready | Udemy | Mar 2024 | ude.my/UC-1a2b3c4d",
                                "Certified Kubernetes Administrator (CKA) | Jan 2023"]
 
 
@@ -698,22 +699,24 @@ def test_a_transcript_or_a_list_with_a_number_under_each_name_keeps_each_ones_da
     "https://www.credly.com/badges/1a2b3c4d", "9QX7B2KLD1E4", "Certificate ID: 1234567 · Issued Jan 2023",
     pytest.param("", id="no number line")])
 def test_a_number_or_link_under_a_name_never_takes_its_dates(number):
-    """A list's line that only gives a credential's number or link is left out, as LinkedIn's 'Credential ID' line
-    is: the dates under it are the name's above. A short name without a credential word under the dates of the one
-    before it ('PMP') is a certification of its own, never that one's issuer."""
+    """A list's line that only gives a credential's number is left out, as LinkedIn's 'Credential ID' line is, and
+    one that only gives a link is the link of the name above: the dates under it are the name's above. A short name
+    without a credential word under the dates of the one before it ('PMP') is a certification of its own, never that
+    one's issuer."""
     from app.parsing.certificates import box_line, read_certificate_text
 
+    link = f" | {number}" if number.startswith("https://") else ""  # the link alone under the name: that one's
     text = ("AWS Certified Developer – Associate\nIssued: Mar 2024\n"
             f"PMP\n{number}\nIssued: Jan 2023\nExpires: Jan 2026\n"
             "Certified Kubernetes Administrator (CKA)\nCertificate ID: LF-abc123xyz9\nIssued: Feb 2022\n")
     assert [box_line(cert) for cert in read_certificate_text(text, "Taylor Quinn")] == [
-        "AWS Certified Developer – Associate | Mar 2024", "PMP | Jan 2023 - Jan 2026",
+        "AWS Certified Developer – Associate | Mar 2024", f"PMP | Jan 2023 - Jan 2026{link}",
         "Certified Kubernetes Administrator (CKA) | Feb 2022"]
     # an issuer's line between the name and the number is the name's issuer, never a certification with the dates
     issuer = (f"Certified Kubernetes Administrator (CKA)\nContoso Academy\n{number}\nIssued: Jan 2023\n"
               "Fabrikam Certified Data Analyst\nIssued: Mar 2024\n")
     assert [box_line(cert) for cert in read_certificate_text(issuer, "Taylor Quinn")] == [
-        "Certified Kubernetes Administrator (CKA) | Contoso Academy | Jan 2023",
+        f"Certified Kubernetes Administrator (CKA) | Contoso Academy | Jan 2023{link}",
         "Fabrikam Certified Data Analyst | Mar 2024"]
 
 
