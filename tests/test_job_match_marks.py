@@ -4,8 +4,11 @@ The review found: the post's people and documentation in the post's own words ("
 engineers") lost their mark at every mention; a term and a longer one holding it ("designers", "UX designers") were
 both listed for one place; the role the summary opens with ("Engineering Manager with 10+ years ...") was read as the
 post's people ("engineering managers"); two jobs at one employer were told apart only when both were marked; and the
-demo read "Kubernetes and Terraform are required, and MongoDB is a plus." as three nice-to-haves. Every person,
-employer and figure here is invented."""
+demo read "Kubernetes and Terraform are required, and MongoDB is a plus." as three nice-to-haves. A check of those
+fixes found three more: a sentence that opens with the post's people ("Engineering managers and ...") lost its mark
+under the headline "Engineering Manager"; a term a bullet names on its own beside a longer one ("React" beside "React
+Native") lost its mark; and the demo cut a plus list in brackets, after a plus heading or beside "requirements
+gathering" at its last ", and". Every person, employer and figure here is invented."""
 import asyncio
 from pathlib import Path
 
@@ -134,6 +137,50 @@ def test_a_singular_and_its_plural_both_stay():
         ("experience:0", ["product manager", "product managers"])]
 
 
+def longer_marks(must: list[str], bullets: list[str], language: str | None = None) -> dict[str, list[str]]:
+    """Plan A's marks by place (its text) for these must-haves alone, with hints that back none of them."""
+    analysis = TEAM.model_copy(update={"must_have_skills": must, "nice_to_have_skills": [], "keywords": []})
+    resume = resume_of(bullets=bullets, summary="Senior Software Engineer with 10+ years of experience.")
+    return {flag.text: flag.terms for flag in validate.posting_match_flags(resume, analysis, "I build web apps.",
+                                                                           language)}
+
+
+@pytest.mark.parametrize(("must", "bullet", "language", "terms"), [
+    # named on its own too: both are marked
+    (["React", "React Native"], "Built the React web app and the React Native mobile app for 40 clinics.", None,
+     ["React", "React Native"]),
+    (["AWS", "AWS Lambda"], "Moved the billing jobs to AWS and rewrote 12 of them as AWS Lambda functions.", None,
+     ["AWS", "AWS Lambda"]),
+    (["SQL", "SQL Server"], "Wrote SQL reports in Python and moved the SQL Server tables to PostgreSQL.", None,
+     ["SQL", "SQL Server"]),
+    (["Go-to-market"], "Built the Go-to-market analytics service in Go for 40 clinics.", "Go", ["Go-to-market", "Go"]),
+    (["designers", "UX designers"], "Built the intake app with UX designers and graphic designers for 40 clinics.",
+     None, ["designers", "UX designers"]),
+    # named only inside the longer term: that one alone
+    (["React", "React Native"], "Built the React Native mobile app for 40 clinics, cutting crashes from 41 to 6.", None,
+     ["React Native"]),
+    (["CI", "CI/CD"], "Set up CI/CD for the intake app, cutting release time from 14 to 6 days.", None, ["CI/CD"]),
+])
+def test_a_term_a_bullet_also_names_on_its_own_keeps_its_mark(must, bullet, language, terms):
+    """Only a mention inside the longer term is that term's: a bullet that also names the shorter one on its own
+    ('the React web app and the React Native mobile app', the language 'in Go' beside 'Go-to-market', 'graphic
+    designers' beside 'UX designers') is marked with both."""
+    assert longer_marks(must, [bullet, API_BULLET], language) == {bullet: terms}
+
+
+def test_a_term_named_only_inside_a_longer_one_is_marked_where_a_bullet_names_it_on_its_own():
+    """React only inside 'React Native' in the first bullet and on its own in the second: the first bullet is React
+    Native's, and React is marked where it is named on its own, so the box still lists it."""
+    native = "Built the React Native mobile app for 40 clinics, cutting crashes from 41 to 6."
+    web = "Rebuilt the React web pages for 12 leagues, cutting load time from 4 to 2 seconds."
+    assert longer_marks(["React", "React Native"], [native, web]) == {native: ["React Native"], web: ["React"]}
+    analysis = TEAM.model_copy(update={"must_have_skills": [*MUST, "React Native"], "nice_to_have_skills": [],
+                                       "keywords": []})
+    result = checked_with(analysis, hints="I build TypeScript and GraphQL apps on AWS.", bullets=[native, web],
+                          summary="Senior Software Engineer with 10+ years of experience.")
+    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": ["React", "React Native"]}]
+
+
 # ------------------------------------------------------------------ M4: the role the summary opens with
 EM_POST = ("Engineering Manager at Tailspin Sports. Lead two teams building our video platform. You will partner with "
            "other engineering managers and product managers, run hiring, and coach engineers. Requirements: 4+ years "
@@ -182,6 +229,18 @@ def test_a_later_mention_of_the_same_people_keeps_its_mark():
                                                        "terms": ["product managers", "engineering managers"]}
 
 
+def test_a_sentence_that_opens_with_the_posts_people_keeps_its_mark():
+    """Only the whole headline is the person's own role: a later sentence that opens with the post's people in the
+    plural ('Engineering managers and ...' under the headline 'Engineering Manager') is marked with both terms, and the
+    opening stays unmarked (Plan A: in Plan B the person's own job title backs 'engineering managers')."""
+    last = ("Engineering managers and product managers across 3 teams used its release plans, cutting slips from 9 "
+            "to 2.")
+    result = manager_checked("A", last)
+    assert summary_marks(result) == [(last, ["product managers", "engineering managers"])]
+    assert tailor.check_lists(result)["added"][-1] == {"where": "Summary",
+                                                       "terms": ["product managers", "engineering managers"]}
+
+
 # ------------------------------------------------------------------ M2: a promotion in the Check before you send box
 PROMOTED = [JOBS[0], ("Northwind Labs", "Software Engineer", "Jun 2019", "Feb 2022",
                       ["Wrote the order services in Python and PostgreSQL for 300 stores."]), JOBS[2]]
@@ -221,7 +280,8 @@ def test_a_job_the_resume_leaves_out_does_not_count():
 
 # ------------------------------------------------------------------ P2: the demo's required and plus parts
 KEYWORDS = ["Kubernetes", "Terraform", "MongoDB", "Go", "Kafka", "Python", "SQL", "dbt", "Airflow", "AWS", "GCP",
-            "Azure", "Docker"]
+            "Azure", "Docker", "TypeScript", "React", "Redis", "Spark", "Flink", "Django", "Flask", "FastAPI", "Helm",
+            "requirements gathering", "Jira", "Confluence", "Tableau", "Looker", "Power BI"]
 
 
 @pytest.mark.parametrize(("jd", "optional"), [
@@ -233,25 +293,61 @@ KEYWORDS = ["Kubernetes", "Terraform", "MongoDB", "Go", "Kafka", "Python", "SQL"
     ("Experience with AWS is preferred, and Docker and Kubernetes are required.", ["AWS"]),
     ("Experience with AWS, GCP, and Azure is a plus.", ["AWS", "GCP", "Azure"]),
     ("Familiarity with Docker, Kubernetes, and Terraform is preferred.", ["Kubernetes", "Terraform", "Docker"]),
+    # a plus heading or a bracket keeps its whole list, its last ', and' too
+    ("Must have: TypeScript, React, nice to have: MongoDB, Redis, and Kafka", ["MongoDB", "Kafka", "Redis"]),
+    ("Required: Python, SQL, preferred: Kafka, Spark, and Flink.", ["Kafka", "Spark", "Flink"]),
+    ("Requirements: 5+ years of Python (Django, Flask, and FastAPI a plus).", ["Django", "Flask", "FastAPI"]),
+    ("Requirements: AWS (Kubernetes, Helm, and Docker preferred).", ["Kubernetes", "Docker", "Helm"]),
+    # the work's own requirements are not what the post requires: the plus list stays whole
+    ("Experience with requirements gathering, Jira, and Confluence is a plus.",
+     ["requirements gathering", "Jira", "Confluence"]),
+    ("Experience turning business requirements into dashboards with Tableau, Looker, and Power BI is a plus.",
+     ["Tableau", "Looker", "Power BI"]),
+    ("Experience with Jira, Confluence, and writing requirements is a plus.", ["Jira", "Confluence"]),
+    # the post's own requirements still are
+    ("Requirements: Python and SQL, with Kafka a plus.", ["Kafka"]),
+    ("Key requirements include Python and SQL, with dbt a plus.", ["dbt"]),
+    ("The requirements are Python and SQL, with dbt a plus.", ["dbt"]),
+    ("The main requirement is Python, with Go a plus.", ["Go"]),
+    ("Python is a requirement, and Go is a plus.", ["Go"]),
 ])
 def test_the_demo_reads_the_required_and_the_plus_part_of_one_sentence(jd, optional):
     """A sentence that asks for some skills and takes others as a plus: only the plus part is optional. A list in a
-    plus sentence stays whole, its last ', and' too (demo model)."""
+    plus sentence stays whole, its last ', and' too, and so does one after a plus heading or in brackets; a sentence
+    about the work's requirements ('requirements gathering') asks for nothing outright (demo model)."""
     assert fake_client.preferred_only(f"Senior Software Engineer at Tailspin Sports. {jd}", KEYWORDS) == optional
+
+
+DEMO_POST = ("Senior Software Engineer at Tailspin Sports. Tailspin Sports builds video tools for sports teams and "
+             "leagues. You will build full-stack features in TypeScript and React on AWS and own CI/CD for the web "
+             "app. ")
+
+
+def demo_run(router, jd: str) -> TailorResult:
+    return asyncio.run(tailor.run_tailor(router, None, profile=taylor(), profile_id=None, jd=jd,
+                                         model_id="demo-concise", save=False))
 
 
 def test_the_demo_writes_in_the_required_skills_of_a_mixed_sentence(router):
     """A demo run: Kubernetes and Terraform, which the sentence requires, are written in; only MongoDB, the plus, is
     left out (the person's own work never names it), and the Check before you send box lists only it."""
-    post = ("Senior Software Engineer at Tailspin Sports. Tailspin Sports builds video tools for sports teams and "
-            "leagues. You will build full-stack features in TypeScript and React on AWS and own CI/CD for the web "
-            "app. Kubernetes and Terraform are required, and MongoDB is a plus.")
-    result = asyncio.run(tailor.run_tailor(router, None, profile=taylor(), profile_id=None, jd=post,
-                                           model_id="demo-concise", save=False))
+    result = demo_run(router, DEMO_POST + "Kubernetes and Terraform are required, and MongoDB is a plus.")
     written = str(result.resume.model_dump(exclude={"profile"}))
     assert "Kubernetes" in written and "Terraform" in written and "MongoDB" not in written
     assert result.analysis.nice_to_have_skills[0] == "MongoDB" and "Kubernetes" in result.analysis.must_have_skills
     assert main.public_run(result)["check"]["missing"] == ["MongoDB"]
+
+
+@pytest.mark.parametrize("plus", ["Requirements: TypeScript and React (Kubernetes, Terraform, and MongoDB preferred).",
+                                  "Must have: TypeScript, React, nice to have: Kubernetes, Terraform, and MongoDB"])
+def test_the_demo_leaves_out_a_whole_plus_list(router, plus):
+    """A demo run: a plus list in brackets or after a plus heading is a plus to its last item, so none of it is written
+    in (the person's own work never names it), and the box lists all three."""
+    result = demo_run(router, DEMO_POST + plus)
+    written = str(result.resume.model_dump(exclude={"profile"}))
+    assert not any(term in written for term in ("Kubernetes", "Terraform", "MongoDB"))
+    assert result.analysis.nice_to_have_skills == ["Kubernetes", "Terraform", "MongoDB"]
+    assert main.public_run(result)["check"]["missing"] == ["Kubernetes", "Terraform", "MongoDB"]
 
 
 # ------------------------------------------------------------------ the README, in plain words

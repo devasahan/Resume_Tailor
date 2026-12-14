@@ -4169,17 +4169,19 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
     up: the app writes those in to match the posting, so the user should confirm them. The first place each term
     appears is flagged, most recent employer first, then the summary; the post's people and documentation
     (_PEOPLE_OR_DOCS) at each place, so a second mention is marked too, but never in the role a summary sentence opens
-    with when that is the headline ('Engineering Manager with 10+ years ...' is the person, not the post's
-    'engineering managers'). `language`: the programming language the current job names by the owner's rule
-    (rule_language: the post's, or the usual one when the post names none), flagged the same way, a must-have or not:
-    the current job names it even when the person never listed it (prompt v39); the hints back it as they back any
-    term, or by any of its names ('Golang' backs Go, 'the Go gateway' too). Each flag's `terms` are the terms it names
-    (prompt v54: the Tailor page's "Check before you send" list), the people the post asks the engineer to work with
-    and its documentation too, in the prompt's words or the post's own ('QA engineers', 'technical documentation'),
-    once step 1 lists them as must-haves, or the analysis lists them only as keywords or nice-to-haves
-    (_PEOPLE_OR_DOCS); a term that a longer one at the same place holds ('designers' in 'UX designers') is named as
-    that one. Every place is kept, with no cap: a cap would cut the summary, read last, and Plan B
-    (tailor.posting_flags) keeps only the summary's; the page's list has its own limit (tailor.CHECK_ADDED)."""
+    with when that is the whole headline ('Engineering Manager with 10+ years ...' is the person, not the post's
+    'engineering managers'; 'Engineering managers and product managers ...' names the post's). A mention inside a
+    longer term of the post is that term's ('designers' in 'UX designers', 'React' in 'React Native'; read one way
+    only, so a singular and its plural both count): a term appears where it is named on its own ('the React web app
+    and the React Native app' names both). `language`: the programming language the current job names by the owner's
+    rule (rule_language: the post's, or the usual one when the post names none), flagged the same way, a must-have or
+    not: the current job names it even when the person never listed it (prompt v39); the hints back it as they back
+    any term, or by any of its names ('Golang' backs Go, 'the Go gateway' too). Each flag's `terms` are the terms it
+    names (prompt v54: the Tailor page's "Check before you send" list), the people the post asks the engineer to work
+    with and its documentation too, in the prompt's words or the post's own ('QA engineers', 'technical
+    documentation'), once step 1 lists them as must-haves, or the analysis lists them only as keywords or
+    nice-to-haves (_PEOPLE_OR_DOCS). Every place is kept, with no cap: a cap would cut the summary, read last, and
+    Plan B (tailor.posting_flags) keeps only the summary's; the page's list has its own limit (tailor.CHECK_ADDED)."""
     places: list[tuple[str, str]] = [
         (f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets
     ]
@@ -4195,18 +4197,24 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
         if mentions(hints, term) or (named and languages.names(hints, language)):
             continue
         every = bool(_PEOPLE_OR_DOCS.search(term.strip()))  # the post's people and documentation: each mention
+        # the post's longer terms that hold this one ('UX designers' holds 'designers'; read one way only, so a singular
+        # and its plural, each holding the other, both count): a mention inside one of them is that term's
+        own = _term_regex(term)
+        holders = [_term_regex(other) for other in terms
+                   if other != term and own is not None and own.search(other) and not mentions(term, other)]
         for place in places:
             text = place[1]
-            if every and place[0] == "summary" and opening and text.casefold().startswith(opening.casefold()):
-                text = text[len(opening):]  # the role the summary opens with is the person's own, not the post's people
+            # the role the summary opens with is the person's own, not the post's people: the whole headline, so a
+            # sentence that opens with the post's people ('Engineering managers and ...') keeps them
+            if (every and place[0] == "summary" and opening and text.casefold().startswith(opening.casefold())
+                    and not text[len(opening):len(opening) + 1].isalnum()):
+                text = text[len(opening):]
+            for pattern in filter(None, holders):  # only a mention of its own counts
+                text = pattern.sub(" ", text)
             if languages.names(text, language) if named else mentions(text, term):
                 grouped.setdefault(place, []).append(term)
                 if not every:
                     break
-    # a term that a longer one at the same place holds ('designers' in 'UX designers') is that one; read one way only,
-    # so a singular and its plural, each holding the other, both stay
-    for place, found in grouped.items():
-        grouped[place] = [t for t in found if not any(o != t and mentions(o, t) and not mentions(t, o) for o in found)]
     flags = [
         Flag(section=section, text=text, level="info", terms=terms,
              reason="Added to match the posting (" + ", ".join(terms) + "). Confirm you can speak to it in an "

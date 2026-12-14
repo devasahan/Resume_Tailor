@@ -208,10 +208,14 @@ def post_industry(jd: str) -> str:
 # 'Nice to have: Kafka', 'Python is a plus'), and the same as a heading, whose terms follow it ('nice to have: MongoDB')
 _PREFERRED = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus|a plus|pluses)\b", re.IGNORECASE)
 _PREFERRED_HEAD = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus(?:es)?|pluses)\b[^:;.]{0,30}:", re.IGNORECASE)
-# What a post asks for outright, and where a sentence that also takes something as a plus turns to its next part
-# ('Kubernetes is required, and MongoDB is a plus')
-_REQUIRED = re.compile(r"\b(?:required|requirements?|must)\b", re.IGNORECASE)
-_CLAUSE = re.compile(r",\s+(?=(?:and|but|while|with)\s)", re.IGNORECASE)
+# What a post asks for outright ('required', 'must', 'Requirements:', 'the requirements are', 'requirements include',
+# 'the main requirement is', 'is a requirement'; never the work's own requirements: 'requirements gathering', 'business
+# requirements into ...', 'writing requirements is a plus'), and where a sentence that also takes something as a plus
+# turns to its next part ('Kubernetes is required, and MongoDB is a plus'), never inside brackets ('AWS (Kubernetes,
+# Helm, and Docker preferred)')
+_REQUIRED = re.compile(r"\b(?:required|must)\b|\brequirements?\s*:|\brequirements\s+(?:are|include)\b"
+                       r"|\brequirement\s+is\b|\b(?:is|are)\s+(?:a\s+)?requirements?\b", re.IGNORECASE)
+_CLAUSE = re.compile(r",\s+(?=(?:and|but|while|with)\s)(?![^()]*\))", re.IGNORECASE)
 
 
 def preferred_only(jd: str, keywords: list[str]) -> list[str]:
@@ -220,14 +224,18 @@ def preferred_only(jd: str, keywords: list[str]) -> list[str]:
     one after a semicolon asks for its terms as a plus when it holds one of _PREFERRED ('MongoDB is a plus', 'Python
     (preferred)'); after such a heading only the terms that follow it do ('Must have: TypeScript, CI/CD, nice to have:
     MongoDB'), and inside brackets only the bracket's own ('AWS (Kubernetes preferred)'). A sentence that holds both
-    one of _REQUIRED and one of _PREFERRED is read in parts, split before ', and', ', but', ', while' or ', with'
-    (_CLAUSE): 'Kubernetes and Terraform are required, and MongoDB is a plus' takes only MongoDB as a plus. Any other
-    sentence is read whole, so a list's last ', and' stays in its part ('Experience with AWS, GCP, and Azure is a
-    plus')."""
+    one of _REQUIRED and one of _PREFERRED, and no such heading, is read in parts, split before ', and', ', but',
+    ', while' or ', with' outside brackets (_CLAUSE): 'Kubernetes and Terraform are required, and MongoDB is a plus'
+    takes only MongoDB as a plus. Any other sentence, a heading's list and a bracket are read whole, so a list's last
+    ', and' stays in its part ('Experience with AWS, GCP, and Azure is a plus', 'Must have: TypeScript, nice to have:
+    MongoDB, Redis, and Kafka', 'Requirements: AWS (Kubernetes, Helm, and Docker preferred)', 'Experience with
+    requirements gathering, Jira, and Confluence is a plus'). In a sentence read in parts it starts one: 'Python is
+    required, and experience with AWS, GCP, and Azure is a plus' takes only Azure (the demo's limit)."""
     plus: list[str] = []
     other: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+|;", jd):
-        both = _REQUIRED.search(sentence) and _PREFERRED.search(sentence)  # 'X is required, and Y is a plus'
+        both = (_REQUIRED.search(sentence) and _PREFERRED.search(sentence)  # 'X is required, and Y is a plus'
+                and not _PREFERRED_HEAD.search(sentence))  # a plus heading's list is all its own
         for part in (_CLAUSE.split(sentence) if both else [sentence]):
             for inside in re.findall(r"\(([^()]*)\)", part):
                 if _PREFERRED.search(inside) and _PREFERRED.sub("", inside).strip(" ,."):  # terms with their cue
