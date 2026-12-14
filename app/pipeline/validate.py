@@ -4173,15 +4173,18 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
     'engineering managers'; 'Engineering managers and product managers ...' names the post's). A mention inside a
     longer term of the post is that term's ('designers' in 'UX designers', 'React' in 'React Native'; read one way
     only, so a singular and its plural both count): a term appears where it is named on its own ('the React web app
-    and the React Native app' names both). `language`: the programming language the current job names by the owner's
-    rule (rule_language: the post's, or the usual one when the post names none), flagged the same way, a must-have or
-    not: the current job names it even when the person never listed it (prompt v39); the hints back it as they back
-    any term, or by any of its names ('Golang' backs Go, 'the Go gateway' too). Each flag's `terms` are the terms it
-    names (prompt v54: the Tailor page's "Check before you send" list), the people the post asks the engineer to work
-    with and its documentation too, in the prompt's words or the post's own ('QA engineers', 'technical
-    documentation'), once step 1 lists them as must-haves, or the analysis lists them only as keywords or
-    nice-to-haves (_PEOPLE_OR_DOCS). Every place is kept, with no cap: a cap would cut the summary, read last, and
-    Plan B (tailor.posting_flags) keeps only the summary's; the page's list has its own limit (tailor.CHECK_ADDED)."""
+    and the React Native app' names both), and one a bullet names only inside a longer term is not in that headline
+    role either (a bullet's 'Android SDK' and the summary's 'Android Engineer with 7+ years ...': only the bullet is
+    marked, with 'Android SDK'), while a term no bullet names at all is marked there. `language`: the programming
+    language the current job names by the owner's rule (rule_language: the post's, or the usual one when the post names
+    none), flagged the same way, a must-have or not: the current job names it even when the person never listed it
+    (prompt v39); the hints back it as they back any term, or by any of its names ('Golang' backs Go, 'the Go gateway'
+    too). Each flag's `terms` are the terms it names (prompt v54: the Tailor page's "Check before you send" list), the
+    people the post asks the engineer to work with and its documentation too, in the prompt's words or the post's own
+    ('QA engineers', 'technical documentation'), once step 1 lists them as must-haves, or the analysis lists them only
+    as keywords or nice-to-haves (_PEOPLE_OR_DOCS). Every place is kept, with no cap: a cap would cut the summary, read
+    last, and Plan B (tailor.posting_flags) keeps only the summary's; the page's list has its own limit
+    (tailor.CHECK_ADDED)."""
     places: list[tuple[str, str]] = [
         (f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets
     ]
@@ -4202,11 +4205,16 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
         own = _term_regex(term)
         holders = [_term_regex(other) for other in terms
                    if other != term and own is not None and own.search(other) and not mentions(term, other)]
+        held = any(languages.names(text, language) if named else mentions(text, term)  # a bullet names it, maybe only
+                   for section, text in places if section != "summary")  # inside a longer term ('Android SDK')
         for place in places:
             text = place[1]
-            # the role the summary opens with is the person's own, not the post's people: the whole headline, so a
-            # sentence that opens with the post's people ('Engineering managers and ...') keeps them
-            if (every and place[0] == "summary" and opening and text.casefold().startswith(opening.casefold())
+            # the role the summary opens with is the person's own: not the post's people, nor a term a bullet names
+            # only inside a longer one ('Android' beside a bullet's 'Android SDK', under the headline 'Android
+            # Engineer'), while any other term only that role names is marked there. The whole headline, so a sentence
+            # that opens with the post's people ('Engineering managers and ...') keeps them
+            if ((every or held) and place[0] == "summary" and opening
+                    and text.casefold().startswith(opening.casefold())
                     and not text[len(opening):len(opening) + 1].isalnum()):
                 text = text[len(opening):]
             for pattern in filter(None, holders):  # only a mention of its own counts

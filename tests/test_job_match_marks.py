@@ -8,7 +8,10 @@ demo read "Kubernetes and Terraform are required, and MongoDB is a plus." as thr
 fixes found three more: a sentence that opens with the post's people ("Engineering managers and ...") lost its mark
 under the headline "Engineering Manager"; a term a bullet names on its own beside a longer one ("React" beside "React
 Native") lost its mark; and the demo cut a plus list in brackets, after a plus heading or beside "requirements
-gathering" at its last ", and". Every person, employer and figure here is invented."""
+gathering" at its last ", and". A third check found two more: the demo cut a plus list that says it is not required
+("... is preferred but not required.") at its last ", and", and a term a bullet names only inside a longer one
+("Android" in "Android SDK") was marked in the role the summary opens with ("Android Engineer with 7+ years ...").
+Every person, employer and figure here is invented."""
 import asyncio
 from pathlib import Path
 
@@ -241,6 +244,61 @@ def test_a_sentence_that_opens_with_the_posts_people_keeps_its_mark():
                                                        "terms": ["product managers", "engineering managers"]}
 
 
+ANDROID_BULLETS = ["Built the Android SDK in Kotlin for 40 clinics, cutting crashes from 41 to 6 a week.",
+                   "Rebuilt the Kotlin sync service for 300 stores, cutting failures from 9 to 2 a day."]
+ANDROID_OPENING = "Android Engineer with 7+ years of experience building mobile apps."
+
+
+def opening_checked(headline: str, must: list[str], bullets: list[str], summary: str, hints: str,
+                    people: list[str] | None = None) -> TailorResult:
+    """A Plan A run for a post that asks for `must` (and names `people`, kept only as keywords): the headline and the
+    current job's title are `headline`, which the summary opens with."""
+    analysis = JDAnalysis(target_role=headline, general_role=headline, seniority="Senior", domain=SPORTS,
+                          must_have_skills=must, nice_to_have_skills=[], keywords=[*must, *(people or [])])
+    resume = resume_of(profile=taylor([(JOBS[0][0], headline, *JOBS[0][2:]), *JOBS[1:]]), bullets=bullets,
+                       summary=summary)
+    resume.headline = resume.experience[0].job_title = headline
+    return checked_with(analysis, hints=hints, jd=f"{headline} at Tailspin Sports. Requirements: {', '.join(must)}.",
+                        resume=resume)
+
+
+@pytest.mark.parametrize(("headline", "must", "people", "bullets", "summary", "hints", "terms"), [
+    ("Android Engineer", ["Android", "Android SDK", "Kotlin"], [], ANDROID_BULLETS,
+     f"{ANDROID_OPENING} Led 3 releases a quarter.", "I build mobile apps in Kotlin.", ["Android SDK"]),
+    ("Machine Learning Engineer", ["machine learning", "machine learning models", "Python", "PyTorch"], [],
+     ["Trained machine learning models in PyTorch for 2M users, cutting churn from 9% to 6%.",
+      "Wrote the Python feature jobs for 300 stores, cutting run time from 40 to 9 minutes."],
+     "Machine Learning Engineer with 8+ years of experience building recommendation systems. Led 3 releases a quarter.",
+     "I build recommendation models in PyTorch and Python.", ["machine learning models"]),
+    ("Senior Software Engineer", [*MUST, "engineers"], ["QA engineers"], [QA_BULLET, API_BULLET],
+     "Senior Software Engineer with 10+ years of experience building web apps. Led 3 releases a quarter.",
+     PLAIN_HINTS, ["QA engineers"]),
+], ids=["Android", "machine learning", "engineers"])
+def test_a_term_a_bullet_names_only_inside_a_longer_one_is_not_the_summarys_opening_role(
+        headline, must, people, bullets, summary, hints, terms):
+    """'Android' only inside a bullet's 'Android SDK', 'machine learning' only inside 'machine learning models',
+    'engineers' only inside 'QA engineers': the role the summary opens with (the whole headline: 'Android Engineer
+    with 7+ years ...') is the person's own, so only the bullet is marked, with the longer term, and the box has no
+    Summary entry."""
+    result = opening_checked(headline, must, bullets, summary, hints, people)
+    flags = validate.posting_match_flags(result.resume, result.analysis, hints)
+    assert [(flag.section, flag.terms) for flag in flags] == [("experience:0", terms)]
+    assert marked(result) == [("experience:0", terms)]
+    assert tailor.check_lists(result)["added"] == [{"where": "Northwind Labs", "terms": terms}]
+
+
+def test_a_term_no_bullet_names_is_still_marked_in_the_summarys_opening():
+    """No bullet names 'Android' at all, not even inside a longer term: the headline the summary opens with is the
+    only place that names it, so that sentence is marked, as before (Plan A writes the headline to match the post)."""
+    bullets = ["Built the mobile app in Kotlin for 40 clinics, cutting crashes from 41 to 6 a week.",
+               ANDROID_BULLETS[1]]
+    result = opening_checked("Android Engineer", ["Android", "Android SDK", "Kotlin"], bullets,
+                             f"{ANDROID_OPENING} Led 3 releases a quarter.", "I build mobile apps in Kotlin.")
+    flags = validate.posting_match_flags(result.resume, result.analysis, "I build mobile apps in Kotlin.")
+    assert [(flag.section, flag.text, flag.terms) for flag in flags] == [("summary", ANDROID_OPENING, ["Android"])]
+    assert tailor.check_lists(result)["added"] == [{"where": "Summary", "terms": ["Android"]}]
+
+
 # ------------------------------------------------------------------ M2: a promotion in the Check before you send box
 PROMOTED = [JOBS[0], ("Northwind Labs", "Software Engineer", "Jun 2019", "Feb 2022",
                       ["Wrote the order services in Python and PostgreSQL for 300 stores."]), JOBS[2]]
@@ -310,11 +368,19 @@ KEYWORDS = ["Kubernetes", "Terraform", "MongoDB", "Go", "Kafka", "Python", "SQL"
     ("The requirements are Python and SQL, with dbt a plus.", ["dbt"]),
     ("The main requirement is Python, with Go a plus.", ["Go"]),
     ("Python is a requirement, and Go is a plus.", ["Go"]),
+    # a 'required' the sentence negates asks for nothing: the plus list stays whole
+    ("Familiarity with Docker, Kubernetes, and Terraform is preferred but not required.",
+     ["Kubernetes", "Terraform", "Docker"]),
+    ("Experience with AWS, GCP, and Azure is a plus, but not required.", ["AWS", "GCP", "Azure"]),
+    ("Bonus points for experience with Kafka, Spark, and Flink (not required).", ["Kafka", "Spark", "Flink"]),
+    # one that asks for something still does
+    ("Kubernetes and Terraform are required, and MongoDB is a plus but not required.", ["MongoDB"]),
 ])
 def test_the_demo_reads_the_required_and_the_plus_part_of_one_sentence(jd, optional):
     """A sentence that asks for some skills and takes others as a plus: only the plus part is optional. A list in a
     plus sentence stays whole, its last ', and' too, and so does one after a plus heading or in brackets; a sentence
-    about the work's requirements ('requirements gathering') asks for nothing outright (demo model)."""
+    about the work's requirements ('requirements gathering') asks for nothing outright, and nor does one that says
+    its plus is not required ('preferred but not required') (demo model)."""
     assert fake_client.preferred_only(f"Senior Software Engineer at Tailspin Sports. {jd}", KEYWORDS) == optional
 
 
@@ -339,10 +405,12 @@ def test_the_demo_writes_in_the_required_skills_of_a_mixed_sentence(router):
 
 
 @pytest.mark.parametrize("plus", ["Requirements: TypeScript and React (Kubernetes, Terraform, and MongoDB preferred).",
-                                  "Must have: TypeScript, React, nice to have: Kubernetes, Terraform, and MongoDB"])
+                                  "Must have: TypeScript, React, nice to have: Kubernetes, Terraform, and MongoDB",
+                                  "Familiarity with Kubernetes, Terraform, and MongoDB is preferred but not required."])
 def test_the_demo_leaves_out_a_whole_plus_list(router, plus):
-    """A demo run: a plus list in brackets or after a plus heading is a plus to its last item, so none of it is written
-    in (the person's own work never names it), and the box lists all three."""
+    """A demo run: a plus list in brackets, after a plus heading or in a sentence that says it is not required is a
+    plus to its last item, so none of it is written in (the person's own work never names it), and the box lists all
+    three."""
     result = demo_run(router, DEMO_POST + plus)
     written = str(result.resume.model_dump(exclude={"profile"}))
     assert not any(term in written for term in ("Kubernetes", "Terraform", "MongoDB"))
