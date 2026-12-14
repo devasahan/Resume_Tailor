@@ -210,13 +210,18 @@ _PREFERRED = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus|a plus|pluses)
 _PREFERRED_HEAD = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus(?:es)?|pluses)\b[^:;.]{0,30}:", re.IGNORECASE)
 # What a post asks for outright ('required', 'must', 'Requirements:', 'the requirements are', 'requirements include',
 # 'the main requirement is', 'is a requirement'; never the work's own requirements: 'requirements gathering', 'business
-# requirements into ...', 'writing requirements is a plus'; never one the post negates, _NOT_REQUIRED: 'preferred but
-# not required', 'a plus, though not strictly required', '(not required)', 'not a must'), and where a sentence that
+# requirements into ...', 'writing requirements is a plus'; never one the post negates, _NOT_REQUIRED: 'not', 'never',
+# 'no' or "n't" with a straight or a curly apostrophe (a post pasted from a career site has the curly one) right before
+# it, a word before it or 'at all' before it, as in 'preferred but not required', 'a plus, though not strictly
+# required', '(not required)', 'not a must', 'isn't required', 'No degree required', 'not at all required'; but 'not
+# only required' (or 'just', 'merely', 'simply') and 'no doubt a must' still ask for it), and where a sentence that
 # also takes something as a plus turns to its next part ('Kubernetes is required, and MongoDB is a plus'), never inside
 # brackets ('AWS (Kubernetes, Helm, and Docker preferred)')
 _REQUIRED = re.compile(r"\b(?:required|must)\b|\brequirements?\s*:|\brequirements\s+(?:are|include)\b"
                        r"|\brequirement\s+is\b|\b(?:is|are)\s+(?:a\s+)?requirements?\b", re.IGNORECASE)
-_NOT_REQUIRED = re.compile(r"(?:\bnot|\bnever|n't)\s+(?:\w+\s+)?(?:required|a\s+must)\b", re.IGNORECASE)
+_NOT_REQUIRED = re.compile(r"(?:\bnot|\bnever|\bno|n['\u2019]t)\s+"
+                           r"(?:at\s+all\s+|(?!(?:only|just|merely|simply|doubt)\b)\w+\s+)?(?:required|a\s+must)\b",
+                           re.IGNORECASE)
 _CLAUSE = re.compile(r",\s+(?=(?:and|but|while|with)\s)(?![^()]*\))", re.IGNORECASE)
 
 
@@ -228,13 +233,15 @@ def preferred_only(jd: str, keywords: list[str]) -> list[str]:
     MongoDB'), and inside brackets only the bracket's own ('AWS (Kubernetes preferred)'). A sentence that holds both
     one of _REQUIRED and one of _PREFERRED, and no such heading, is read in parts, split before ', and', ', but',
     ', while' or ', with' outside brackets (_CLAUSE): 'Kubernetes and Terraform are required, and MongoDB is a plus'
-    takes only MongoDB as a plus. A 'required' the sentence negates never counts (_NOT_REQUIRED: 'preferred but not
-    required', '(not required)'). Any other sentence, a heading's list and a bracket are read whole, so a list's last
-    ', and' stays in its part ('Experience with AWS, GCP, and Azure is a plus', 'Experience with AWS, GCP, and Azure
-    is a plus, but not required', 'Must have: TypeScript, nice to have: MongoDB, Redis, and Kafka', 'Requirements: AWS
-    (Kubernetes, Helm, and Docker preferred)', 'Experience with requirements gathering, Jira, and Confluence is a
-    plus'). In a sentence read in parts it starts one: 'Python is required, and experience with AWS, GCP, and Azure is
-    a plus' takes only Azure (the demo's limit)."""
+    takes only MongoDB as a plus. A 'required' or 'a must' right after 'not', 'never', 'no' or n't (with a straight
+    or a curly apostrophe), a word after one or 'at all' after one never counts (_NOT_REQUIRED: 'preferred but not
+    required', '(not required)', 'isn't required', 'No degree required'), but one after 'not only' still does. Any
+    other sentence, a heading's list and a bracket are read whole, so a list's last ', and' stays in its part
+    ('Experience with AWS, GCP, and Azure is a plus', 'Experience with AWS, GCP, and Azure is a plus, but not
+    required', 'Must have: TypeScript, nice to have: MongoDB, Redis, and Kafka', 'Requirements: AWS (Kubernetes, Helm,
+    and Docker preferred)', 'Experience with requirements gathering, Jira, and Confluence is a plus'). In a sentence
+    read in parts it starts one: 'Python is required, and experience with AWS, GCP, and Azure is a plus' takes only
+    Azure (the demo's limit)."""
     plus: list[str] = []
     other: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+|;", jd):

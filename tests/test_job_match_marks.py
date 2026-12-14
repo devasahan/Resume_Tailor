@@ -11,7 +11,10 @@ Native") lost its mark; and the demo cut a plus list in brackets, after a plus h
 gathering" at its last ", and". A third check found two more: the demo cut a plus list that says it is not required
 ("... is preferred but not required.") at its last ", and", and a term a bullet names only inside a longer one
 ("Android" in "Android SDK") was marked in the role the summary opens with ("Android Engineer with 7+ years ...").
-Every person, employer and figure here is invented."""
+A fourth check found that the demo still cut such a list when "isn't required" has a curly apostrophe, as in a post
+pasted from a career site, or when the post says "No degree required", "by no means required" or "not at all
+required", and that it took a skill the post calls "not only required" as a plus. Every person, employer and figure
+here is invented."""
 import asyncio
 from pathlib import Path
 
@@ -373,14 +376,24 @@ KEYWORDS = ["Kubernetes", "Terraform", "MongoDB", "Go", "Kafka", "Python", "SQL"
      ["Kubernetes", "Terraform", "Docker"]),
     ("Experience with AWS, GCP, and Azure is a plus, but not required.", ["AWS", "GCP", "Azure"]),
     ("Bonus points for experience with Kafka, Spark, and Flink (not required).", ["Kafka", "Spark", "Flink"]),
-    # one that asks for something still does
+    # a curly apostrophe too, as in a post pasted from a career site, and 'no' or 'not at all'
+    ("Experience with AWS, GCP, and Azure is a plus, but isn\u2019t required.", ["AWS", "GCP", "Azure"]),
+    ("Experience with Kafka, Spark, and Flink is a plus but won\u2019t be required.", ["Kafka", "Spark", "Flink"]),
+    ("No degree required, but experience with AWS, GCP, and Azure is a plus.", ["AWS", "GCP", "Azure"]),
+    ("Experience with Kafka, Spark, and Flink is a bonus, but by no means required.", ["Kafka", "Spark", "Flink"]),
+    ("Experience with Kafka, Spark, and Flink is a plus, but not at all required.", ["Kafka", "Spark", "Flink"]),
+    # one that asks for something still does, and so does 'not only required' or 'no doubt a must'
     ("Kubernetes and Terraform are required, and MongoDB is a plus but not required.", ["MongoDB"]),
+    ("Python is not only required but central to the role, and Kafka is a plus.", ["Kafka"]),
+    ("SQL is not simply a must, and dbt is a plus.", ["dbt"]),
+    ("Python is no doubt a must, and Kafka is a plus.", ["Kafka"]),
 ])
 def test_the_demo_reads_the_required_and_the_plus_part_of_one_sentence(jd, optional):
     """A sentence that asks for some skills and takes others as a plus: only the plus part is optional. A list in a
     plus sentence stays whole, its last ', and' too, and so does one after a plus heading or in brackets; a sentence
-    about the work's requirements ('requirements gathering') asks for nothing outright, and nor does one that says
-    its plus is not required ('preferred but not required') (demo model)."""
+    about the work's requirements ('requirements gathering') asks for nothing outright, and nor does one that negates
+    its 'required' ('preferred but not required', 'isn't required' with a straight or a curly apostrophe, 'No degree
+    required'), though 'not only required' still asks for it (demo model)."""
     assert fake_client.preferred_only(f"Senior Software Engineer at Tailspin Sports. {jd}", KEYWORDS) == optional
 
 
@@ -404,13 +417,16 @@ def test_the_demo_writes_in_the_required_skills_of_a_mixed_sentence(router):
     assert main.public_run(result)["check"]["missing"] == ["MongoDB"]
 
 
-@pytest.mark.parametrize("plus", ["Requirements: TypeScript and React (Kubernetes, Terraform, and MongoDB preferred).",
-                                  "Must have: TypeScript, React, nice to have: Kubernetes, Terraform, and MongoDB",
-                                  "Familiarity with Kubernetes, Terraform, and MongoDB is preferred but not required."])
+@pytest.mark.parametrize("plus", [
+    "Requirements: TypeScript and React (Kubernetes, Terraform, and MongoDB preferred).",
+    "Must have: TypeScript, React, nice to have: Kubernetes, Terraform, and MongoDB",
+    "Familiarity with Kubernetes, Terraform, and MongoDB is preferred but not required.",
+    "Familiarity with Kubernetes, Terraform, and MongoDB is a plus, but isn\u2019t required.",
+])
 def test_the_demo_leaves_out_a_whole_plus_list(router, plus):
-    """A demo run: a plus list in brackets, after a plus heading or in a sentence that says it is not required is a
-    plus to its last item, so none of it is written in (the person's own work never names it), and the box lists all
-    three."""
+    """A demo run: a plus list in brackets, after a plus heading or in a sentence that says it is not required (also
+    with the curly apostrophe of a post pasted from a career site: 'isn't required') is a plus to its last item, so
+    none of it is written in (the person's own work never names it), and the box lists all three."""
     result = demo_run(router, DEMO_POST + plus)
     written = str(result.resume.model_dump(exclude={"profile"}))
     assert not any(term in written for term in ("Kubernetes", "Terraform", "MongoDB"))
