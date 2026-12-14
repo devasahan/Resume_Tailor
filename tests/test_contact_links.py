@@ -1,9 +1,9 @@
-"""Clickable contact details. In the PDF (resume and cover letter) the email, the LinkedIn address, GitHub and the
-website (a portfolio) are link annotations over exactly their own text, and in the Word copy real hyperlinks; both look
-exactly as before (the same text, colour, sizes, centring and line breaks), and the phone and the place stay plain
-text. A link is made only from a value that is safe to link. The rule-based reader reads a GitHub or GitLab address
-from a resume's header into GitHub and a portfolio's into the website, and the Profile page shows them. Every person,
-address and company here is invented."""
+"""Clickable contact details. In the PDF (resume and cover letter) the email, and LinkedIn, GitHub and the website (a
+portfolio), printed as the words 'LinkedIn', 'GitHub' and 'Portfolio' (tests/test_header_links.py), are link
+annotations over exactly their own text, and in the Word copy real hyperlinks, in the line's own look (the same colour,
+sizes and centring); the phone and the place stay plain text. A link is made only from a value that is safe to link.
+The rule-based reader reads a GitHub or GitLab address from a resume's header into GitHub and a portfolio's into the
+website, and the Profile page shows them. Every person, address and company here is invented."""
 import io
 import json
 import random
@@ -35,6 +35,7 @@ from app.render.pdf import (
     contact_lines,
     render_cover_pdf,
     render_resume_pdf,
+    web_link,
 )
 from app.schemas import Contact, CoverLetter, FitStyle
 
@@ -47,19 +48,20 @@ CONTACT = Contact(email="taylor@example.com", phone="(555) 010-4477",
                   location="Austin, TX")
 # each clickable item as printed -> the address it opens
 LINKS = {"taylor@example.com": "mailto:taylor@example.com",
-         "linkedin.com/in/taylorquinn": "https://www.linkedin.com/in/taylorquinn",
-         "github.com/taylorquinn": "https://github.com/taylorquinn"}
+         "LinkedIn": "https://www.linkedin.com/in/taylorquinn",
+         "GitHub": "https://github.com/taylorquinn"}
 PLAIN = ("Austin, TX", "(555) 010-4477")  # never links
 LETTER = CoverLetter(greeting="Dear Hiring Manager,", paragraphs=["I build data pipelines at Northwind Labs."],
                      closing="Sincerely,")
-# long enough to break between its items: the email ends the first line, LinkedIn and GitHub make the second
+# long enough to break between its items: GitHub ends the first line, the website's word makes the second
 LONG = Contact(email="taylor.quinn.data.engineering@example.com", phone="+1 (555) 010-4477",
                linkedin="linkedin.com/in/taylor-quinn-data-engineer-austin",
-               github="https://github.com/taylorquinn-data-engineering", location="San Francisco Bay Area, CA")
+               github="https://github.com/taylorquinn-data-engineering", location="San Francisco Bay Area, CA",
+               website="taylorquinn-data-engineering-portfolio.dev")
 LONG_LINKS = {"taylor.quinn.data.engineering@example.com": "mailto:taylor.quinn.data.engineering@example.com",
-              "linkedin.com/in/taylor-quinn-data-engineer-austin":
-                  "https://linkedin.com/in/taylor-quinn-data-engineer-austin",
-              "github.com/taylorquinn-data-engineering": "https://github.com/taylorquinn-data-engineering"}
+              "LinkedIn": "https://linkedin.com/in/taylor-quinn-data-engineer-austin",
+              "GitHub": "https://github.com/taylorquinn-data-engineering",
+              "Portfolio": "https://taylorquinn-data-engineering-portfolio.dev"}
 
 
 def taylor(profile, contact: Contact = CONTACT):
@@ -124,7 +126,7 @@ def test_the_resume_links_the_email_linkedin_and_github_over_their_text(resume, 
     assert pages == 1
     assert_links_on_their_text(pdf, LINKS)
     first = PdfReader(io.BytesIO(pdf)).pages[0].extract_text().splitlines()
-    assert first[2] == contact_line(CONTACT)  # the text as before, short: no https:// or www. for a viewer to link
+    assert first[2] == contact_line(CONTACT)  # the words: no https:// or www. for a viewer to link on its own
 
 
 def test_the_cover_letter_links_them_too(resume):
@@ -136,30 +138,36 @@ def test_the_cover_letter_links_them_too(resume):
 def test_a_contact_line_broken_in_two_has_each_link_on_its_own_line(profile):
     """The line breaks between items as before; each link is on the line its item is drawn on."""
     resume = taylor(profile, LONG)
-    lines = contact_lines(LONG, CONTACT_SIZE * DESIGN_SIZE, 612 - 2 * 72 * styles("Letter")[0].margin_in)
-    assert lines == ["San Francisco Bay Area, CA · +1 (555) 010-4477 · taylor.quinn.data.engineering@example.com",
-                     "linkedin.com/in/taylor-quinn-data-engineer-austin · github.com/taylorquinn-data-engineering"]
-    for pdf in (render_resume_pdf(resume, styles("Letter")[0])[0], render_cover_pdf(resume, LETTER)[0]):
+    first = "San Francisco Bay Area, CA · +1 (555) 010-4477 · taylor.quinn.data.engineering@example.com · LinkedIn"
+    files = {  # the letter's text is narrower (1 inch margins): it breaks one item sooner
+        "resume": (render_resume_pdf(resume, styles("Letter")[0])[0], 612 - 2 * 72 * styles("Letter")[0].margin_in,
+                   [f"{first} · GitHub", "Portfolio"]),
+        "letter": (render_cover_pdf(resume, LETTER)[0], 612 - 2 * 72, [first, "GitHub · Portfolio"])}
+    for name, (pdf, width, lines) in files.items():
+        assert contact_lines(LONG, CONTACT_SIZE * DESIGN_SIZE, width) == lines, name
         found = page_links(pdf)
-        assert [target for target, _rect in found] == list(LONG_LINKS.values())
-        email, linkedin, github = (rect for _target, rect in found)
-        assert email[1] > linkedin[3] - 0.01 and linkedin[1:4:2] == github[1:4:2]  # line 1, then both on line 2
+        assert [target for target, _rect in found] == list(LONG_LINKS.values()), name
+        rows = [next(index for index, line in enumerate(lines) if text in line.split(" · ")) for text in LONG_LINKS]
+        heights = [rect[1:4:2] for _target, rect in found]  # its line's bottom and top
+        for (row, height), (next_row, next_height) in zip(zip(rows, heights), list(zip(rows, heights))[1:]):
+            assert height == next_height if row == next_row else height[0] > next_height[1] - 0.01, name
         with pdfplumber.open(io.BytesIO(pdf)) as document:
             text = document.pages[0].extract_text().splitlines()
-        assert text[2:4] == lines
+        assert text[2:4] == lines, name
 
 
 def test_the_links_change_nothing_drawn(resume, monkeypatch):
     """The pages are drawn exactly as without links: each page's drawing (its content stream) is byte for byte the
-    one the same resume and letter get with every link turned off, so the text, colours, sizes, centring and line
-    breaks are the same. Only the link annotations are added."""
+    one the same resume and letter get with no link annotations, so the text, colours, sizes, centring and line breaks
+    are the same (a word's underline is drawn with the text). Only the link annotations are added."""
     def files():
         return [render_resume_pdf(resume, style)[0] for style in (styles("Letter")[0], FitStyle())] + [
             render_cover_pdf(resume, LETTER)[0]]
 
     linked = files()
-    monkeypatch.setattr(pdf_module, "email_link", lambda _value: "")
-    monkeypatch.setattr(pdf_module, "web_link", lambda _value: "")
+    original = pdf_module._link_notes
+    monkeypatch.setattr(pdf_module, "_link_notes", lambda *args: [
+        note for note in original(*args) if note[0] != "link"])
     plain = files()
     for with_links, without in zip(linked, plain):
         assert len(page_links(with_links)) == 3 and page_links(without) == []
@@ -195,12 +203,13 @@ def test_links_after_a_character_the_font_lacks_stay_on_their_text(profile, chan
 
 
 def test_a_link_whose_own_text_holds_a_character_the_font_lacks_ends_where_its_text_does(profile):
-    """The link covers the letters drawn ('linkedin.com/in/-taylor': the two Japanese ones are left out of the page)
-    and opens the address as written; the link after it is over its own text too."""
-    resume = taylor(profile, CONTACT.model_copy(update={"linkedin": "linkedin.com/in/田中-taylor"}))
-    links = {"taylor@example.com": "mailto:taylor@example.com",
-             "linkedin.com/in/-taylor": "https://linkedin.com/in/%E7%94%B0%E4%B8%AD-taylor",
-             "github.com/taylorquinn": "https://github.com/taylorquinn"}
+    """The link covers the letters drawn ('taylor.@example.com': the two Japanese ones are left out of the page) and
+    opens the address as written; the links after it are over their own text too."""
+    resume = taylor(profile, CONTACT.model_copy(update={"email": "taylor.田中@example.com",
+                                                        "linkedin": "linkedin.com/in/田中-taylor"}))
+    links = {"taylor.@example.com": "mailto:taylor.%E7%94%B0%E4%B8%AD@example.com",
+             "LinkedIn": "https://linkedin.com/in/%E7%94%B0%E4%B8%AD-taylor",
+             "GitHub": "https://github.com/taylorquinn"}
     for pdf in (render_resume_pdf(resume, styles("Letter")[0])[0], render_resume_pdf(resume, FitStyle())[0],
                 render_cover_pdf(resume, LETTER)[0]):
         assert_links_on_their_text(pdf, links)
@@ -210,12 +219,12 @@ def test_a_link_whose_own_text_holds_a_character_the_font_lacks_ends_where_its_t
                                             ("https://www.taylorquinn.dev/", "https://www.taylorquinn.dev/"),
                                             ("taylorquinn.dev", "https://taylorquinn.dev")])
 def test_a_website_opens_the_host_it_was_written_with(profile, website, target):
-    """Printed short ('taylorquinn.dev') whatever was written, and linked to the address as written, so a site that
+    """Printed as the word 'Portfolio' whatever was written, and linked to the address as written, so a site that
     answers only on www opens the same with or without https:// before it: in the PDF and in the Word file."""
     resume = taylor(profile, CONTACT.model_copy(update={"website": website, "github": ""}))
     pdf = render_resume_pdf(resume, FitStyle())[0]
     assert page_links(pdf)[-1][0] == target
-    assert PdfReader(io.BytesIO(pdf)).pages[0].extract_text().splitlines()[2].endswith(" · taylorquinn.dev")
+    assert PdfReader(io.BytesIO(pdf)).pages[0].extract_text().splitlines()[2].endswith(" · Portfolio")
     assert contact_paragraph(resume_docx(resume, FitStyle()))[1].hyperlinks[-1].address == target
 
 
@@ -228,7 +237,8 @@ def contact_paragraph(data: bytes, email: str = "taylor@example.com"):
 @pytest.mark.parametrize("kind", ["resume", "cover letter"])
 def test_word_has_real_hyperlinks_in_the_lines_own_look(resume, kind):
     """w:hyperlink elements on external relationships, around runs in the contact line's own font size and muted
-    colour, not bold, with no Hyperlink style and no underline: the line looks as before."""
+    colour, not bold, with no Hyperlink style: the email with no underline, as before, and the words for LinkedIn and
+    GitHub underlined in their own colour, as on the PDF."""
     data = resume_docx(resume, FitStyle()) if kind == "resume" else cover_docx(resume, LETTER)
     doc, paragraph = contact_paragraph(data)
     assert paragraph.text == contact_line(CONTACT)  # the same text as before
@@ -245,7 +255,8 @@ def test_word_has_real_hyperlinks_in_the_lines_own_look(resume, kind):
         assert run.font.size.pt == size and run.font.color.rgb == RGBColor.from_string(MUTED[1:]) and not run.bold
     for run in linked:
         assert run._r.find(f"{qn('w:rPr')}/{qn('w:rStyle')}") is None  # never Word's blue Hyperlink style
-        assert run.font.underline is False  # w:u none: no underline, whatever a program does with links
+        # the email: w:u none, no underline whatever a program does with links; a word: a single underline
+        assert run.font.underline is (run.text != "taylor@example.com")
 
 
 def test_word_links_on_a_contact_line_broken_in_two(profile):
@@ -453,23 +464,25 @@ def test_a_line_of_web_addresses_is_never_the_name(first, github, website):
 
 @pytest.mark.parametrize("kind", ["pdf", "docx"])
 def test_the_apps_own_files_read_back_with_the_github_address(resume, kind):
+    """The files print words, so an upload reads the address each word opens (app/parsing/resume_parser.py)."""
     data = render_resume_pdf(resume, FitStyle())[0] if kind == "pdf" else resume_docx(resume, FitStyle())
     contact = parse_resume_text(extract_text(data, f"resume.{kind}")).contact
     assert (contact.email, contact.phone, contact.linkedin, contact.github, contact.website, contact.location) == (
-        "taylor@example.com", "(555) 010-4477", "linkedin.com/in/taylorquinn", GH, "", "Austin, TX")
+        "taylor@example.com", "(555) 010-4477", "https://www.linkedin.com/in/taylorquinn", f"https://{GH}", "",
+        "Austin, TX")
 
 
 @pytest.mark.parametrize("kind", ["pdf", "docx"])
 @pytest.mark.parametrize("website", ["https://taylorquinn.dev", "www.taylorquinn.dev", "taylorquinn.github.io/cv/"])
 def test_the_apps_own_files_read_back_with_a_portfolio(profile, kind, website):
-    """The files print a portfolio without https:// or www. ('taylorquinn.dev'): a re-upload of one reads it back in
-    that form, so the next resumes still print and link it, beside GitHub."""
+    """The files print a portfolio as the word 'Portfolio': a re-upload of one reads the address it opens, so the next
+    resumes still print and link the same page, beside GitHub."""
     resume = taylor(profile, CONTACT.model_copy(update={"website": website}))
     data = render_resume_pdf(resume, FitStyle())[0] if kind == "pdf" else resume_docx(resume, FitStyle())
     contact = parse_resume_text(extract_text(data, f"resume.{kind}")).contact
-    printed = website.removeprefix("https://").removeprefix("www.").rstrip("/")
     assert (contact.email, contact.linkedin, contact.github, contact.website, contact.location) == (
-        "taylor@example.com", "linkedin.com/in/taylorquinn", GH, printed, "Austin, TX")
+        "taylor@example.com", "https://www.linkedin.com/in/taylorquinn", f"https://{GH}", web_link(website),
+        "Austin, TX")
 
 
 # ------------------------------------------------------------------ the Profile page and the whole way through

@@ -32,7 +32,8 @@ def test_display_url(raw, shown):
 
 def test_pdf_links_the_full_address_and_prints_it_without_the_prefix(profile):
     """The email, LinkedIn and the website are links to the addresses as written (tests/test_contact_links.py), while
-    the text stays short, without the https:// or www. that PDF viewers would turn into links on their own."""
+    the text stays short: the words 'LinkedIn' and 'Portfolio' (tests/test_header_links.py), with no https:// or www.
+    that PDF viewers would turn into links on their own."""
     fancy = profile.model_copy(deep=True)
     fancy.contact.linkedin = "https://www.linkedin.com/in/taylor-quinn-127360365/"
     fancy.contact.website = "https://portfolio.example.com/"
@@ -43,10 +44,10 @@ def test_pdf_links_the_full_address_and_prints_it_without_the_prefix(profile):
     assert [str(link.get_object()["/A"]["/URI"]) for link in page["/Annots"]] == [
         "mailto:jordan@example.com", "https://www.linkedin.com/in/taylor-quinn-127360365/",
         "https://portfolio.example.com/"]
-    assert "linkedin.com/in/taylor-quinn-127360365" in text and "portfolio.example.com" in text
+    assert " · LinkedIn · Portfolio" in text and "linkedin.com" not in text and "portfolio.example.com" not in text
     assert "www." not in text and "http" not in text
     docx_text = "\n".join(p.text for p in Document(io.BytesIO(resume_docx(resume, FitStyle()))).paragraphs)
-    assert "linkedin.com/in/taylor-quinn-127360365" in docx_text and "www." not in docx_text
+    assert " · LinkedIn · Portfolio" in docx_text and "www." not in docx_text
     assert resume.profile.contact.linkedin == "https://www.linkedin.com/in/taylor-quinn-127360365/"  # stored value unchanged
 
 

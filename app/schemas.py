@@ -165,8 +165,12 @@ class Certification(BaseModel):
     year: str = Field("", description='the date it was earned, as written ("2023", "Mar 2023"); "" when not stated')
     expires: str = Field("", description='the date it expires, as written ("Mar 2026"); "" when it does not expire '
                                          'or this is not stated')
+    # The link where an employer can check it ('https://www.credly.com/badges/...'), as the person wrote it: a resume
+    # prints an underlined 'Verify' that opens it (app/render/pdf.py certification_runs), only when it is a safe web
+    # address. Never sent to a tailoring prompt. "" in profiles and runs saved before.
+    url: str = Field("", description='the link to check it online, exactly as written; "" when none')
 
-    _text = field_validator("name", "issuer", "year", "expires", mode="before")(_as_text)
+    _text = field_validator("name", "issuer", "year", "expires", "url", mode="before")(_as_text)
 
 
 class Profile(BaseModel):
@@ -385,6 +389,7 @@ class CertificationChoice(BaseModel):
     year: str = ""  # earned
     expires: str = ""
     have: bool = False
+    url: str = ""  # one of the person's own: its link, printed with it and kept by a tick ("" in runs saved before)
 
 
 class CoverLetter(BaseModel):

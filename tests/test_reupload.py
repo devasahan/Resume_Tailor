@@ -22,7 +22,7 @@ from app.parsing.heuristic import parse_resume_text
 from app.parsing.resume_parser import extract_text
 from app.pipeline.fit import LADDER, styles
 from app.render.docx import resume_docx
-from app.render.pdf import render_resume_pdf
+from app.render.pdf import render_resume_pdf, web_link
 from app.schemas import (
     Certification,
     Company,
@@ -184,10 +184,17 @@ def app_made_resume() -> Resume:
     )
 
 
+def opened(contact: Contact) -> dict[str, str]:
+    """A contact with each of its links as the address it opens (web_link) and the rest as written: the files print
+    LinkedIn, GitHub and the website as words, and an upload reads each as the address it links to."""
+    return {kind: web_link(value) if kind in ("linkedin", "github", "website") else value
+            for kind, value in contact.model_dump().items()}
+
+
 def assert_file_reads_back(text: str, resume: Resume) -> None:
     profile = parse_resume_text(text)
     assert profile.name == NAME
-    assert profile.contact.model_dump() == resume.profile.contact.model_dump()  # with all three links
+    assert opened(profile.contact) == opened(resume.profile.contact)  # with all three links, each in its own field
     assert [c.model_dump() for c in profile.companies] == as_read(resume)
     titles = {e.job_title for e in resume.experience}
     assert not {value for c in profile.companies for value in (c.name, c.location)} & titles

@@ -3,11 +3,11 @@
 The person uploads their certificates (one certification or one course in each, as AWS, Microsoft, Coursera and most
 other issuers give them), a list (one per line, or a table) or a whole resume (only its Certifications section is
 read). What is read is added to the box text, one per line, as the box writes a saved one ('AWS Certified Developer –
-Associate | Amazon Web Services | Mar 2024 - Mar 2027'), and saved only when they click Save certifications. The reader
-is the one Settings > Base-resume reader picks for resumes: a model (the file's text IS sent to that provider), or the
-built-in rules here (free, nothing is sent), which also read a file when the model fails or the daily cost cap is
-reached. The files are read in memory and never kept. A file that is only a picture (a scan, a photo) has no text to
-read: the person types that one.
+Associate | Amazon Web Services | Mar 2024 - Mar 2027', and its link at the end when the file prints the link to check
+it), and saved only when they click Save certifications. The reader is the one Settings > Base-resume reader picks for
+resumes: a model (the file's text IS sent to that provider), or the built-in rules here (free, nothing is sent), which
+also read a file when the model fails or the daily cost cap is reached. The files are read in memory and never kept.
+A file that is only a picture (a scan, a photo) has no text to read: the person types that one.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from docx.oxml.ns import qn
 from docx.table import Table
@@ -36,6 +37,7 @@ from ..pipeline.validate import (
     same_certification,
 )
 from ..prompts import certificates_system, certificates_user
+from ..render.pdf import display_url, web_link
 from ..schemas import EMAIL_RE, CertificateFile, Certification
 from ..storage.db import Database
 from .heuristic import (
@@ -56,13 +58,16 @@ from .heuristic import (
     _parse_certifications,
     _split_sections,
     _table_header,
+    certification_url,
     read_certification_list,
+    take_link,
 )
 from .resume_parser import (
     MAX_BYTES,
     MAX_CHARS,
     READ_BUSY_SECONDS,
     file_kind,
+    linked_text,
     open_docx,
     pdf_text,
     record_cost,
@@ -176,7 +181,7 @@ def _docx_lines(doc) -> Iterator[str]:
                     break
             yield from _table_lines(rows)
         else:
-            yield block.text
+            yield linked_text(block)  # a word that stands for its link ('Verify') read as the address
             yield from _text_box_lines(block._p)
 
 
@@ -264,10 +269,11 @@ def _with_tables(page, tables: list) -> str:
 
 
 # The words of a table's header cells ('Certification Name', 'Issuing Organization', 'Date Issued', 'Expires on',
-# 'Credential ID', 'S.No.'), by what the column holds: the first kind whose words a cell has is its column's ("" for a
-# column the box does not keep: a number, a code, a link)
+# 'Credential ID', 'S.No.', 'Credential URL'), by what the column holds: the first kind whose words a cell has is its
+# column's ("" for a column the box does not keep: a number, a code)
 _COLUMN_KINDS = (
-    ("", frozenset({"id", "no", "number", "num", "code", "link", "url", "verification", "validation", "serial"})),
+    ("url", frozenset({"url", "link", "links"})),
+    ("", frozenset({"id", "no", "number", "num", "code", "verification", "validation", "serial"})),
     ("expires", frozenset({"expire", "expires", "expired", "expiry", "expiration", "expiring", "exp", "until",
                            "through", "thru", "till", "validity", "renewal"})),
     ("issuer", frozenset({"issuer", "issuing", "by", "organization", "organisation", "body", "authority", "provider",
@@ -317,24 +323,27 @@ def _table_lines(rows: list[list[str | None]]) -> list[str]:
     """A table's rows as lines in the box's own format ('AWS Certified Developer – Associate | Amazon Web Services |
     Mar 2024 - Mar 2027'), one for each row ("" for its header row and an empty one). A header row says which column
     is which (_columns). Without one, a row's first words are its name, its next ones its issuer (never an exam's
-    code: 'SAA-C03'), its first date the date earned and a second one the date it expires. A number ('1.'), 'N/A' and
-    'No expiration' are no value. Rows past MAX_LIST_LINES are not read (a list is read up to there)."""
+    code: 'SAA-C03'), its first date the date earned and a second one the date it expires. A cell that is a link the
+    box keeps (certification_url) is the row's link, with a header or without. A number ('1.'), 'N/A' and 'No
+    expiration' are no value. Rows past MAX_LIST_LINES are not read (a list is read up to there)."""
     cells = [["" if _NO_VALUE.fullmatch(text) else text for text in (" ".join((cell or "").split()) for cell in row)]
              for row in rows[:MAX_LIST_LINES]]
     columns = _columns(cells[0]) if cells else None
     lines = [""] if columns else []
     for row in cells[1:] if columns else cells:
+        url = next((cell for cell in row if certification_url(cell)), "")
         if columns:
             pick = {kind: row[index] for kind, index in columns.items() if index < len(row)}
             name, issuer, year, expires = (pick.get(kind, "") for kind in ("name", "issuer", "year", "expires"))
         else:
-            kept = [cell for cell in row if cell and not _ROW_NUMBER.fullmatch(cell)]
+            kept = [cell for cell in row if cell and not _ROW_NUMBER.fullmatch(cell) and cell != url]
             dates = [cell for cell in kept if _cell_of_dates(cell)]
             words = [cell for cell in kept if cell not in dates]
             name = words[0] if words else ""
             issuer = next((cell for cell in words[1:] if _known(cell) or not _CODE_CELL.fullmatch(cell)), "")
             year, expires = (dates + ["", ""])[:2]
-        lines.append(box_line(Certification(name=name, issuer=issuer, year=year, expires=expires)) if name else "")
+        cert = Certification(name=name, issuer=issuer, year=year, expires=expires, url=url)
+        lines.append(box_line(cert) if name else "")
     return lines
 
 
@@ -884,14 +893,35 @@ def _certificate_name(lines: list[str], names: list[str]) -> str:
     return credentials[0] if credentials else ""
 
 
+# A certificate's words before the link to check it: 'Verify at:', 'Validate at:', 'Verification link:', 'Certificate
+# url:', 'Credential URL', 'Badge link:'
+_CHECK_LABEL = re.compile(r"\b(?:verify|validate|verification|validation|(?:certificate|certification|credential|badge)"
+                          r"\s+(?:url|link))\b", re.IGNORECASE)
+
+
+def _check_link(lines: list[str]) -> str:
+    """The link a certificate prints to check it online, after its label ('Verify at: coursera.org/verify/...'), as
+    the box keeps one (certification_url), when it names this one certificate: a number or a code in its path, never a
+    general page where an employer would type the certificate's number ('Validate at: aws.amazon.com/verification');
+    "" when it prints none."""
+    for line in lines:
+        label = _CHECK_LABEL.search(line)
+        if label:
+            url = certification_url(take_link(line[label.end():])[0])
+            if url and re.search(r"\d", urlsplit(web_link(url)).path):
+                return url
+    return ""
+
+
 def _certificate(lines: list[str], names: list[str]) -> list[Certification]:
-    """One certificate's certification: its credential's or course's name, the issuer it names and its dates by their
-    labels. [] when no name is sure."""
+    """One certificate's certification: its credential's or course's name, the issuer it names, its dates by their
+    labels and the link it prints to check it (_check_link). [] when no name is sure."""
     name = _certificate_name(lines, names)
     if not name:
         return []
     issued, expires = _certificate_dates(lines)
-    return [Certification(name=name, issuer=_issuer(lines, name, names), year=issued, expires=expires)]
+    return [Certification(name=name, issuer=_issuer(lines, name, names), year=issued, expires=expires,
+                          url=_check_link(lines))]
 
 
 def _person_like(text: str) -> bool:
@@ -997,7 +1027,7 @@ def _with_issuer(joined: list[str], issuer: str) -> bool:
     # 'Microsoft on Mar 2024' -> 'Microsoft, Mar 2024', whose date the list reader takes
     issuer = re.sub(rf"\s+on\s+(?={_BOX_DATE}(?![\w/]))", ", ", issuer, flags=re.IGNORECASE)
     joined[at] = box_line(Certification(name=above[0].name, issuer=issuer, year=above[0].year,
-                                        expires=above[0].expires))
+                                        expires=above[0].expires, url=above[0].url))
     return True
 
 
@@ -1009,6 +1039,13 @@ def _number_line(text: str) -> bool:
     text = text.strip()
     return bool(_ID.match(text) and re.search(r"[\d:#/]", text)
                 or re.match(r"(?i:https?://|www\.)|[\w-]+\.(?!js\b)[a-z]{2,6}/", text) or _CODE.fullmatch(text))
+
+
+def _row_link(part: str) -> bool:
+    """True for the last part of a list's row when it starts with a link the box keeps (certification_url), maybe
+    with the row's dates after it: 'https://www.credly.com/badges/...   Mar 2024'."""
+    link, _rest = take_link(part)
+    return bool(certification_url(link)) and part.strip().startswith(link)
 
 
 def _dates_line(line: str) -> bool:
@@ -1037,7 +1074,10 @@ def _listed(lines: list[str]) -> list[Certification]:
     for line in (_LEAD_NUMBER.sub("", line) for line in lines if line.lower().rstrip(":") not in _HEADER_CELLS):
         parts = re.split(r"\s[|·]\s", line)
         if any(_number_line(part) for part in parts):  # its dates stay ('Certificate ID: 1234567 · Issued Mar 2024')
-            line = " · ".join(part for part in parts if not _number_line(part))
+            # ... and so does a link that ends a row after its other fields (and maybe before its dates), which
+            # the list reader keeps as the row's link ('Name | Issuer | 2024 | https://www.credly.com/badges/...')
+            line = " · ".join(part for index, part in enumerate(parts)
+                              if not _number_line(part) or index and index == len(parts) - 1 and _row_link(part))
             if not line:
                 continue
         bare = _LIST_MARK.sub("", line)
@@ -1108,12 +1148,12 @@ def _field(text: str) -> str:
 
 def _tidy(cert: Certification, names: list[str]) -> Certification | None:
     """A row as the box will hold it, or None when its name cannot be a certification's (_name_ok). Its dates are
-    written as the box writes them, an issuer that is no organization's name is left out, and the row is the one Save
-    certifications reads back from its line (box_line): a name with a comma and nothing after it is read as a name and
-    an issuer ('Oracle Certified Professional, Java SE 11 Developer'), as a pasted one is. None, too, when Save would
-    leave its line out: a name that starts as LinkedIn's dates line does ('Earned Value Professional (EVP)') or has no
-    Latin letters. An issuer named like a web address stays ('Scrum.org'), as Save keeps it; a link or an email in
-    its place is left out."""
+    written as the box writes them, an issuer that is no organization's name is left out, a link is kept only when it
+    is one the box keeps (certification_url), and the row is the one Save certifications reads back from its line
+    (box_line): a name with a comma and nothing after it is read as a name and an issuer ('Oracle Certified
+    Professional, Java SE 11 Developer'), as a pasted one is. None, too, when Save would leave its line out: a name that
+    starts as LinkedIn's dates line does ('Earned Value Professional (EVP)') or has no Latin letters. An issuer named
+    like a web address stays ('Scrum.org'), as Save keeps it; a link or an email in its place is left out."""
     name = _field(_LEAD_NUMBER.sub("", _LIST_MARK.sub("", cert.name.strip())))
     if not _name_ok(name, names):
         return None
@@ -1124,7 +1164,8 @@ def _tidy(cert: Certification, names: list[str]) -> Certification | None:
             or _CODE.search(issuer) or _SENTENCE.search(issuer) or _is_person(issuer, names) \
             or not re.search(r"[^\W\d_]", issuer):
         issuer = ""
-    row = Certification(name=name, issuer=issuer, year=box_date(cert.year), expires=box_date(cert.expires))
+    row = Certification(name=name, issuer=issuer, year=box_date(cert.year), expires=box_date(cert.expires),
+                        url=certification_url(cert.url))
     back = read_certification_list(box_line(row))
     if not back:  # Save would leave the line out ('Earned Value Professional (EVP)', a name without Latin letters)
         return None
@@ -1218,7 +1259,8 @@ def read_certificate_text(text: str, person: str = "") -> list[Certification]:
 def _shown(rows: list[Certification], text: str, person: str) -> list[Certification]:
     """The model's rows that the file shows. The model is asked to copy each value as written: a name the file does not
     show is left out (or its bracket, when only that is not shown: '(SAA-C03)'), and so are an issuer and dates it
-    does not show. An issuer's own name counts as shown when the file names it so ('AWS': Amazon Web Services)."""
+    does not show, and a link it does not show or the box does not keep (certification_url; one link for one row
+    only). An issuer's own name counts as shown when the file names it so ('AWS': Amazon Web Services)."""
     lines = [line for page in _lines(text) for line in page]
     normal = "\n".join(lines)
     letters = _letters(normal)
@@ -1232,6 +1274,7 @@ def _shown(rows: list[Certification], text: str, person: str) -> list[Certificat
                 points.add(point)
     names = _people(lines, person)
     kept: list[Certification] = []
+    links: set[str] = set()
     for row in rows:
         name = _field(row.name)
         if _letters(name) not in letters:
@@ -1248,7 +1291,12 @@ def _shown(rows: list[Certification], text: str, person: str) -> list[Certificat
             point = parse_point(date, is_end=False) if date else None
             shown = point is not None and (int(date) in years if _BARE_YEAR.fullmatch(date) else point in points)
             dates.append(date if shown else "")
-        kept.append(Certification(name=name, issuer=issuer, year=dates[0], expires=dates[1]))
+        url = certification_url(row.url)
+        if url and (_letters(display_url(url)) not in letters or display_url(url).lower() in links):
+            url = ""
+        if url:
+            links.add(display_url(url).lower())
+        kept.append(Certification(name=name, issuer=issuer, year=dates[0], expires=dates[1], url=url))
     return _tidied(kept, names)
 
 
@@ -1321,10 +1369,11 @@ async def _read_safely(router: Router, db: Database, name: str, data: bytes | No
 
 def box_line(cert: Certification) -> str:
     """A certification as the box writes a saved one (profile.html asText): 'Name | Issuer | Mar 2024 - Mar 2027',
-    'Name | Issuer | Mar 2024', 'Name | Expires Mar 2027'. Save certifications reads it back as the same row."""
+    'Name | Issuer | Mar 2024', 'Name | Expires Mar 2027', and its link last ('Name | Issuer | Mar 2024 |
+    https://www.credly.com/badges/...'). Save certifications reads it back as the same row."""
     dates = f"{cert.year} - {cert.expires}" if cert.year and cert.expires else cert.year or (
         f"Expires {cert.expires}" if cert.expires else "")
-    return " | ".join(part for part in (cert.name, cert.issuer, dates) if part)
+    return " | ".join(part for part in (cert.name, cert.issuer, dates, cert.url) if part)
 
 
 def _count(number: int, word: str) -> str:

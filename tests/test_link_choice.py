@@ -20,7 +20,7 @@ from app.pipeline import old_layout, validate
 from app.pipeline import tailor as tailor_module
 from app.prompts import parse_system
 from app.render.docx import cover_docx, resume_docx
-from app.render.pdf import contact_line, render_cover_pdf, render_resume_pdf
+from app.render.pdf import contact_line, render_cover_pdf, render_resume_pdf, web_link
 from app.schemas import Company, Contact, CoverLetter, FitStyle, Profile, TailorResult
 
 from .test_api import save_profile
@@ -34,6 +34,7 @@ MAIL = "mailto:taylor@example.com"
 OPENS = {"linkedin": "https://linkedin.com/in/taylorquinn", "github": "https://github.com/taylorquinn",
          "website": "https://taylorquinn.dev"}
 PLACE_PHONE_MAIL = "Austin, TX · (555) 010-4477 · taylor@example.com"
+WORDS = {"linkedin": "LinkedIn", "github": "GitHub", "website": "Portfolio"}  # what the files print for each
 BODY = "EXPERIENCE\nNorthwind Labs | Remote\nMar 2022 - Present\n\nEDUCATION\nState University\n"
 # a resume with every link (read with the rules: GitHub and the portfolio both kept) and one with none
 RESUME = f"Taylor Quinn\nAustin, TX | taylor@example.com | (555) 010-4477 | {LINKEDIN} | {GITHUB} | {WEBSITE}\n\n{BODY}"
@@ -135,10 +136,11 @@ def taylor_resume(profile, contact: Contact = EVERY):
 
 def test_the_contact_line_prints_github_after_linkedin_and_before_the_website(profile):
     """Place, phone, email, LinkedIn, GitHub, website, whatever the order written; all three linked like the email,
-    in the PDF (resume and letter) and the Word copy, in that order."""
-    line = f"{PLACE_PHONE_MAIL} · {LINKEDIN} · {GITHUB} · {WEBSITE}"
-    assert contact_line(EVERY) == line
-    assert old_layout.contact_line(EVERY) == line.replace(" · ", " | ")  # the layout before the restyle too
+    in the PDF (resume and letter) and the Word copy, in that order, each printed as its word (as text: its address)."""
+    addresses = f"{PLACE_PHONE_MAIL} · {LINKEDIN} · {GITHUB} · {WEBSITE}"
+    line = f"{PLACE_PHONE_MAIL} · LinkedIn · GitHub · Portfolio"
+    assert contact_line(EVERY) == line and contact_line(EVERY, words=False) == addresses
+    assert old_layout.contact_line(EVERY) == addresses.replace(" · ", " | ")  # the layout before the restyle too
     resume = taylor_resume(profile)
     targets = [MAIL, f"https://www.{LINKEDIN}", f"https://{GITHUB}", f"https://{WEBSITE}/"]
     for pdf, end in ((render_resume_pdf(resume, FitStyle())[0], "SUMMARY"),
@@ -149,15 +151,17 @@ def test_the_contact_line_prints_github_after_linkedin_and_before_the_website(pr
         _doc, paragraph = contact_paragraph(data)
         assert paragraph.text.replace("\n", " · ") == line  # its lines broken where the PDF breaks them
         assert [(link.text, link.address) for link in paragraph.hyperlinks] == [
-            ("taylor@example.com", MAIL), (LINKEDIN, targets[1]), (GITHUB, targets[2]), (WEBSITE, targets[3])]
+            ("taylor@example.com", MAIL), ("LinkedIn", targets[1]), ("GitHub", targets[2]), ("Portfolio", targets[3])]
 
 
 @pytest.mark.parametrize("kind", ["pdf", "docx"])
 def test_the_apps_own_files_read_back_with_all_three_links(profile, kind):
+    """Each word is read as the address it opens (app/parsing/resume_parser.py), each in its own field."""
     resume = taylor_resume(profile)
     data = render_resume_pdf(resume, FitStyle())[0] if kind == "pdf" else resume_docx(resume, FitStyle())
     contact = parse_resume_text(extract_text(data, f"resume.{kind}")).contact
-    assert links_of(contact) == (LINKEDIN, GITHUB, WEBSITE)
+    assert links_of(contact) == (f"https://www.{LINKEDIN}", f"https://{GITHUB}", f"https://{WEBSITE}/")
+    assert tuple(web_link(value) for value in links_of(contact)) == tuple(web_link(value) for value in links_of(EVERY))
 
 
 def test_a_run_saved_before_prints_exactly_the_text_it_did(profile):
@@ -170,9 +174,10 @@ def test_a_run_saved_before_prints_exactly_the_text_it_did(profile):
     assert saved["resume"]["profile"]["contact"]["website"] == f"https://{GITHUB}"
     loaded = TailorResult.model_validate_json(json.dumps(saved)).resume
     assert (loaded.profile.contact.github, loaded.profile.contact.website) == (f"https://{GITHUB}", "")
-    before = f"{PLACE_PHONE_MAIL} · {LINKEDIN} · {GITHUB}"
+    before = f"{PLACE_PHONE_MAIL} · LinkedIn · GitHub"  # the words, as every resume drawn now prints them
     assert contact_line(loaded.profile.contact) == before
-    assert old_layout.contact_line(loaded.profile.contact) == before.replace(" · ", " | ")
+    assert old_layout.contact_line(loaded.profile.contact) == f"{PLACE_PHONE_MAIL} · {LINKEDIN} · {GITHUB}".replace(
+        " · ", " | ")
     for style in (FitStyle(), FitStyle(layout=1)):
         assert old_layout.resume_layout(loaded, style) == old_layout.resume_layout(resume, style)
         (pdf, pages), (before_pdf, before_pages) = render_resume_pdf(loaded, style), render_resume_pdf(resume, style)
@@ -355,7 +360,7 @@ def test_only_the_ticked_links_are_printed(client, monkeypatch, links, kept):
     targets = [MAIL] + [OPENS[kind] for kind in KINDS if kind in kept]
     assert printed(client, run["run_id"]) == dict.fromkeys(("resume.pdf", "cover.pdf", "resume.docx", "cover.docx"),
                                                             targets)
-    shown = [shown for kind, shown in zip(KINDS, (LINKEDIN, GITHUB, WEBSITE)) if kind in kept]
+    shown = [WORDS[kind] for kind in KINDS if kind in kept]
     assert contact_text(client.get(f"/api/runs/{run['run_id']}/resume.pdf").content) == " · ".join(
         [PLACE_PHONE_MAIL, *shown])
     assert stored_links(client, entry["id"]) == (LINKEDIN, GITHUB, WEBSITE)  # the saved resume is never changed

@@ -843,9 +843,9 @@ def resolve_certifications(
 ) -> tuple[list[Certification], list[CertificationChoice]]:
     """(printed, rows) for the model's picks. A pick is one of the person's own when its number points at one of
     their certifications, or when its name is one of theirs in another spelling: that certification is then printed
-    exactly as the person wrote it, with its dates. One of theirs that has expired is never printed (nor shown).
-    Any other pick is a row the person can tick on the Tailor page, never printed on its own. Duplicates go; at
-    most MAX_CERTIFICATIONS rows, in the model's order (best first), and at most `most` printed (3 for a new run,
+    exactly as the person wrote it, with its dates and its link. One of theirs that has expired is never printed (nor
+    shown). Any other pick is a row the person can tick on the Tailor page, never printed on its own. Duplicates go;
+    at most MAX_CERTIFICATIONS rows, in the model's order (best first), and at most `most` printed (3 for a new run,
     PRINTED_CERTIFICATIONS; a run saved before printed up to 4)."""
     own = profile.certifications
     rows: list[CertificationChoice] = []
@@ -859,7 +859,7 @@ def resolve_certifications(
             if is_expired(cert.expires, today):
                 continue
             row = CertificationChoice(name=cert.name, issuer=cert.issuer, year=cert.year, expires=cert.expires,
-                                      have=True)
+                                      have=True, url=cert.url)
         elif name:
             row = CertificationChoice(name=name, issuer=clean_text(pick.issuer)[:CERT_NAME_LIMIT].strip())
         else:
@@ -874,15 +874,15 @@ def resolve_certifications(
 
 def printed_certifications(rows: list[CertificationChoice], most: int = MAX_CERTIFICATIONS) -> list[Certification]:
     """What the resume prints for these rows: the ones the person has, best first, at most `most` (the run's layout's:
-    schemas.most_certifications, 3 since the two-page layout, 4 before)."""
-    return [Certification(name=r.name, issuer=r.issuer, year=r.year, expires=r.expires)
+    schemas.most_certifications, 3 since the two-page layout, 4 before), each with its link."""
+    return [Certification(name=r.name, issuer=r.issuer, year=r.year, expires=r.expires, url=r.url)
             for r in rows if r.have][:most]
 
 
 def change_certifications(profile: Profile, added: list[Certification], dropped: list[str]) -> None:
     """Remember ticks from the Tailor page on a profile (changed in place): `added` are certifications the person
-    has (one that is already there in another spelling is not added twice); `dropped` are names of ones they
-    unticked (every spelling of each goes)."""
+    has (one that is already there in another spelling is not added twice, so its saved link is never changed);
+    `dropped` are names of ones they unticked (every spelling of each goes)."""
     kept = [cert for cert in profile.certifications if not any(same_certification(cert.name, d) for d in dropped)]
     for cert in added:
         if not any(same_certification(cert.name, other.name) for other in kept):

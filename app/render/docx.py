@@ -3,8 +3,9 @@ sizes, colours, gaps and order, from the same helpers. Plain paragraphs, tab sto
 tables or text boxes. Word paginates the resume itself; keep-with-next and keep-together ask it to break pages the way
 the PDF does, and a two-page resume's planned break (FitStyle.break_before_job: page 2 starts at the third job) is a
 page break before that job's line. SemiBold and Bold text is bold here, Medium text regular: Word knows bold or not. The
-contact line's email, LinkedIn, GitHub and website are real hyperlinks, in the line's gray (no blue underline), as they
-are links on the PDF."""
+contact line's email and its words for LinkedIn, GitHub and the website ('LinkedIn', 'GitHub', 'Portfolio'), and a
+certification's 'Verify', are real hyperlinks in the line's own gray, as they are links on the PDF: the email without
+an underline, each word underlined in its own colour, never Word's blue Hyperlink style."""
 from __future__ import annotations
 
 import math
@@ -108,9 +109,11 @@ def _add_run(paragraph, run: Run, size: float):
 
 def _add_link(paragraph, run: Run, size: float):
     """`run` (as _add_run adds it) inside a real hyperlink to its address, an external relationship. It keeps the run's
-    own look: no Hyperlink style and no underline (w:u none), so the line looks as it does without the link."""
+    own look, never the Hyperlink style: underlined (a single line in the text's own colour, w:u single) when the run
+    is (a word for a link: 'LinkedIn', 'Verify'), else no underline (w:u none), so the email looks as it does without
+    its link."""
     added = _add_run(paragraph, run, size)
-    added.font.underline = False
+    added.font.underline = run.underline
     hyperlink = OxmlElement("w:hyperlink")
     hyperlink.set(qn("r:id"), paragraph.part.relate_to(run.link, RELATIONSHIP_TYPE.HYPERLINK, is_external=True))
     added._r.addprevious(hyperlink)
@@ -197,7 +200,7 @@ def _header(doc, name: str, headline: str, contact: Contact, body: float, width:
             specialties: Sequence[str] = ()):
     """The name, the title line (title_line: the title and the `specialties` that fit on its one line, the bars
     lighter) and the contact line, centred, as on the PDF (draw_header); returns the last of them. The contact line's
-    email, LinkedIn, GitHub and website are hyperlinks, in the line's own look (contact_runs)."""
+    email and its underlined words for LinkedIn, GitHub and the website are hyperlinks (contact_runs)."""
     def centred(lines: list[list[Run]], size: float, line: float, before: float):
         """One paragraph of these lines, each after a line break."""
         paragraph = doc.add_paragraph()
@@ -242,14 +245,15 @@ def _heading(doc, text: str, body: float, width: float, unit: float) -> None:
 
 
 def _row(doc, left: list[Run], right: str, width: float, size: float, body: float, rest: list[Run] | None = None):
-    """The left text (in the runs' styles) at `size`, the dates right-aligned on a tab stop in smaller gray type, and
-    `rest` (a long job line's second part) on a line of its own under them."""
+    """The left text (in the runs' styles; a run with a link a hyperlink, as a certification's 'Verify') at `size`,
+    the dates right-aligned on a tab stop in smaller gray type, and `rest` (a long job line's second part) on a line of
+    its own under them."""
     paragraph = doc.add_paragraph()
     paragraph.paragraph_format.keep_together = True
     paragraph.paragraph_format.tab_stops.add_tab_stop(Pt(width), WD_TAB_ALIGNMENT.RIGHT)
     for run in left:
         if run.text:
-            _add_run(paragraph, run, size)
+            (_add_link if run.link else _add_run)(paragraph, run, size)
     if right:
         _add_run(paragraph, Run("\t" + right, color=MUTED), DATE_SIZE * body)
     if rest:
