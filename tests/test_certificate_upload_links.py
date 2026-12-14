@@ -999,8 +999,39 @@ def test_a_linkedin_profiles_skills_lines_end_nothing(client):
                                    "Issued Jan 2025 to Jan 2027", "Issued Jan 2025 (No Expiration)",
                                    "Issued Jan 2025 · Does not expire", "Issued Jan 2025 · Expires: Never",
                                    "Issued Jan 2025 · Expires Jan 2027 (Active)",
-                                   "Issued Jan 2025 · Credential ID LF-abc123"])
+                                   "Issued Jan 2025 · Credential ID LF-abc123", "Issued Jan 2025 · Lifetime",
+                                   "Issued Jan 2025 · Valid for 3 years", "Issued Jan 2025 · ID LF-abc123",
+                                   "Issued Jan 2025 · Credential: LF-abc123", "Issued Jan 2025 · Show credential",
+                                   "Issued Jan 2025 by The Linux Foundation", "Issued Jan 2025 · The Linux Foundation"])
 def test_linkedins_dates_line_with_other_marks_or_words_still_gives_its_link_to_the_name_above(dates):
     data = "\n".join(["My certifications", CKAD, "The Linux Foundation", f"{dates} | {B1}"]).encode()
     [line] = lines_of(data, "list.txt")
     assert line.startswith(f"{CKAD} | The Linux Foundation | Jan 2025") and line.endswith(f" | {B1}")
+
+
+def test_a_certification_named_as_a_skill_group_after_linkedins_skills_line_is_read():
+    """LinkedIn's 'Skills:' line over a certification whose name starts as a resume's group of skills does
+    ('Databases: Relational Databases and SQL', a course): left out, so that one and the ones after it are read."""
+    course = "Databases: Relational Databases and SQL"
+    entries = ["Licenses & certifications", CKAD, "The Linux Foundation", "Issued Jan 2025 · Expires Jan 2027",
+               [("Show credential", B1)], "Skills: Kubernetes", course, "Contoso Academy", "Issued Jan 2024",
+               [("Show credential", B2)], "Skills: SQL", CSM, "Scrum Alliance", "Issued Feb 2020",
+               [("Show credential", B3)], "Skills: Scrum"]
+    assert lines_of(word(*entries), "certs.docx") == [
+        f"{CKAD} | The Linux Foundation | Jan 2025 - Jan 2027 | {B1}", f"{course} | Contoso Academy | Jan 2024 | {B2}",
+        f"{CSM} | Scrum Alliance | Feb 2020 | {B3}"]
+
+
+@pytest.mark.parametrize("top", [["Taylor Quinn", "https://www.credly.com/users/taylor-quinn"],
+                                 ["My certifications", "https://www.linkedin.com/in/taylorquinn"]])
+def test_the_persons_own_page_over_a_list_keeps_the_links_under_its_names(top):
+    """The person's own Credly or LinkedIn page alone over a list is no certification's link: the links under each
+    name stay theirs."""
+    data = word(*top, CKAD_ROW, B1, CSM_ROW, B2, AWS_ROW)
+    assert lines_of(data, "list.docx") == [f"{CKAD_ROW} | {B1}", f"{CSM_ROW} | {B2}", AWS_ROW]
+
+
+def test_links_over_each_name_without_a_number_go_to_no_other_certification():
+    pages = [f"https://www.freecodecamp.org/certification/taylorquinn/{name}" for name in ("one", "two", "three")]
+    data = word(pages[0], CKAD_ROW, pages[1], CSM_ROW, pages[2], AWS_ROW)
+    assert lines_of(data, "list.docx") == [CKAD_ROW, CSM_ROW, AWS_ROW]

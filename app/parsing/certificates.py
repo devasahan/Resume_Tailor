@@ -74,6 +74,7 @@ from .resume_parser import (
     READ_BUSY_SECONDS,
     LinkBudget,
     certificate_link_text,
+    credential_address,
     file_kind,
     has_web_link,
     open_docx,
@@ -1234,7 +1235,7 @@ def _listed(lines: list[str], names: list[str] = ()) -> list[Certification]:
     # a heading or the person's name: _heading): whose each link is cannot be told, so none is given to the
     # certification above it (the next one's badge)
     first = next((index for index, (line, alone) in enumerate(zip(lines, alones))
-                  if alone is not None or not _heading(line, names)), len(lines))
+                  if not (_heading(line, names) if alone is None else _profile_link(alone))), len(lines))
     shape = re.sub(r"C+", "C", "".join("C" if alone is None else "L" for alone in alones[first:]))
     over = bool(re.fullmatch(r"(?:LC){2,}", shape))
     joined: list[str] = []
@@ -1295,9 +1296,11 @@ def _dates_then_link(line: str) -> list[str]:
 
 
 # What LinkedIn's dates line holds besides its dates and their labels: 'No Expiration Date', 'Does not expire',
-# 'Expires: Never', 'to', '(Active)', and its credential's ID after them ('Credential ID LF-abc123')
-_DATES_WORDS = re.compile(r"\b(?:no|not|never|does|expire[sd]?|expiration|obtained|to|active|inactive|n/a|present)\b"
-                          r"|\bcredential\s+id\b.*", re.IGNORECASE)
+# 'Expires: Never', 'to', '(Active)', 'Valid for 3 years', 'Lifetime', 'by'/'via' an issuer, and its credential's ID
+# after them ('Credential ID LF-abc123', 'ID LF-abc123', 'Show credential')
+_DATES_WORDS = re.compile(r"\b(?:no|not|never|does|expire[sd]?|expiration|obtained|to|active|inactive|n/a|present|"
+                          r"lifetime|valid|for|years?|months?|verified|by|via|show|see|\d+)\b"
+                          r"|\b(?:credential|id)\b.*", re.IGNORECASE)
 
 
 def _linkedins_dates_line(line: str) -> bool:
@@ -1305,6 +1308,8 @@ def _linkedins_dates_line(line: str) -> bool:
     between them ('Issued Jan 2025 · No Expiration Date', 'Issued Jan 2025 • Expires Jan 2027'), never a row that
     starts as one ('Earned Value Professional (EVP) | ...')."""
     left = _DATES_WORDS.sub(" ", _LABEL.sub(" ", _DATE.sub(" ", line)))
+    for _issuer, pattern in _ISSUERS:  # 'Issued Jan 2025 · The Linux Foundation'
+        left = pattern.sub(" ", left)
     return _dates_line(line) and not re.search(r"[^\W_]", left)
 
 
@@ -1340,6 +1345,15 @@ _LIST_HEADING = re.compile(r"\b(?:certifications?|certificates?|badges?|licen[cs
                            r"qualifications?|training|courses?|awards?)\b", re.IGNORECASE)
 _LIST_FILLER = re.compile(r"\b(?:my|our|the|list|of|and|as|professional|current|active|recent|selected|key)\b",
                           re.IGNORECASE)
+
+
+_PROFILE_PATH = re.compile(r"/(?:users?|profiles?|u|in|people)/[^/]+/?$", re.IGNORECASE)  # a person's own page
+
+
+def _profile_link(link: str) -> bool:
+    """True for a link alone over a list that is no certification's: the person's own page ('https://www.credly.com/
+    users/taylor-quinn', a LinkedIn page), a site's home page, or a link the box refuses ("")."""
+    return not credential_address(link) or bool(_PROFILE_PATH.search(urlsplit(web_link(link)).path))
 
 
 def _heading(line: str, names: list[str]) -> bool:
@@ -1484,9 +1498,17 @@ def _without_skills(lines: list[str]) -> list[str]:
     certifications section and drop the certifications after it, and a long one would be a row of its own. A resume's
     own 'Skills:' line, with its groups of skills under it ('Languages: ...', _SKILL_GROUP), stays: it ends the
     resume's Certifications section."""
-    return [line for above, line, below in zip(["", *lines], lines, [*lines[1:], ""])
-            if not (_SKILLS_LINE.fullmatch(line) and not _SKILL_GROUP.match(below) and (
+    return [line for index, (above, line) in enumerate(zip(["", *lines], lines))
+            if not (_SKILLS_LINE.fullmatch(line) and not _skill_group(lines[index + 1:index + 5]) and (
                 _dates_line(above) or _ID_LINE.match(above) or _link_alone(above) is not None))]
+
+
+def _skill_group(after: list[str]) -> bool:
+    """True when a resume's group of skills follows a 'Skills:' line ('Languages: English · Spanish'), never the next
+    certification of LinkedIn's list whose name starts so ('Databases: Relational Databases and SQL', with its issuer
+    and its 'Issued ...' line under it)."""
+    return bool(after and _SKILL_GROUP.match(after[0])) and not any(
+        _dates_line(line) or _ID_LINE.match(line) or _link_alone(line) is not None for line in after[1:])
 
 
 def _lines(text: str) -> list[list[str]]:
