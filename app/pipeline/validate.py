@@ -3244,9 +3244,11 @@ def _comma_field_title(role: str, rest: str) -> str:
     noun (the owner's choice, prompt v53): 'Software Engineer' and 'Backend' -> 'Backend Engineer', 'Senior Software
     Engineer' and 'Full Stack' -> 'Senior Full-Stack Engineer' (a field of two words takes a hyphen, as the HEADLINE
     example writes; one word, or one with a hyphen, stays as written), 'Software Engineer II' and 'Backend' -> 'Backend
-    Engineer II', 'Software Developer' and 'iOS' -> 'iOS Developer'. '' for anything else, which reads as before: a team
-    ('Payments'), another field ('Data', 'Security'), more than one part ('Backend, Payments'), a field with more words
-    ('Backend Systems') or another role before the comma ('Data Engineer', 'Mobile Software Engineer')."""
+    Engineer II', 'Software Developer' and 'iOS' -> 'iOS Developer'. A field word in small letters after a noun with a
+    capital takes one, as a title is written ('backend' -> 'Backend', 'ios' -> 'iOS'); a title all in small letters or
+    all in capitals keeps its own style. '' for anything else, which reads as before: a team ('Payments'), another field
+    ('Data', 'Security'), more than one part ('Backend, Payments'), a field with more words ('Backend Systems') or
+    another role before the comma ('Data Engineer', 'Mobile Software Engineer')."""
     parts = [part.strip() for part in rest.split(",") if not _LEVEL_PART.fullmatch(part)]
     after = _ROLE_LEVEL.match(parts[0]) if len(parts) == 1 else None  # 'Backend II'
     words = _comma_field_words(after.group("role") if after else parts[0]) if len(parts) == 1 else []
@@ -3261,7 +3263,10 @@ def _comma_field_title(role: str, rest: str) -> str:
         return ""
     number = trail or after
     level = f" {number.group('level')}" if number else ""
-    return f"{lead.group(0) if lead else ''}{'-'.join(words)} {generic.group('noun')}{level}"
+    noun = generic.group("noun")
+    if noun[0].isupper():  # 'Software Engineer, backend' -> 'Backend Engineer', as the line under the name writes it
+        words = [("iOS" if word == "ios" else word.capitalize()) if word.islower() else word for word in words]
+    return f"{lead.group(0) if lead else ''}{'-'.join(words)} {noun}{level}"
 
 
 # A software field's own title ('Senior Full-Stack Engineer', 'Backend Engineer II', 'iOS Developer'): what a generic

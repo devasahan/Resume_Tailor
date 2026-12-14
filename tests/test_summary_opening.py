@@ -449,7 +449,6 @@ def test_a_steady_careers_summary_for_each_post_type_passes_every_check(kind):
     ("Software Engineer II, Backend", "Backend Engineer II", "Backend Engineer"),
     # any spelling of a field: one word or a hyphenated one as written, two words with a hyphen
     ("Software Engineer, Back-End", "Back-End Engineer", "Back-End Engineer"),
-    ("Software Engineer, back end", "back-end Engineer", "back-end Engineer"),
     ("Software Engineer, Front End", "Front-End Engineer", "Front-End Engineer"),
     ("Software Engineer, Frontend", "Frontend Engineer", "Frontend Engineer"),
     ("Software Engineer, Fullstack", "Fullstack Engineer", "Fullstack Engineer"),
@@ -467,6 +466,43 @@ def test_a_steady_careers_summary_for_each_post_type_passes_every_check(kind):
 def test_a_comma_title_keeps_its_field(title, core, role):
     assert validate._title_core(title) == core
     assert validate._role_core(title) == role
+
+
+@pytest.mark.parametrize("title,core,role", [
+    # a field in small letters after a role in capitals takes capitals, as the line under the name writes a title
+    ("Software Engineer, backend", "Backend Engineer", "Backend Engineer"),
+    ("Software Engineer, back end", "Back-End Engineer", "Back-End Engineer"),
+    ("Senior Software Engineer, full stack", "Senior Full-Stack Engineer", "Full-Stack Engineer"),
+    ("Software Engineer, Back end", "Back-End Engineer", "Back-End Engineer"),
+    ("Software Developer, ios", "iOS Developer", "iOS Developer"),
+    ("Software Engineer, mobile (Remote)", "Mobile Engineer", "Mobile Engineer"),
+    # a title written all in small letters or all in capitals keeps its own style
+    ("software engineer, backend", "backend engineer", "backend engineer"),
+    ("SOFTWARE ENGINEER, BACKEND", "BACKEND ENGINEER", "BACKEND ENGINEER"),
+])
+def test_a_comma_field_in_small_letters_takes_the_titles_capitals(title, core, role):
+    assert validate._title_core(title) == core
+    assert validate._role_core(title) == role
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_a_small_letter_comma_field_reads_the_same_on_the_line_and_in_the_opening(plan):
+    """The model copies a post titled 'Software Engineer, backend': the line under the name and the summary's first
+    words both read 'Backend Engineer'."""
+    written = "Software Engineer, backend"
+    resume = Resume(profile=taylor(["", "", ""]), headline=written,
+                    summary="Software Engineer, backend with 9+ years of experience building order and billing APIs.",
+                    skills=[SkillGroup(category="Languages", skills=["Go"])],
+                    experience=[ResumeExperience(company_index=i, job_title=written if i == 0 else "Software Engineer",
+                                                 bullets=["Built the order API in Go for 300 stores."])
+                                for i in range(3)])
+    if plan == "A":
+        validate.same_title(resume)
+        assert resume.experience[0].job_title == "Backend Engineer"
+    else:
+        validate.same_headline(resume, written)
+    assert resume.headline == "Backend Engineer"
+    assert resume.summary.startswith("Backend Engineer with 9+ years of experience building")
 
 
 @pytest.mark.parametrize("title,core,role", [
