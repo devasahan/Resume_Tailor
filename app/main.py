@@ -1905,11 +1905,21 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         added = [Certification(name=row.name, issuer=row.issuer, year=row.year, expires=row.expires, url=row.url)
                  for row, have in changed if have]
         dropped = [row.name for row, have in changed if not have]
+        links: dict[str, str] = {}  # each unticked one's link as the base resume holds it now
+
+        def change(profile: Profile) -> None:
+            for name in dropped:
+                own = next((c for c in profile.certifications if validate.same_certification(c.name, name)), None)
+                if own is not None:
+                    links[name] = own.url
+            validate.change_certifications(profile, added, dropped)
+
         profile_id, owner = db.run_source(run_id)
         if profile_id is not None:  # remembered for the next jobs with this base resume (if it still exists)
-            db.change_profile(profile_id, user_id=owner,
-                              change=lambda profile: validate.change_certifications(profile, added, dropped))
-        rows = [row.model_copy(update={"have": have}) for row, have in zip(result.certifications, body.have)]
+            db.change_profile(profile_id, user_id=owner, change=change)
+        # an unticked row keeps the link the base resume had, so ticked again it comes back with that link
+        rows = [row.model_copy(update={"have": have, "url": row.url if have else links.get(row.name, row.url)})
+                for row, have in zip(result.certifications, body.have)]
         resume = result.resume.model_copy(deep=True)
         if result.untrimmed:  # start again from the bullets an earlier tick removed
             resume.experience = [exp.model_copy(deep=True) for exp in result.untrimmed]

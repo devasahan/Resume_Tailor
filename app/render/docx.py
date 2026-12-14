@@ -59,7 +59,6 @@ from .pdf import (
     TOP_MARGIN,
     Run,
     certification_dates,
-    certification_runs,
     contact_runs,
     education_dates,
     education_runs,
@@ -68,6 +67,7 @@ from .pdf import (
     page_break_job,
     person_name,
     skills_column,
+    split_certification_line,
     split_job_line,
     text_width,
     title_line,
@@ -259,7 +259,7 @@ def _row(doc, left: list[Run], right: str, width: float, size: float, body: floa
     if rest:
         paragraph.add_run().add_break()
         for run in rest:
-            _add_run(paragraph, run, size)
+            (_add_link if run.link else _add_run)(paragraph, run, size)
     return paragraph
 
 
@@ -350,7 +350,10 @@ def resume_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> by
     def certifications() -> None:  # only ones the person has, best for the job first
         _heading(doc, "CERTIFICATIONS", body, width, unit)
         for index, cert in enumerate(resume.certifications):
-            row = _row(doc, certification_runs(cert), certification_dates(cert), width, body, body)
+            dates = certification_dates(cert)
+            room = width - (text_width(dates, REGULAR, DATE_SIZE * body) + DATE_GAP * body if dates else 0.0)
+            left, rest = split_certification_line(cert, body, room)  # 'Verify' under it when it does not fit
+            row = _row(doc, left, dates, width, body, body, rest)
             row.paragraph_format.space_before = Pt(ENTRY_GAP * unit if index else 0.0)
 
     # since the two-page layout Certifications come before Education; before it, after (as on the PDF)

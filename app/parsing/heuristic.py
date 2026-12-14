@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from ..pipeline.facts import parse_point
 from ..pipeline.validate import same_certification
@@ -141,47 +142,106 @@ _DATE_WORD = re.compile(r"\b(?:issued|earned|obtained|awarded|completed|since)\b
 # The separators between a row's fields, with a space on each side: a dash or a dot inside a name never counts
 _ROW_SEPARATOR = re.compile(r"\s[·|]\s")
 # A link where a certification's field starts, as a line of the Profile page's box, an uploaded list or a resume ends
-# with one ('..., 2024, https://www.credly.com/badges/...'): a web address with http(s):// or www., or a host and a
-# path ('credly.com/badges/...', never 'Node.js/Express'), or another scheme ('javascript:', 'data:'), which is never
-# kept. A field starts the line, or comes after a space, a comma, '|', '·' or a bracket.
-_LINK_START = re.compile(r"(?:^|(?<=[\s,|·(\[<]))(?:(?i:https?:|www\.|javascript:|vbscript:|data:|file:|mailto:|ftp:)"
-                         r"|(?:[\w-]+\.)+(?!js\b)[a-z]{2,}/)")
+# with one ('..., 2024, https://www.credly.com/badges/...'): a web address with http(s):// or www., or a host in small
+# letters and a path ('credly.com/badges/...', never 'Node.js/Express' or 'Socket.io/Redis'), or another scheme
+# ('javascript:', 'data:') or a broken one ('https//www...', '//www...'), which is never kept. A scheme counts only with
+# no space after its colon, so a name such as 'JavaScript: The Advanced Concepts' or 'Big Data: Hadoop and Spark
+# Developer' is no link. A field starts the line, or comes after a space, a comma, '|', '·' or a bracket.
+_LINK_START = re.compile(r"(?:^|(?<=[\s,|·(\[<]))(?:(?i:(?:https?|javascript|vbscript|data|file|mailto|ftp):(?=\S)"
+                         r"|https?//(?=\S)|www\.)|//(?=[a-z0-9-]+\.)|(?:[a-z0-9-]+\.)+(?!js\b)[a-z]{2,}/)")
+# a link written with its scheme (maybe broken) or www., not a bare host and path
+_SCHEMED = re.compile(r"(?i:[a-z]+:|https?//|//|www\.)")
+_BARE_WWW = re.compile(r"(?i:www\.)[\w-]+(?:\.[\w-]+)+\.?")  # 'www.scrum.org' with no path: an issuer's name
 _FIELD_END = re.compile(r"\s[|·]\s|\t| {3}")  # where a link's field ends: a separator, a tab or a gap
 # Dates alone after a link and one space, as an upload of the app's own PDF reads a certification's row (its 'Verify'
 # read as the link, then one space, then the dates on the right): ' Mar 2025 – Mar 2028', ' Expires Mar 2027'
 _DATES_AFTER_LINK = re.compile(
     rf"\s(?:expires?\s+)?{_ROW_DATE}(?:\s*(?:-|–|—|to)\s*(?:{_ROW_DATE}|present|current))?\s*$", re.IGNORECASE)
 _CLOSING = {"(": ")", "[": "]", "<": ">"}
+# The words a person writes before a certification's link, never part of a field: 'Verify: ...', 'Credly: ...',
+# 'Credential URL ...', 'Verify at ...', '(Show credential: ...)'. A single word counts only with its colon, so an
+# issuer named 'Credly' before a link stays.
+_LINK_LABEL = re.compile(
+    r"(?:^|(?<=[\s,|·(\[]))(?P<open>[(\[])?\s*"
+    r"(?:(?:verify|verification|validate|validation|credly|badge|link|url)\s*:"
+    r"|(?:verify|validate)\s+(?:at|here)\s*:?|(?:credential|certificate|certification|badge|verification)\s+"
+    r"(?:url|link|id)\s*:?|(?:see|show)\s+credential\s*:?)\s*$", re.IGNORECASE)
 
 
 def take_link(line: str) -> tuple[str, str]:
     """(the link a certification's line gives, as written, or "" for none; the line without it). The link is the last
     field that starts as one (_LINK_START), up to the field's end: a space inside it stays in it, so a link written
     with a space is one link that cannot be opened, unless only dates follow that space to the end of the line. A full
-    stop or a comma after it and a bracket around it are no part of it. The fields around it keep their separators,
-    and dates after it get the gap a row has before its dates."""
-    found = None
-    for found in _LINK_START.finditer(line):
-        pass
-    if found is None:
+    stop or a comma after it, a bracket around it and a label before it ('Verify:', 'Credential URL', _LINK_LABEL)
+    are no part of it. No link is taken from inside a name: a host and a path with more words after it in its field
+    ('Socket.io/WebSockets Fundamentals'), or a bracket closed before the line's other fields ('Name (aws.amazon.com/
+    certification), Issuer, 2023'); nor a bare 'www.' host, an issuer's name. The fields around it keep their
+    separators, and dates after it get the gap a row has before its dates."""
+    for found in reversed(list(_LINK_START.finditer(line))):
+        start = found.start()
+        stop = _FIELD_END.search(line, start)
+        field = line[start:stop.start() if stop else len(line)].rstrip()
+        first = field.split()[0]
+        tail = field[len(first):]
+        alone = not tail.strip() or (not stop and bool(_DATES_AFTER_LINK.match(tail)))
+        opener = line[start - 1] if start else ""
+        closing = _CLOSING.get(opener, "")
+        head = line[:start - 1] if closing else line[:start]
+        label = _LINK_LABEL.search(line[:start])
+        if label:  # 'Verify: <link>', '(Credly: <link>)': the label goes with the link
+            closing = closing or _CLOSING.get(label.group("open") or "", "")
+            head = line[:label.start()]
+        shut = line.find(closing, start) if closing else -1
+        if shut != -1 and not _only_dates(line[shut + 1:]):
+            continue  # a bracket closed before the line's other fields: part of a name, as written
+        if not alone and not _SCHEMED.match(line, start):
+            continue  # a host and a path inside a name ('Socket.io/WebSockets Fundamentals'), no link
+        if alone and _BARE_WWW.fullmatch(first.rstrip(".,;" + closing)):
+            continue  # 'www.scrum.org': the issuer's name, as a bare 'credly.com' is
+        break
+    else:
         return "", line
-    start = found.start()
-    stop = _FIELD_END.search(line, start)
-    field = line[start:stop.start() if stop else len(line)].rstrip()
-    first = field.split()[0]
-    tail = field[len(first):]
-    end = start + (len(first) if not tail.strip() or (not stop and _DATES_AFTER_LINK.match(tail)) else len(field))
-    opener = line[start - 1] if start else ""
-    closing = _CLOSING.get(opener, "")
+    end = start + (len(first) if alone else len(field))
     link = line[start:end]
     if closing and link.endswith(closing):
         link = link[:-1]
     link = link.rstrip(".,;")
-    before = (line[:start - 1] if closing else line[:start]).rstrip(" \t,;:|·-–—")
+    before = head.rstrip(" \t,;:|·-–—")
     after = line[end:].removeprefix(closing)
     if after.strip() and not (after.startswith(("   ", "\t")) or _FIELD_END.match(after)):
         after = "   " + after.strip()  # dates after the link and one space
     return link, (before + after if before.strip() else after.lstrip(" \t,;:|·-–—"))
+
+
+def _only_dates(text: str) -> bool:
+    """True when `text` (what follows a link's closing bracket) is empty or only dates, after its separators."""
+    text = text.strip(" \t,;:|·-–—")
+    return not text or bool(_DATES_AFTER_LINK.match(" " + text))
+
+
+# The rest of a link that a narrow page wrapped onto the next line: one piece of a web address, with a digit, at least
+# 8 characters long ('00000000-0000-4000-8000-000000000001', 'ABCDE12345'), never dates alone ('2024-2027')
+_LINK_REST = re.compile(rf"(?!{_ROW_DATE}(?:[-–]{_ROW_DATE})?$)(?=\S*\d)[\w.~%/?#&=+-]{{8,}}")
+
+
+def _joined_links(lines: list[str]) -> list[str]:
+    """The lines, each that ends with a link cut at a '/' or a '-' ('https://www.credly.com/badges/', as a resume that
+    prints the whole address wraps it) joined with the next line when that line is the rest of the link (_LINK_REST),
+    so the link is read whole and its rest is no certification of its own. A site's own address
+    ('https://taylorquinn.dev/') is no cut link."""
+    joined: list[str] = []
+    for line in lines:
+        rest = line.strip()
+        if joined and _LINK_REST.fullmatch(rest):
+            link = take_link(joined[-1])[0]
+            before = rest.startswith(("/", "-"))  # cut before the '/' or the '-'
+            cut = link.endswith(("/", "-")) or before
+            address = web_link(link) if cut and joined[-1].rstrip().endswith(link) else ""
+            if address and (before or urlsplit(address).path.strip("/")):
+                joined[-1] = joined[-1].rstrip() + rest
+                continue
+        joined.append(line)
+    return joined
 
 
 def certification_url(value: str) -> str:
@@ -1044,19 +1104,22 @@ def _parse_certifications(lines: list[str], refused: list[str] | None = None) ->
     expires 2024)', the app's own 'Name · Issuer   Mar 2023 – Mar 2026'. A name is never split at a dash ('AWS Certified
     Solutions Architect – Professional'). LinkedIn's own lines ('Issued Jan 2023 · Expires Jan 2026', 'Expires Jan
     2026', 'Credential ID ...') are not certifications: their dates are the one above's. A line may end with the
-    certification's link ('Name, Issuer, 2024, https://www.credly.com/badges/...'; take_link), kept as its url when
-    the files can open it (certification_url), else added to `refused` and never read as another field; a link alone
-    on a line is the link of the one above."""
+    certification's link ('Name, Issuer, 2024, https://www.credly.com/badges/...', maybe after its label: 'Verify:
+    https://...'; take_link), kept as its url when the files can open it (certification_url), else added to `refused`
+    and never read as another field; a link alone on a line (maybe after its label: 'Credential URL: https://...') is
+    the link of the one above, and a link a narrow page wrapped onto the next line is read whole (_joined_links)."""
     certifications: list[Certification] = []
-    for raw in lines:
+    for raw in _joined_links(lines):
         line = _LIST_MARK.sub("", raw.strip())
-        if not line or _SKIP_CERT_LINE.match(line):
+        if not line:
             continue
         link, line = take_link(line)
         url = _kept_link(link, refused)
-        if not line.strip():  # a link alone, under its certification
+        if not line.strip():  # a link alone (maybe after its label: 'Credential URL: ...'), under its certification
             if url and certifications and not certifications[-1].url:
                 certifications[-1].url = url
+            continue
+        if _SKIP_CERT_LINE.match(line):
             continue
         expiring = _EXPIRES_RE.match(line)
         if expiring and not line[expiring.end():].strip(" ·|,"):  # a line of its own: 'Expires Jan 2026'
@@ -1138,17 +1201,19 @@ def read_certification_list(text: str, refused: list[str] | None = None) -> list
     name, its first date the year earned and a second date the expiry date. Number and exam-code columns and numbered
     titles between the rows ('2. Backend Engineer') are left out, and so is a bullet copied from Word ('•<tab>Name').
     The same certification twice is kept once. A line may end with the certification's link, and a table's cell may
-    hold it: kept as its url when it is one the files can open, else added to `refused` (_parse_certifications); a
-    link alone on a line is the link of the one above."""
-    lines = [line for line in text.replace("\r", "").splitlines() if line.strip()]
+    hold it (maybe after its label: 'Verify: https://...'): kept as its url when it is one the files can open, else
+    added to `refused` (_parse_certifications); a link alone on a line is the link of the one above, and a link a
+    narrow page wrapped onto the next line is read whole (_joined_links)."""
+    lines = _joined_links([line for line in text.replace("\r", "").splitlines() if line.strip()])
     table = any("\t" in line for line in lines)
     header: dict[int, str] | None = None
     found: list[Certification] = []
     for line in lines:
         if "\t" in line:
             raw = [cell.strip() for cell in line.split("\t")]
-            links = [(index, take_link(cell)[0]) for index, cell in enumerate(raw)]
-            links = [(index, link) for index, link in links if link and link == raw[index]]  # a cell that is a link
+            links = [(index, *take_link(cell)) for index, cell in enumerate(raw)]
+            # a cell that is a link, maybe after its label ('Verify: https://...')
+            links = [(index, link) for index, link, rest in links if link and not rest.strip()]
             url = next((kept for _index, link in links if (kept := _kept_link(link, refused))), "")
             raw = ["" if index in {index for index, _link in links} else cell for index, cell in enumerate(raw)]
             columns = _table_header(raw)
@@ -1163,8 +1228,11 @@ def read_certification_list(text: str, refused: list[str] | None = None) -> list
                 cells = [c for c in raw if c and not _ROW_NUMBER.fullmatch(c) and _LIST_MARK.sub("", c).strip()]
                 if not cells or cells[0].lower() in _HEADER_CELLS:
                     continue
-                if len(cells) == 1:  # a bullet and a whole line ('•<tab>Name, Issuer, 2022'): read the line
-                    found += _parse_certifications(cells)
+                if len(cells) == 1:  # a bullet and a whole line ('•<tab>Name, Issuer, 2022'), or a name and its link
+                    read = _parse_certifications(cells, refused)
+                    if read and url and not read[-1].url:
+                        read[-1].url = url
+                    found += read
                     continue
                 name, issuer = cells[0], ""
                 dates = [c for c in cells[1:] if re.fullmatch(_CERT_YEAR, c, re.IGNORECASE)]

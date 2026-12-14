@@ -505,6 +505,59 @@ def _link_notes(line: Line, x: float, y: float, size: float, height: float) -> l
     return [tuple(note) for note in notes + lines]
 
 
+def wrap_runs(runs: list[Run], width: float, size: float) -> list[Line]:
+    """`runs` wrapped by words into lines of at most `width` points at `size` (a word wider than a line, a long
+    URL, split by characters), as the sheet draws them (Sheet.wrap)."""
+    tokens: list[tuple[str, Run, bool]] = []
+    for run in runs:  # accents composed first, so a word split by characters never parts a letter from its accent
+        for part in SPACES.split(unicodedata.normalize("NFC", run.text)):
+            if part:
+                tokens.append((" " if part.isspace() else part, run, part.isspace()))
+    lines: list[Line] = []
+    current: Line = []
+    used = 0.0
+
+    def flush() -> None:
+        nonlocal current, used
+        while current and current[-1].text == " ":
+            current.pop()
+        if current:
+            lines.append(current)
+        current, used = [], 0.0
+
+    for text, run, is_space in tokens:
+        w = text_width(text, run.weight, size, run.tracking)
+        piece = Piece(text, run.weight, w, run.color, run.tracking, run.link, run.underline)
+        if is_space:
+            if current:  # no leading spaces on a line
+                current.append(piece)
+                used += w
+            continue
+        if used + w <= width + 1e-6:
+            current.append(piece)
+            used += w
+            continue
+        flush()
+        if w <= width:
+            current.append(piece)
+            used = w
+            continue
+        # one unbreakable token wider than the line (a long URL): split it by characters
+        chunk = ""
+        for ch in text:
+            if chunk and text_width(chunk + ch, run.weight, size, run.tracking) > width:
+                lines.append([Piece(chunk, run.weight, text_width(chunk, run.weight, size, run.tracking),
+                                    run.color, run.tracking, run.link, run.underline)])
+                chunk = ch
+            else:
+                chunk += ch
+        if chunk:
+            used = text_width(chunk, run.weight, size, run.tracking)
+            current = [Piece(chunk, run.weight, used, run.color, run.tracking, run.link, run.underline)]
+    flush()
+    return lines
+
+
 def _blank_pdf(paper: str, margin: float, top: float) -> FPDF:
     """An fpdf2 document of this paper and these margins, without fonts or pages."""
     pdf = FPDF(orientation="P", unit="pt", format=paper)
@@ -564,54 +617,7 @@ class Sheet:
         return self._wraps[key]
 
     def _wrap(self, runs: list[Run], width: float, size: float) -> list[Line]:
-        tokens: list[tuple[str, Run, bool]] = []
-        for run in runs:  # accents composed first, so a word split by characters never parts a letter from its accent
-            for part in SPACES.split(unicodedata.normalize("NFC", run.text)):
-                if part:
-                    tokens.append((" " if part.isspace() else part, run, part.isspace()))
-        lines: list[Line] = []
-        current: Line = []
-        used = 0.0
-
-        def flush() -> None:
-            nonlocal current, used
-            while current and current[-1].text == " ":
-                current.pop()
-            if current:
-                lines.append(current)
-            current, used = [], 0.0
-
-        for text, run, is_space in tokens:
-            w = text_width(text, run.weight, size, run.tracking)
-            piece = Piece(text, run.weight, w, run.color, run.tracking, run.link, run.underline)
-            if is_space:
-                if current:  # no leading spaces on a line
-                    current.append(piece)
-                    used += w
-                continue
-            if used + w <= width + 1e-6:
-                current.append(piece)
-                used += w
-                continue
-            flush()
-            if w <= width:
-                current.append(piece)
-                used = w
-                continue
-            # one unbreakable token wider than the line (a long URL): split it by characters
-            chunk = ""
-            for ch in text:
-                if chunk and text_width(chunk + ch, run.weight, size, run.tracking) > width:
-                    lines.append([Piece(chunk, run.weight, text_width(chunk, run.weight, size, run.tracking),
-                                        run.color, run.tracking, run.link, run.underline)])
-                    chunk = ch
-                else:
-                    chunk += ch
-            if chunk:
-                used = text_width(chunk, run.weight, size, run.tracking)
-                current = [Piece(chunk, run.weight, used, run.color, run.tracking, run.link, run.underline)]
-        flush()
-        return lines
+        return wrap_runs(runs, width, size)
 
     def para_height(self, runs: list[Run], size: float | None = None, x: float = 0.0) -> float:
         size = size or self.size
@@ -633,6 +639,12 @@ class Sheet:
                    size: float | None = None) -> float:
         first, later, _width = self._row_lines(left, right, rest, size or self.size)
         return (len(first) + len(later)) * self.size * self.line
+
+    def certification_line(self, cert: Certification, dates: str) -> tuple[list[Run], list[Run]]:
+        """A certification's line on this sheet: what goes beside its dates, and what goes on the line under it (see
+        split_certification_line)."""
+        dates_w = text_width(dates, REGULAR, DATE_SIZE * self.size) + DATE_GAP * self.size if dates else 0.0
+        return split_certification_line(cert, self.size, self.width - dates_w)
 
     def job_line(self, company: Company, title: str, dates: str) -> tuple[list[Run], list[Run]]:
         """A job line's two parts on this sheet: what goes beside the dates, and what goes on the line under it (see
@@ -1029,6 +1041,25 @@ def certification_runs(cert: Certification) -> list[Run]:
     return runs + ([Run(VERIFY, color=MUTED, link=link, underline=True)] if link else [])
 
 
+def split_certification_line(cert: Certification, size: float, width: float) -> tuple[list[Run], list[Run]]:
+    """A certification's line in two when its ' · Verify' does not fit on its last line: (what goes beside the dates,
+    what goes on the line under it). The first part is certification_runs when ' · Verify' fits on the last line the
+    name and the issuer take in `width` (the room left of the dates, at font size `size`; wrap_runs); else the name
+    and the issuer as a line without a link has them (they wrap there as they always did), and the second part is
+    'Verify' alone, without its ' · ', from the left margin, so 'Verify' never leaves a ' · ' at a line's end. The
+    second part is [] for a line without a link (every run saved before), whose runs are as they were. The PDF, the
+    Word file and the page fit all use it."""
+    runs = certification_runs(cert)
+    if not runs[-1].link:
+        return runs, []
+    head = certification_runs(cert.model_copy(update={"url": ""}))  # 'Name · Issuer', as without a link
+    last = (wrap_runs(head, width, size) or [[]])[-1]
+    if sum(piece.width for piece in last) + text_width(" · ", REGULAR, size) + text_width(VERIFY, REGULAR, size) \
+            <= width + 1e-6:  # ' · Verify' fits on the last line: the line as it is
+        return runs, []
+    return head, runs[-1:]
+
+
 def certification_dates(cert: Certification) -> str:
     """Its dates on the right, like a job's: 'Mar 2023 – Mar 2026' (earned – expires), 'Feb 2020' when it does not
     expire, 'Expires Mar 2026' when the date it was earned is not known."""
@@ -1189,13 +1220,14 @@ def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> S
                 sheet.para(extra)
 
     def certifications() -> None:  # only ones the person has, best for the job first
-        rows = [(certification_runs(cert), certification_dates(cert)) for cert in resume.certifications]
-        heights = [sheet.row_height(left, dates) for left, dates in rows]
+        dated = [(cert, certification_dates(cert)) for cert in resume.certifications]
+        rows = [(*sheet.certification_line(cert, dates), dates) for cert, dates in dated]  # 'Verify' may go under
+        heights = [sheet.row_height(left, dates, rest) for left, rest, dates in rows]
         sheet.heading("CERTIFICATIONS", keep=heights[0])
-        for index, ((left, dates), height) in enumerate(zip(rows, heights)):
+        for index, ((left, rest, dates), height) in enumerate(zip(rows, heights)):
             sheet.space(ENTRY_GAP * unit if index else 0.0)
             sheet.keep(height)
-            sheet.row(left, dates)
+            sheet.row(left, dates, rest)
 
     # since the two-page layout Certifications come before Education; before it, after
     sections = [(resume.certifications, certifications), (p.education, education)]

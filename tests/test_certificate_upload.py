@@ -1500,7 +1500,7 @@ def test_a_models_issuer_named_like_a_web_address_is_kept_but_a_link_is_not(mode
     Answer(client, rows=[{"name": "Machine Learning Foundations", "issuer": "coursera.org/verify/ABCDE12345",
                           "year": "Mar 15, 2024", "expires": ""}])
     assert answer(client, resume_id, [("coursera.pdf", LAYOUTS["coursera"][0])])["lines"] == [
-        "Machine Learning Foundations | Mar 2024"]
+        "Machine Learning Foundations | Mar 2024 | https://coursera.org/verify/ABCDE12345"]  # the rules add the link
 
 
 def test_a_model_never_adds_what_the_file_does_not_show(model_reader):
@@ -1544,7 +1544,7 @@ def test_a_models_link_is_never_added(model_reader):
             "year": "Mar 15, 2024", "expires": ""}
     Answer(client, rows=[link, {"name": "Python Developer Bootcamp: Zero to Job Ready", "issuer": "",
                                 "year": "Mar. 15, 2024", "expires": ""}])
-    assert answer(client, resume_id, [("udemy.pdf", pdf)])["lines"] == [line.rsplit(" | ", 1)[0]]  # it gave none
+    assert answer(client, resume_id, [("udemy.pdf", pdf)])["lines"] == [line]  # its link, as the rules read it
     Answer(client, rows=[link])
     only = answer(client, resume_id, [("udemy.pdf", pdf)])
     assert only["lines"] == [line]

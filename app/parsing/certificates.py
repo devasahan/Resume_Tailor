@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from docx.oxml.ns import qn
 from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from ..llm.base import CostCapError
 from ..llm.router import Router, keeps_settings
@@ -37,7 +38,7 @@ from ..pipeline.validate import (
     same_certification,
 )
 from ..prompts import certificates_system, certificates_user
-from ..render.pdf import display_url, web_link
+from ..render.pdf import web_link
 from ..schemas import EMAIL_RE, CertificateFile, Certification
 from ..storage.db import Database
 from .heuristic import (
@@ -182,7 +183,7 @@ def _docx_lines(doc) -> Iterator[str]:
             yield from _table_lines(rows)
         else:
             yield linked_text(block)  # a word that stands for its link ('Verify') read as the address
-            yield from _text_box_lines(block._p)
+            yield from _text_box_lines(block)
 
 
 def _table_rows(table: Table) -> Iterator[list[str]]:
@@ -207,21 +208,31 @@ def _table_rows(table: Table) -> Iterator[list[str]]:
             if shown not in seen:
                 seen.add(shown)
                 if shown not in texts:
-                    texts[shown] = "\n".join(p.text for p in shown.p_lst[:MAX_WORD_LINES])
+                    texts[shown] = "\n".join(_linked(p, table) for p in shown.p_lst[:MAX_WORD_LINES])
                 cells.append(texts[shown])
             column += tc.grid_span
         above = here
         yield cells
 
 
-def _text_box_lines(paragraph) -> Iterator[str]:
+def _linked(p, parent) -> str:
+    """A paragraph's text in a table's cell (`p`, the paragraph's element, in `parent`, the table) as python-docx gives
+    it, a word that stands for its link ('Verify') read as the address (linked_text), as in the file's paragraphs."""
+    return linked_text(Paragraph(p, parent)) if p.xpath("./w:hyperlink") else p.text
+
+
+def _text_box_lines(paragraph: Paragraph) -> Iterator[str]:
     """The lines in a Word paragraph's text boxes (a certificate made in Word often puts its text in them). Word writes
-    each box twice, the second copy for old readers (inside mc:Fallback): that copy is left out."""
-    for box in paragraph.iter(qn("w:txbxContent")):
+    each box twice, the second copy for old readers (inside mc:Fallback): that copy is left out. A line with a
+    hyperlink reads a word that stands for its link ('Verify') as the address (linked_text)."""
+    for box in paragraph._p.iter(qn("w:txbxContent")):
         if any(parent.tag == _MC_FALLBACK for parent in box.iterancestors()):
             continue
         for line in box.iter(qn("w:p")):
-            yield "".join(node.text or "" for node in line.iter(qn("w:t")))
+            if line.xpath("./w:hyperlink"):
+                yield linked_text(Paragraph(line, paragraph))
+            else:
+                yield "".join(node.text or "" for node in line.iter(qn("w:t")))
 
 
 def _page_text(page) -> str:
@@ -1043,9 +1054,10 @@ def _number_line(text: str) -> bool:
 
 def _row_link(part: str) -> bool:
     """True for the last part of a list's row when it starts with a link the box keeps (certification_url), maybe
-    with the row's dates after it: 'https://www.credly.com/badges/...   Mar 2024'."""
-    link, _rest = take_link(part)
-    return bool(certification_url(link)) and part.strip().startswith(link)
+    with the row's dates after it ('https://www.credly.com/badges/...   Mar 2024'), or is that link after its label
+    ('Verify: https://...', 'Credential URL: https://...'; take_link)."""
+    link, rest = take_link(part)
+    return bool(certification_url(link)) and (part.strip().startswith(link) or not rest.strip())
 
 
 def _dates_line(line: str) -> bool:
@@ -1259,8 +1271,10 @@ def read_certificate_text(text: str, person: str = "") -> list[Certification]:
 def _shown(rows: list[Certification], text: str, person: str) -> list[Certification]:
     """The model's rows that the file shows. The model is asked to copy each value as written: a name the file does not
     show is left out (or its bracket, when only that is not shown: '(SAA-C03)'), and so are an issuer and dates it
-    does not show, and a link it does not show or the box does not keep (certification_url; one link for one row
-    only). An issuer's own name counts as shown when the file names it so ('AWS': Amazon Web Services)."""
+    does not show, and a link the box does not keep (certification_url) or the file does not show as that same address
+    (web_link, never a part of one): for a list, as the link of the row's own line or alone on the line under it; for
+    one certificate, anywhere. One link goes to one row only. An issuer's own name counts as shown when the file names
+    it so ('AWS': Amazon Web Services)."""
     lines = [line for page in _lines(text) for line in page]
     normal = "\n".join(lines)
     letters = _letters(normal)
@@ -1275,6 +1289,7 @@ def _shown(rows: list[Certification], text: str, person: str) -> list[Certificat
     names = _people(lines, person)
     kept: list[Certification] = []
     links: set[str] = set()
+    shown_links = [web_link(take_link(line)[0]) for line in lines]  # each line's link as it opens ("" for none)
     for row in rows:
         name = _field(row.name)
         if _letters(name) not in letters:
@@ -1292,12 +1307,37 @@ def _shown(rows: list[Certification], text: str, person: str) -> list[Certificat
             shown = point is not None and (int(date) in years if _BARE_YEAR.fullmatch(date) else point in points)
             dates.append(date if shown else "")
         url = certification_url(row.url)
-        if url and (_letters(display_url(url)) not in letters or display_url(url).lower() in links):
+        address = web_link(url) if url else ""
+        own: set[str] = set()
+        if len(rows) > 1:  # a list: the link of the row's own line, or a link alone on the line under it
+            for index, line in enumerate(lines):
+                if _letters(name) in _letters(line):
+                    own.add(shown_links[index])
+                    if index + 1 < len(lines) and not take_link(lines[index + 1])[1].strip():
+                        own.add(shown_links[index + 1])
+        else:  # one certificate: the link it prints, wherever it is
+            own = set(shown_links)
+        if not address or address not in own - {""} or address in links:
             url = ""
         if url:
-            links.add(display_url(url).lower())
+            links.add(address)
         kept.append(Certification(name=name, issuer=issuer, year=dates[0], expires=dates[1], url=url))
     return _tidied(kept, names)
+
+
+def _with_links(rows: list[Certification], rules: list[Certification]) -> None:
+    """The model's rows (changed in place), each without a link given the link the rules read for the same
+    certification in the same file (same_certification; the one row of a certificate when both read one), each link
+    once: the model is asked to leave links out, and the box shows the link a file prints."""
+    used = {web_link(row.url) for row in rows if row.url}
+    for row in rows:
+        if row.url:
+            continue
+        same = [rule for rule in rules if rule.url and web_link(rule.url) not in used
+                and (same_certification(rule.name, row.name) or len(rows) == len(rules) == 1)]
+        if same:
+            row.url = same[0].url
+            used.add(web_link(row.url))
 
 
 # ------------------------------------------------------------------ the upload
@@ -1343,6 +1383,8 @@ async def _read_file(router: Router, db: Database, name: str, data: bytes | None
             )
             answered = outcome.value.certifications  # type: ignore[union-attr]
             read.rows, read.method = _shown(answered, text, person), f"model:{model_id}"
+            if any(not row.url for row in read.rows):  # the model is asked to leave links out: the rules add them
+                _with_links(read.rows, await asyncio.to_thread(read_certificate_text, text, person))
             if read.rows or not answered:  # an empty answer is trusted: the file shows none
                 return read
             read.fallback = INVENTED_NOTE

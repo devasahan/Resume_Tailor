@@ -473,8 +473,10 @@ class ProfileAnswer(LLMClient):
 @pytest.mark.parametrize("given,kept", [
     (BADGE + "6", BADGE + "6"),  # shown in the resume: kept
     (BADGE.removeprefix("https://") + "6", BADGE.removeprefix("https://") + "6"),  # written without https://
-    (BADGE + "9", ""),  # not in the resume: a model's own, never kept
-    ("javascript:alert(1)", ""), ("https://www.credly.com/badges/a b", ""),
+    # not in the resume (a model's own) or no link the box keeps: never kept, and the link the resume shows on its line
+    # takes its place, as the rules read it
+    (BADGE + "9", BADGE + "6"), ("javascript:alert(1)", BADGE + "6"),
+    ("https://www.credly.com/badges/a b", BADGE + "6"),
 ])
 def test_the_ai_resume_reader_keeps_only_a_link_the_resume_shows(router, db, given, kept):
     router.overrides[DEMO] = ProfileAnswer([given, BADGE + "6"])

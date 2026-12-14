@@ -394,7 +394,8 @@ def test_a_saved_run_with_links_changes_only_its_header(monkeypatch, links, shif
 
 def test_only_a_words_link_is_read_and_at_most_200_on_a_page():
     """A link taller than a line is over more than a word: its words are read as they are. A page holds a few links:
-    of a crafted page's thousands, the first 200 are read, so it takes no longer to read than its text."""
+    of a crafted page's thousands, only the first 200 are read (and none over more letters than a link word has:
+    tests/test_certification_link_fixes.py), so a crafted page reads in little more than its text's time."""
     pdf = FPDF(unit="pt")
     pdf.add_page()
     pdf.c_margin = 0
