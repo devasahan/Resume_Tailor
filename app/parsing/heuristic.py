@@ -166,6 +166,8 @@ _LINK_LABEL = re.compile(
     r"(?:(?:verify|verification|validate|validation|credly|badge|link|url)\s*:"
     r"|(?:verify|validate)\s+(?:at|here)\s*:?|(?:credential|certificate|certification|badge|verification)\s+"
     r"(?:url|link|id)\s*:?|(?:see|show)\s+credential\s*:?)\s*$", re.IGNORECASE)
+LABEL_ROOM = 80  # characters before a link searched for its label: the longest label with its bracket and spaces fits
+MAX_LINK_TRIES = 8  # link-like fields of one line looked at, from its end: a certification's line has one or two
 
 
 def take_link(line: str) -> tuple[str, str]:
@@ -176,8 +178,10 @@ def take_link(line: str) -> tuple[str, str]:
     are no part of it. No link is taken from inside a name: a host and a path with more words after it in its field
     ('Socket.io/WebSockets Fundamentals'), or a bracket closed before the line's other fields ('Name (aws.amazon.com/
     certification), Issuer, 2023'); nor a bare 'www.' host, an issuer's name. The fields around it keep their
-    separators, and dates after it get the gap a row has before its dates."""
-    for found in reversed(list(_LINK_START.finditer(line))):
+    separators, and dates after it get the gap a row has before its dates. Only the line's last MAX_LINK_TRIES fields
+    that start as a link are looked at, and only LABEL_ROOM characters before one for its label, so a long or crafted
+    line is read at once."""
+    for found in reversed(list(_LINK_START.finditer(line))[-MAX_LINK_TRIES:]):
         start = found.start()
         stop = _FIELD_END.search(line, start)
         field = line[start:stop.start() if stop else len(line)].rstrip()
@@ -187,7 +191,7 @@ def take_link(line: str) -> tuple[str, str]:
         opener = line[start - 1] if start else ""
         closing = _CLOSING.get(opener, "")
         head = line[:start - 1] if closing else line[:start]
-        label = _LINK_LABEL.search(line[:start])
+        label = _LINK_LABEL.search(line, max(0, start - LABEL_ROOM), start)  # its look-behind sees the letter before
         if label:  # 'Verify: <link>', '(Credly: <link>)': the label goes with the link
             closing = closing or _CLOSING.get(label.group("open") or "", "")
             head = line[:label.start()]
@@ -222,20 +226,21 @@ def _only_dates(text: str) -> bool:
 # The rest of a link that a narrow page wrapped onto the next line: one piece of a web address, with a digit, at least
 # 8 characters long ('00000000-0000-4000-8000-000000000001', 'ABCDE12345'), never dates alone ('2024-2027')
 _LINK_REST = re.compile(rf"(?!{_ROW_DATE}(?:[-–]{_ROW_DATE})?$)(?=\S*\d)[\w.~%/?#&=+-]{{8,}}")
+MAX_JOINED_LINK = 300  # characters: a link is joined no longer than a saved one can be (app/main.py MAX_LINK_CHARS)
 
 
 def _joined_links(lines: list[str]) -> list[str]:
     """The lines, each that ends with a link cut at a '/' or a '-' ('https://www.credly.com/badges/', as a resume that
     prints the whole address wraps it) joined with the next line when that line is the rest of the link (_LINK_REST),
-    so the link is read whole and its rest is no certification of its own. A site's own address
-    ('https://taylorquinn.dev/') is no cut link."""
+    so the link is read whole and its rest is no certification of its own, up to MAX_JOINED_LINK characters. A site's
+    own address ('https://taylorquinn.dev/') is no cut link."""
     joined: list[str] = []
     for line in lines:
         rest = line.strip()
         if joined and _LINK_REST.fullmatch(rest):
             link = take_link(joined[-1])[0]
             before = rest.startswith(("/", "-"))  # cut before the '/' or the '-'
-            cut = link.endswith(("/", "-")) or before
+            cut = (link.endswith(("/", "-")) or before) and len(link) + len(rest) <= MAX_JOINED_LINK
             address = web_link(link) if cut and joined[-1].rstrip().endswith(link) else ""
             if address and (before or urlsplit(address).path.strip("/")):
                 joined[-1] = joined[-1].rstrip() + rest

@@ -141,6 +141,7 @@ def _item_word(before: str, after: str) -> bool:
 MAX_PAGE_LINKS = 200  # web links of one PDF page looked at: a resume's page has a few; a crafted one is read as text
 MAX_WORD_HEIGHT = 72.0  # points: a link taller than this is over more than a word's line
 MAX_WORD_LETTERS = 24  # letters under a link: more than any of LINK_WORDS has ('credential:' has 11)
+SIDE_LETTERS = 64  # letters read on each side of a link word (_beside): the word or mark next to it, an email too
 
 
 def linked_page(page):
@@ -148,9 +149,9 @@ def linked_page(page):
     never a word of a sentence: _item_word) read as the address each opens: the letters under the link (by their
     middles) become one piece of text, the address, where the word was, so the words and gaps around it read as
     before. The page itself when it has none, or when its links cannot be read. Only a link of a word's height is
-    looked at, only the letters in its band of the page and under it (found by their middles in order), and none over
-    more letters than a link word has (MAX_WORD_LETTERS), so a page of many links and letters takes little longer to
-    read than its text."""
+    looked at, only the letters in its band of the page and under it (found by their middles in order), none over
+    more letters than a link word has (MAX_WORD_LETTERS), and only the letters next to a word to see what is beside it
+    (_beside), so a page of many links and letters takes little longer to read than its text."""
     try:
         links = [link for link in page.hyperlinks if _WEB.match(link.get("uri") or "")
                  and link["bottom"] - link["top"] <= MAX_WORD_HEIGHT][:MAX_PAGE_LINKS]
@@ -175,7 +176,7 @@ def linked_page(page):
                  if id(char) not in dropped and link["top"] <= (char["top"] + char["bottom"]) / 2 <= link["bottom"]]
         under.sort(key=lambda char: char["x0"])
         address = word_link("".join(char["text"] for char in under), link["uri"]) if under else ""
-        if address and not _item_word(*_beside(bands, under, dropped)):
+        if address and not _item_word(*_beside(bands, middles, under, dropped)):
             address = ""  # a word of a sentence ('the team website'): read as written
         if address:
             under[0]["text"], under[0]["x1"] = address, max(char["x1"] for char in under)
@@ -183,13 +184,19 @@ def linked_page(page):
     return page.filter(lambda obj: id(obj) not in dropped) if dropped else page
 
 
-def _beside(bands: dict[int, list], under: list, dropped: set[int]) -> tuple[str, str]:
+def _beside(bands: dict[int, list], middles: dict[int, list], under: list, dropped: set[int]) -> tuple[str, str]:
     """(the text before a link word's letters on its line, the text after them), as _ends_item reads it: the letters
-    of its band in order, a gap wider than half the font's size read as two spaces."""
+    of its band in order, a gap wider than half the font's size read as two spaces. Only the SIDE_LETTERS letters
+    nearest the word on each side are read (found by their middles: `middles`, as linked_page sorts each band), so a
+    crafted line of many letters is read at once."""
     top, bottom = min(char["top"] for char in under), max(char["bottom"] for char in under)
     taken = {id(char) for char in under} | dropped
-    line = sorted((char for band in range(int(top), int(bottom) + 1) for char in bands.get(band, ())
-                   if id(char) not in taken), key=lambda char: char["x0"])
+    near: list = []
+    for band in range(int(top), int(bottom) + 1):
+        if band in bands:
+            start, stop = bisect_left(middles[band], under[0]["x0"]), bisect_right(middles[band], under[-1]["x1"])
+            near += bands[band][max(0, start - SIDE_LETTERS):start] + bands[band][stop:stop + SIDE_LETTERS]
+    line = sorted((char for char in near if id(char) not in taken), key=lambda char: char["x0"])
 
     def text(chars: list, end: float) -> str:
         out, edge = "", None
@@ -201,8 +208,8 @@ def _beside(bands: dict[int, list], under: list, dropped: set[int]) -> tuple[str
             out += "  "
         return out
 
-    left = [char for char in line if char["x1"] <= under[0]["x0"] + 0.5]
-    right = [char for char in line if char["x0"] >= under[-1]["x1"] - 0.5]
+    left = [char for char in line if char["x1"] <= under[0]["x0"] + 0.5][-SIDE_LETTERS:]
+    right = [char for char in line if char["x0"] >= under[-1]["x1"] - 0.5][:SIDE_LETTERS]
     before = text(left, under[0]["x0"])
     after = text(right, right[0]["x0"]) if right else ""
     if right and right[0]["x0"] - under[-1]["x1"] > right[0].get("size", 10) / 2:
