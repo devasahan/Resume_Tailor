@@ -307,7 +307,10 @@ SPORTS_BENEFITS = [
     *(POST + f"\n\n{heading}\n- Health insurance from your first day\n- Life insurance" for heading in (
         "Benefits & Compensation", "Benefits and Compensation", "Benefits Overview", "Benefits Package",
         "Benefits Summary", "Benefits Offered", "Benefits/Perks", "Total Rewards Package", "What We Offer You",
-        "Benefits at Tailspin", "Perks at Tailspin Sports")),
+        "Benefits at Tailspin", "Perks at Tailspin Sports", "Benefits at a Glance",
+        "Perks at Fabrikam\u2019s Sports Lab")),
+    # "What you'll get" alone on its line, then a line that starts with 'To': the heading ends with its line
+    POST + "\n\nWhat you'll get\nTo support your health:\n- Health insurance from your first day\n- Life insurance",
 ]
 
 
@@ -366,8 +369,10 @@ def test_a_title_or_a_line_of_work_that_starts_with_benefits_is_no_benefits_head
 
 
 @pytest.mark.parametrize("heading", ["What you'll get to do:", "What you will get to work on:",
-                                     "What you\u2019ll get done in 90 days:"],
-                         ids=["get to do", "get to work on", "get done"])
+                                     "What you\u2019ll get done in 90 days:", "What you'll get up to:",
+                                     "What you\u2019ll get stuck into:", "What you'll get involved in:"],
+                         ids=["get to do", "get to work on", "get done", "get up to", "get stuck into",
+                              "get involved in"])
 def test_a_heading_of_the_work_is_no_benefits_heading(heading):
     """A heading of the job's work, "What you'll get to do:" (with either apostrophe), starts as "What you'll get:"
     starts the benefits, but it names no benefits: it stays, and the work after it still names the job's own areas."""

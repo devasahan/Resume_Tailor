@@ -1196,26 +1196,30 @@ _INDUSTRY_ONLY = frozenset(_compact(name) for name in (
 # its words alone on the line, marks around them allowed ('Benefits', '**Perks & Benefits**', 'Salary & Benefits'),
 # also with 'Compensation' or a '/' joined ('Benefits & Compensation', 'Benefits/Perks'), with one heading word after
 # them ('Benefits Overview', 'Benefits Package', 'Benefits Summary', 'Benefits Offered', 'Total Rewards Package') or
-# with 'at' and a name of up to 4 words, each starting with a capital ('Benefits at Tailspin Sports'). It is also its
-# words with a ':' right after them ('Benefits: health insurance ...', 'What we offer you:', 'Pay and benefits:',
-# "What you'll get:", with either apostrophe), or its words and a few more before a ':' that ends the line ('Our
-# benefits include:'). A post's title or a line of its work that goes on past such words with no ':' is no heading
-# ('Benefits Verification Specialist', a common title in hospital billing, 'Benefits Package Coordinator', '- Benefits
-# verification for 90 patients a day'): the work after it still counts, and only that line goes, as it names
-# benefits. Nor is a heading of the work that starts as "What you'll get:" does ("What you'll get to do:", 'What you
-# will get to work on:', "What you'll get done in 90 days:"): it names no benefits, so it stays with the work after
-# it. Known limits: a heading in other words ('Why join us?'), with a word before its words ('The perks:') or with
-# more words and no ':' ('Benefits & Wellbeing') is missed, so the lines under it count as the work unless they name a
-# benefit. A sentence of the work that names benefits is left out with them. A perks section placed before the work,
-# or a line read as a heading that is not one ('We offer billing services to 40 clinics:', a title 'Perks at Work
-# Coordinator'), cuts the rest of the post. An area only such a sentence or the part cut names is read against the
-# job's domain alone, as it was before the post was read: the safe failure
+# with 'at' and 'a Glance' or a name of up to 4 words, each starting with a capital, either apostrophe allowed in it
+# ('Benefits at a Glance', 'Benefits at Tailspin Sports'). It is also its words with a ':' right after them
+# ('Benefits: health insurance ...', 'What we offer you:', 'Pay and benefits:', "What you'll get:", with either
+# apostrophe), or its words and a few more before a ':' that ends the line ('Our benefits include:'). A post's title
+# or a line of its work that goes on past such words with no ':' is no heading ('Benefits Verification Specialist', a
+# common title in hospital billing, 'Benefits Package Coordinator', '- Benefits verification for 90 patients a day'):
+# the work after it still counts, and only that line goes, as it names benefits. Nor is a heading of the work that
+# starts as "What you'll get:" does, with 'to', 'done', 'up', 'involved' or 'stuck' next on its line ("What you'll get
+# to do:", 'What you will get to work on:', "What you'll get done in 90 days:", "What you'll get up to:", "What you'll
+# get stuck into:", "What you'll get involved in:"): it names no benefits, so it stays with the work after it. The
+# cost: "What you'll get to enjoy:" is no heading either. "What you'll get" alone on its line is one, whatever the
+# next line starts with. Known limits: a heading in other words ('Why join us?'), with a word before its words ('The
+# perks:') or with more words and no ':' ('Benefits & Wellbeing') is missed, so the lines under it count as the work
+# unless they name benefits, perks, a 401(k), paid time off or what 'we offer'. A sentence of the work that names
+# benefits is left out with them. A perks section placed before the work, or a line read as a heading that is not one
+# ('We offer billing services to 40 clinics:', a title 'Perks at Work Coordinator'), cuts the rest of the post. An
+# area only such a sentence or the part cut names is read against the job's domain alone, as it was before the post
+# was read: the safe failure
 _BENEFITS_HEADING = re.compile(
     r"^[^\w\n]*(?:(?:our|employee|salary|pay|compensation)(?:\s*(?:&|and))?\s+)?"
     r"(?:benefits|perks|(?:what\s+)?we\s+offer(?:\s+you)?|total\s+rewards"
-    r"|what\s+you(?:['\u2019]ll|\s+will)?\s+get(?!\s+(?:to|done)\b))"
+    r"|what\s+you(?:['\u2019]ll|\s+will)?\s+get(?![ \t]+(?:to|done|up|involved|stuck)\b))"
     r"(?:\s*(?:&|and|/)\s*(?:benefits|perks|compensation))?(?:\s+(?:overview|package|summary|offered)"
-    r"|\s+at\s+(?-i:[A-Z])[\w&.'-]*+(?:\s+(?-i:[A-Z])[\w&.'-]*+){0,3})?"
+    r"|\s+at\s+(?:a\s+glance|(?-i:[A-Z])[\w&.'\u2019-]*+(?:\s+(?-i:[A-Z])[\w&.'\u2019-]*+){0,3}))?"
     r"(?:[^\w\n:]*(?::|$)|[^\n:]{0,40}:[ \t]*$)", re.IGNORECASE | re.MULTILINE)
 _BENEFITS = re.compile(r"\b(?:benefits?|perks|401\s*\(?k|403\s*\(?b|paid\s+time\s+off|pto|we\s+offer)\b", re.IGNORECASE)
 _POST_PIECE = re.compile(r"(?<=[.!?])\s+|\n+")  # where a post's sentences and lines end
