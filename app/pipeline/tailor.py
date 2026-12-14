@@ -863,8 +863,9 @@ async def run_tailor(
                 target = most if words > most else max(fewest, words * rules.MAX_SUMMARY_LINES // summary_lines)
                 (strong if summary_lines >= STRONG_SUMMARY_LINES else soft).append(
                     f"The summary takes {summary_lines} lines: it has {words} words; cut it to {target} or fewer, in "
-                    "3 sentences: the role with its years and industries, the post's must-haves as hands-on work, and "
-                    "the strongest figure with the post's other areas (SUMMARY rule).")
+                    "3 sentences: the role with its years, what the candidate builds and the industries, the post's "
+                    "must-haves as hands-on work, and the strongest figure with the post's other areas (SUMMARY "
+                    "rule).")
             praise = rules.self_praise(resume.summary)
             if praise:
                 strong.append("The summary praises the candidate: " + "; ".join(f"'{s.strip()}'" for s in praise[:2])

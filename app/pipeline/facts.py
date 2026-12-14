@@ -211,11 +211,15 @@ def since_years(companies: list[Company], today: date | None = None) -> list[tup
 # The second line of <candidate_facts> (prompt v52), after the total: the years since each job started, and how the
 # model may use them (system.md, SUMMARY rule (1)). claim_flags reads the facts: a figure listed here is the person's
 # own only as the years it names ('6+ years' in the summary or the letter, validate.listed_years), never as a bullet's
-# '6', and the summary that gives one is marked for the person to confirm; any other is marked as an estimate.
+# '6', and the summary that gives one is marked for the person to confirm; any other is marked as an estimate. Since
+# prompt v53 the summary always says what the candidate builds, so the line no longer asks for the total years alone:
+# when no figure fits, the summary states no years in the area. The readers take only the line's head and its items,
+# whatever it says after them, so a run saved with the line of v52 is read the same way.
 SINCE_HEAD = "Years since a job started, counting that job and every later one"
-SINCE_USE = ("Use one only as the years in the job post's main area, exactly as written, and only when that job did "
-             "that area's work from its start and every later job did too, and the figure is at least the years the "
-             "job post asks for in that area; otherwise give the total years alone.")
+SINCE_USE = ("Use one only as the years in the job post's main area, exactly as written, and only when that area "
+             "started later in the career, that job did that area's work from its start and every later job did too, "
+             "and the figure is at least the years the job post asks for in that area; otherwise state no years in "
+             "that area.")
 
 
 def _plain(text: str) -> str:

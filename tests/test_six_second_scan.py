@@ -165,7 +165,7 @@ def test_a_copied_posting_title_becomes_the_roles_short_name(profile):
         validate.short_role_headline(resume)
         short[headline] = resume.headline
     assert short == {
-        "Senior Software Engineer, Full Stack (Payments Platform)": "Software Engineer",  # the model writes Full-Stack
+        "Senior Software Engineer, Full Stack (Payments Platform)": "Full-Stack Engineer",  # its field stays (v53)
         "AI Engineer II - Agentic Systems": "AI Engineer",
         "Staff Data Engineer, Analytics Infrastructure": "Data Engineer",
         "Manager, Customer Success": "Customer Success Manager",  # a bare role noun takes its function

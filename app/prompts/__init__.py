@@ -23,7 +23,7 @@ from ..pipeline.facts import (
 from ..pipeline.notes import clean_notes
 from ..schemas import PLANS, CareerStep, Certification, Company, JDAnalysis, Resume
 
-PROMPT_VERSION = "v52"
+PROMPT_VERSION = "v53"
 RETRY_MARKER = "Your previous answer was rejected"
 
 _DIR = Path(__file__).parent

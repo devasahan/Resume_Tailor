@@ -424,15 +424,17 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 
 # ---------------------------------------------------------------- the prompts
 # SHA-256 (first 16 hex digits) of Plan A's prompts: Plan B must never change them. As commit c987d37 wrote them
-# (before Plan B), then with prompt v52's stronger summary, the only change since: the SPECIALTIES and SUMMARY rules and
-# step 4's summary check in the system prompt, and the specialties line of the fix round (the same in both plans:
+# (before Plan B), then with prompt v52's stronger summary: the SPECIALTIES and SUMMARY rules and step 4's summary
+# check in the system prompt, and the specialties line of the fix round (the same in both plans:
 # tests/test_stronger_summary.py), with the review's fixes to the SUMMARY rule, step 4 and the CERTIFICATIONS rules;
-# the user prompt is unchanged.
+# then with prompt v53, the only change since: the SUMMARY rule's (1), whose first sentence always says what the
+# candidate builds, and step 4's check of it (the same in both plans: tests/test_summary_opening.py). The user prompt
+# and the fix round's are unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "601699d0fb497705", ("estimate", "us", False): "5d444a10ea7dea43",
-    ("estimate", "eu", True): "734add5ddc930070", ("estimate", "eu", False): "4dc34bde54f72ae2",
-    ("hints_only", "us", True): "777540049b73ecef", ("hints_only", "us", False): "2f14378f378afce6",
-    ("hints_only", "eu", True): "92acf997b8dec57c", ("hints_only", "eu", False): "716927a646690994",
+    ("estimate", "us", True): "95f077b6b8e5d413", ("estimate", "us", False): "8bcefe45f73e6c45",
+    ("estimate", "eu", True): "d5faa7cbb7103a3d", ("estimate", "eu", False): "e4bf5f8dec2d896a",
+    ("hints_only", "us", True): "88080dc54e4f5a0d", ("hints_only", "us", False): "8e824a76f0566204",
+    ("hints_only", "eu", True): "47b4f3d025c732c2", ("hints_only", "eu", False): "56b3e65d57c9776a",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "df5b12b9a46fba3c"
 SAMPLE_JOBS = [
@@ -461,7 +463,7 @@ def sample_revise(**kw) -> str:
 
 
 def test_plan_as_prompts_are_byte_identical_to_before():
-    assert PROMPT_VERSION == "v52"
+    assert PROMPT_VERSION == "v53"
     for (metrics, style, section), digest in PLAN_A_SYSTEM.items():
         assert sha(tailor_system(metrics, style, section)) == digest
         assert tailor_system(metrics, style, section, plan="A") == tailor_system(metrics, style, section)

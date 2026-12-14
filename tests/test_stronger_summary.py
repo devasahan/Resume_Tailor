@@ -87,11 +87,13 @@ def sentences_of(summary: str) -> list[str]:
     return ["".join(parts).strip() for parts in rules._summary_parts(summary)]
 
 
-# ------------------------------------------------------------------ the prompt (v52)
+# ------------------------------------------------------------------ the prompt (v52, as v53 keeps it)
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("spelling", ["us", "eu"])
-def test_the_prompt_is_v52_and_both_plans_share_the_new_summary_and_specialties(metrics, spelling):
-    assert prompts.PROMPT_VERSION == "v52"
+def test_the_prompt_is_v53_and_both_plans_share_the_new_summary_and_specialties(metrics, spelling):
+    """v52's summary and specialties, as v53 keeps them (v53's own first sentence is pinned in
+    tests/test_summary_opening.py)."""
+    assert prompts.PROMPT_VERSION == "v53"
     plan_a, plan_b = (prompts.tailor_system(metrics, spelling, plan=plan) for plan in ("A", "B"))
     for name in ("SUMMARY", "SPECIALTIES"):
         assert section(plan_a, name) == section(plan_b, name)  # one text for both plans
@@ -266,9 +268,9 @@ def test_the_facts_keep_their_first_line_and_add_the_years_since_each_job():
     assert second == since("3+ years since Northwind Labs (Mar 2023)", "6+ years since Bluefin Commerce (Jun 2020)")
     assert facts.SINCE_HEAD == "Years since a job started, counting that job and every later one"
     assert facts.SINCE_USE == ("Use one only as the years in the job post's main area, exactly as written, and only "
-                               "when that job did that area's work from its start and every later job did too, "
-                               "and the figure is at least the years the job post asks for in that area; otherwise "
-                               "give the total years alone.")
+                               "when that area started later in the career, that job did that area's work from its "
+                               "start and every later job did too, and the figure is at least the years the job post "
+                               "asks for in that area; otherwise state no years in that area.")
     assert facts.since_years(jobs_of(THREE).companies, TODAY) == [(0, "3+ years"), (1, "6+ years")]
     assert [facts.years_since(jobs_of(THREE).companies, index, TODAY) for index in range(3)] == [
         "3+ years", "6+ years", "8+ years"]
@@ -722,8 +724,8 @@ def test_the_rewrite_pass_texts_describe_the_new_summary(router, db, registry):
     assert result.status == "ok" and result.retries == 1, result.error
     asked = client.fix_round()
     assert re.search(r"The summary takes \d lines: it has \d+ words; cut it to \d+ or fewer, in 3 sentences: the role "
-                     r"with its years and industries, the post's must-haves as hands-on work, and the strongest figure "
-                     r"with the post's other areas \(SUMMARY rule\)\.", asked), asked
+                     r"with its years, what the candidate builds and the industries, the post's must-haves as hands-on "
+                     r"work, and the strongest figure with the post's other areas \(SUMMARY rule\)\.", asked), asked
     assert re.search(r"The summary lists the skills again \([^)]*\)\. Name the post's must-have tools only inside what "
                      r"was built or done, at most 5 in one sentence and 10 in all, never as a bare list \(SUMMARY "
                      r"rule\); the SKILLS section lists the rest\.", asked), asked
