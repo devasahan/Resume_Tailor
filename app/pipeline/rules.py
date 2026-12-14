@@ -1192,28 +1192,48 @@ _INDUSTRY_ONLY = frozenset(_compact(name) for name in (
 
 # A job post's benefits name what the job gives, never its work ('Benefits: health insurance, dental and vision
 # insurance, a 401(k) match'): a benefits heading starts them, to the post's end, and before it each sentence or line
-# that names benefits, perks, a 401(k), paid time off or what 'we offer' is one of them. A heading starts a line: its
-# words alone on the line, marks around them allowed ('Benefits', '**Perks & Benefits**', 'Salary & Benefits'), its
-# words with a ':' right after them ('Benefits: health insurance ...', 'What we offer:', 'Pay and benefits:', "What
-# you'll get:", with either apostrophe), or its words and a few more before a ':' that ends the line ('Our benefits
-# include:'). A post's title or a line of its work that goes on past such words with no ':' is no heading ('Benefits
-# Verification Specialist', a common title in hospital billing, '- Benefits verification for 90 patients a day'): the
-# work after it still counts, and only that line goes, as it names benefits. An area only such a line names, or only
-# the work after a heading of work read as benefits ("What you'll get to do:"), is read against the job's domain
-# alone, as it was before the post was read: the safe failure
+# that names benefits, perks, a 401(k), paid time off or what 'we offer' is one of them. A heading starts a line. It is
+# its words alone on the line, marks around them allowed ('Benefits', '**Perks & Benefits**', 'Salary & Benefits'),
+# also with 'Compensation' or a '/' joined ('Benefits & Compensation', 'Benefits/Perks'), with one heading word after
+# them ('Benefits Overview', 'Benefits Package', 'Benefits Summary', 'Benefits Offered', 'Total Rewards Package') or
+# with 'at' and a name of up to 4 words, each starting with a capital ('Benefits at Tailspin Sports'). It is also its
+# words with a ':' right after them ('Benefits: health insurance ...', 'What we offer you:', 'Pay and benefits:',
+# "What you'll get:", with either apostrophe), or its words and a few more before a ':' that ends the line ('Our
+# benefits include:'). A post's title or a line of its work that goes on past such words with no ':' is no heading
+# ('Benefits Verification Specialist', a common title in hospital billing, 'Benefits Package Coordinator', '- Benefits
+# verification for 90 patients a day'): the work after it still counts, and only that line goes, as it names
+# benefits. Nor is a heading of the work that starts as "What you'll get:" does ("What you'll get to do:", 'What you
+# will get to work on:', "What you'll get done in 90 days:"): it names no benefits, so it stays with the work after
+# it. Known limits: a heading in other words ('Why join us?'), with a word before its words ('The perks:') or with
+# more words and no ':' ('Benefits & Wellbeing') is missed, so the lines under it count as the work unless they name a
+# benefit. A sentence of the work that names benefits is left out with them. A perks section placed before the work,
+# or a line read as a heading that is not one ('We offer billing services to 40 clinics:', a title 'Perks at Work
+# Coordinator'), cuts the rest of the post. An area only such a sentence or the part cut names is read against the
+# job's domain alone, as it was before the post was read: the safe failure
 _BENEFITS_HEADING = re.compile(
     r"^[^\w\n]*(?:(?:our|employee|salary|pay|compensation)(?:\s*(?:&|and))?\s+)?"
-    r"(?:benefits|perks|(?:what\s+)?we\s+offer|total\s+rewards|what\s+you(?:['\u2019]ll|\s+will)?\s+get)"
-    r"(?:\s*(?:&|and)\s*(?:benefits|perks))?(?:[^\w\n:]*(?::|$)|[^\n:]{0,40}:[ \t]*$)", re.IGNORECASE | re.MULTILINE)
+    r"(?:benefits|perks|(?:what\s+)?we\s+offer(?:\s+you)?|total\s+rewards"
+    r"|what\s+you(?:['\u2019]ll|\s+will)?\s+get(?!\s+(?:to|done)\b))"
+    r"(?:\s*(?:&|and|/)\s*(?:benefits|perks|compensation))?(?:\s+(?:overview|package|summary|offered)"
+    r"|\s+at\s+(?-i:[A-Z])[\w&.'-]*+(?:\s+(?-i:[A-Z])[\w&.'-]*+){0,3})?"
+    r"(?:[^\w\n:]*(?::|$)|[^\n:]{0,40}:[ \t]*$)", re.IGNORECASE | re.MULTILINE)
 _BENEFITS = re.compile(r"\b(?:benefits?|perks|401\s*\(?k|403\s*\(?b|paid\s+time\s+off|pto|we\s+offer)\b", re.IGNORECASE)
 _POST_PIECE = re.compile(r"(?<=[.!?])\s+|\n+")  # where a post's sentences and lines end
 
 
 def _job_part(post: str) -> str:
-    """The job post without its benefits (_BENEFITS_HEADING, _BENEFITS), whose 'health insurance' is no area of the
-    job's own. Linear in the post's length: each line start reads only that line's marks, a heading's few words and
-    what ends its line, and each run of spaces once (the '&' or 'and' a heading may hold after 'Our' or 'Salary' comes
-    after its own spaces, never between two runs that may share them: that took about 12 s on 20,000 spaces)."""
+    """The job post without its benefits, whose 'health insurance' is no area of the job's own: the post before its
+    first benefits heading ('Benefits', 'Benefits & Compensation', 'Benefits Overview', 'Benefits at Tailspin Sports',
+    'What we offer:', "What you'll get:", never "What you'll get to do:"), without each sentence or line that names
+    benefits, perks, a 401(k), paid time off or what 'we offer' (_BENEFITS_HEADING, _BENEFITS). Known limits, as the
+    comment above them says: the lines under a heading it misses ('Why join us?', 'The perks:') stay in the work; a
+    sentence of the work that names benefits is left out; a perks section placed before the work, or a line read as a
+    heading that is not one ('We offer billing services to 40 clinics:'), cuts the rest, and an area only the part cut
+    names is read against the job's domain alone: the safe failure. Linear in the post's length: each line start reads
+    only that line's marks, a heading's few words and what ends its line, and each run of spaces or marks a few times
+    at most (the '&' or 'and' a heading may hold after 'Our' or 'Salary' comes after its own spaces, never between two
+    runs that may share them: that took about 12 s on 20,000 spaces; a name after 'at' keeps the marks it ends with,
+    never giving them back one at a time to what ends the line: that took about 5 s on 20,000 marks)."""
     heading = _BENEFITS_HEADING.search(post)
     work = post[:heading.start()] if heading else post
     return "\n".join(piece for piece in _POST_PIECE.split(work) if not _BENEFITS.search(piece))

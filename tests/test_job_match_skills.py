@@ -302,6 +302,12 @@ SPORTS_BENEFITS = [
     *(POST + f"\n\n{heading}\n- Health insurance from your first day\n- Life insurance" for heading in (
         "Salary & Benefits", "Pay and benefits:", "We offer:", "What you'll get:", "What you\u2019ll get:",
         "Our benefits include:")),
+    # ... joined with 'Compensation' or a '/', with one more word ('Benefits Overview', 'What We Offer You'), or 'at'
+    # and the company's name
+    *(POST + f"\n\n{heading}\n- Health insurance from your first day\n- Life insurance" for heading in (
+        "Benefits & Compensation", "Benefits and Compensation", "Benefits Overview", "Benefits Package",
+        "Benefits Summary", "Benefits Offered", "Benefits/Perks", "Total Rewards Package", "What We Offer You",
+        "Benefits at Tailspin", "Perks at Tailspin Sports")),
 ]
 
 
@@ -331,6 +337,8 @@ def test_the_jobs_own_area_stays_beside_the_benefits():
 
 # (a post whose title or a line of its work starts with 'Benefits', the work _job_part reads in it)
 CLINIC_WORK = "Fabrikam Health. You will run insurance verification and submit insurance claims in Epic."
+CLINIC_BULLET = ("Ran insurance verification in Epic for 90 patients a day, cutting denied insurance claims from 14% "
+                 "to 6%.")
 BENEFITS_WORDS_IN_THE_WORK = [
     ("Benefits Verification Specialist\n" + CLINIC_WORK, CLINIC_WORK.replace(". ", ".\n")),
     ("Benefits Coordinator\n" + CLINIC_WORK, CLINIC_WORK.replace(". ", ".\n")),
@@ -338,30 +346,50 @@ BENEFITS_WORDS_IN_THE_WORK = [
       "a day\n- Run insurance verification in Epic\n- Submit insurance claims"),
      ("Patient Access Representative at Fabrikam Health.\nResponsibilities:\n- Run insurance verification in Epic\n"
       "- Submit insurance claims")),
+    # a title that starts with a heading's words and one more heading word ('Benefits Package')
+    ("Benefits Package Coordinator\n" + CLINIC_WORK, CLINIC_WORK.replace(". ", ".\n")),
+    ("Benefits Overview Specialist\n" + CLINIC_WORK, CLINIC_WORK.replace(". ", ".\n")),
 ]
 
 
-@pytest.mark.parametrize(("post", "work"), BENEFITS_WORDS_IN_THE_WORK, ids=["title", "another title", "work line"])
+@pytest.mark.parametrize(("post", "work"), BENEFITS_WORDS_IN_THE_WORK,
+                         ids=["title", "another title", "work line", "package title", "overview title"])
 def test_a_title_or_a_line_of_work_that_starts_with_benefits_is_no_benefits_heading(post, work):
-    """'Benefits Verification Specialist' (a common title in hospital billing), 'Benefits Coordinator' or a work line
-    '- Benefits verification ...' is no heading of the post's benefits: only that line goes (it names benefits), and
-    the work after it still names the job's own areas."""
+    """'Benefits Verification Specialist' (a common title in hospital billing), 'Benefits Coordinator', 'Benefits
+    Package Coordinator' or a work line '- Benefits verification ...' is no heading of the post's benefits: only that
+    line goes (it names benefits), and the work after it still names the job's own areas."""
     assert rules._job_part(post) == work
     areas = ["Insurance Verification", "Insurance Claims"]
-    bullet = "Ran insurance verification in Epic for 90 patients a day, cutting denied insurance claims from 14% to 6%."
-    resume = one_job("Medical Billing Specialist", areas, bullets=[bullet])
+    resume = one_job("Medical Billing Specialist", areas, bullets=[CLINIC_BULLET])
+    assert rules.clean_specialties(resume, (), "", None, domain="Healthcare", post=post) == []
+    assert resume.specialties == areas
+
+
+@pytest.mark.parametrize("heading", ["What you'll get to do:", "What you will get to work on:",
+                                     "What you\u2019ll get done in 90 days:"],
+                         ids=["get to do", "get to work on", "get done"])
+def test_a_heading_of_the_work_is_no_benefits_heading(heading):
+    """A heading of the job's work, "What you'll get to do:" (with either apostrophe), starts as "What you'll get:"
+    starts the benefits, but it names no benefits: it stays, and the work after it still names the job's own areas."""
+    post = heading + "\n" + CLINIC_WORK
+    assert rules._job_part(post) == heading + "\n" + CLINIC_WORK.replace(". ", ".\n")
+    areas = ["Insurance Verification", "Insurance Claims"]
+    resume = one_job("Medical Billing Specialist", areas, bullets=[CLINIC_BULLET])
     assert rules.clean_specialties(resume, (), "", None, domain="Healthcare", post=post) == []
     assert resume.specialties == areas
 
 
 @pytest.mark.parametrize("post", ["Our" + " " * 20000 + "x", "Salary" + "\n" * 20000 + "x",
                                   "Pay and" + " " * 20000 + "x", "Benefits" + "*" * 20000 + "x",
-                                  "What you" + " " * 20000 + "x", "*" * 20000 + "x", "Our \n" * 4000],
-                         ids=["our", "salary", "pay and", "benefits", "what you", "marks", "lines"])
+                                  "What you" + " " * 20000 + "x", "*" * 20000 + "x", "Our \n" * 4000,
+                                  "Benefits at T" + ".&'-" * 5000 + " x", "Benefits at T" + "a" * 20000 + " x"],
+                         ids=["our", "salary", "pay and", "benefits", "what you", "marks", "lines", "at marks",
+                              "at letters"])
 def test_the_benefits_are_found_in_linear_time(post):
     """Each line start reads only that line's marks and the few words of a heading: a post of 20,000 spaces after
     'Our' takes about a millisecond (a heading read with the spaces before and after an optional '&' or 'and' as two
-    runs that may share them took about 12 s)."""
+    runs that may share them took about 12 s), and so does 'Benefits at T' and 20,000 marks (a name after 'at' that
+    gave its last marks back one at a time to what ends the line took about 5 s)."""
     started = time.perf_counter()
     rules._job_part(post)
     assert time.perf_counter() - started < 0.5
