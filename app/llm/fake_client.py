@@ -204,19 +204,33 @@ def post_industry(jd: str) -> str:
     return next((name for name, words in INDUSTRIES if re.search(rf"\b(?:{words})\b", jd, re.IGNORECASE)), "")
 
 
-# What a post asks for only as a plus: a sentence or a line with one of these ('Preferred: C#, MongoDB', 'Nice to have:
-# Kafka', 'Python is a plus')
+# What a post asks for only as a plus: a part of a sentence or a line with one of these ('Preferred: C#, MongoDB',
+# 'Nice to have: Kafka', 'Python is a plus'), and the same as a heading, whose terms follow it ('nice to have: MongoDB')
 _PREFERRED = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus|a plus|pluses)\b", re.IGNORECASE)
+_PREFERRED_HEAD = re.compile(r"\b(?:preferred|nice[ -]to[ -]have|bonus(?:es)?|pluses)\b[^:;.]{0,30}:", re.IGNORECASE)
 
 
 def preferred_only(jd: str, keywords: list[str]) -> list[str]:
-    """The post's keywords it names only where it asks for them as a plus (a sentence or a line with _PREFERRED), in
-    its order: the demo's nice-to-have skills (prompt v54: the Check before you send list shows the ones the resume
-    leaves out)."""
-    parts = [part for part in re.split(r"(?<=[.!?])\s+|\n+", jd) if part.strip()]
+    """The post's keywords it names only where it asks for them as a plus, in its order: the demo's nice-to-have skills
+    (prompt v54: the Check before you send list shows the ones the resume leaves out). A sentence, a line or a part of
+    one after a semicolon asks for its terms as a plus when it holds one of _PREFERRED ('MongoDB is a plus', 'Python
+    (preferred)'); after such a heading only the terms that follow it do ('Must have: TypeScript, CI/CD, nice to have:
+    MongoDB'), and inside brackets only the bracket's own ('AWS (Kubernetes preferred)')."""
+    plus: list[str] = []
+    other: list[str] = []
+    for part in re.split(r"(?<=[.!?])\s+|\n+|;", jd):
+        for inside in re.findall(r"\(([^()]*)\)", part):
+            if _PREFERRED.search(inside) and _PREFERRED.sub("", inside).strip(" ,."):  # terms with their cue
+                plus.append(inside)
+                part = part.replace(f"({inside})", " ")
+        head = _PREFERRED_HEAD.search(part)
+        if head:
+            other.append(part[:head.start()])
+            plus.append(part[head.end():])
+        else:
+            (plus if _PREFERRED.search(part) else other).append(part)
     return [term for term in keywords
-            if any(count(part, term) for part in parts)
-            and all(_PREFERRED.search(part) for part in parts if count(part, term))]
+            if any(count(part, term) for part in plus) and not any(count(part, term) for part in other)]
 
 
 def job_facts(jd: str) -> dict:

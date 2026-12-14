@@ -74,8 +74,8 @@ NEW_RULE_1 = [
      "area's work from its start, as did every later job (never for work that began partway through a job, such as "
      "LLM work, common only from 2023), and that is at least the years the JD asks for in that area; when it started "
      'later but no figure fits, "now" goes before that phrase ("10+ years of experience, now building LLM agents"), '
-     "so the total years never read as years in that area; then the settings or industries the candidate worked in "
-     "that match the JD"),
+     "so the total years never read as years in that area; then the settings that match the JD and the job's own "
+     "industry, when the candidate worked in them (never another industry)"),
 ]
 
 
@@ -100,7 +100,7 @@ def test_the_prompt_is_v54_and_sentence_1_always_says_what_the_candidate_builds(
     # in the order of the sentence: the title and the total years, the area years (only when it started later) before
     # the phrase, the industries after it
     order = ["the total years of experience EXACTLY", "in every career, what the candidate builds",
-             "the years in that area go before that phrase", "then the settings or industries"]
+             "the years in that area go before that phrase", "then the settings that match the JD"]
     assert [first.index(part) for part in order] == sorted(first.index(part) for part in order)
     assert first.endswith("if the facts say the years are unknown, do not state a number of years;")
     assert len(first.split()) < 320  # v52's 184, the study's draft 286, and the "now" case for a later start
@@ -942,8 +942,8 @@ FIVE_LINES = ("Senior Data Engineer with 10+ years of experience building ETL pi
 
 
 def test_the_rewrite_line_asks_for_what_the_candidate_builds(router, db, registry):
-    """A summary over its 4 lines is asked back in 3 sentences whose first gives the role with its years, what the
-    candidate builds and the industries."""
+    """A summary over its 4 lines is asked back in 3 sentences whose first gives the role with its years and what the
+    candidate builds, and an industry only when it is the job's own or the post asks for it (prompt v54)."""
     def five_lines(sections):
         sections["summary"] = FIVE_LINES.replace("Senior Data Engineer", sections["headline"], 1)
 
@@ -954,11 +954,13 @@ def test_the_rewrite_line_asks_for_what_the_candidate_builds(router, db, registr
                                            model_id="demo-concise", save=False, time_limit=0))
     assert result.status == "ok" and result.retries == 1, result.error
     found = re.search(r"The summary takes (\d) lines: it has (\d+) words; cut it to (\d+) or fewer, in 3 sentences: "
-                      r"the role with its years, what the candidate builds and the industries, the post's must-haves "
+                      r"the role with its years and what the candidate builds \(an industry only when it is the "
+                      r"job's own or the JD asks for it\), the post's must-haves "
                       r"as hands-on work, and the strongest figure with the post's other areas \(SUMMARY rule\)\.",
                       client.fix_round())
     assert found and found.group(1) == "5", client.fix_round()
     assert "the role with its years and industries" not in client.fix_round()
+    assert "what the candidate builds and the industries" not in client.fix_round()
 
 
 def test_the_admins_note_stays_so_saved_runs_keep_theirs():

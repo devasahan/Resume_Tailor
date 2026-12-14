@@ -849,6 +849,23 @@ def _place(item: str, analysis: JDAnalysis | None, evidence: str) -> int | None:
 PHRASES_NOTE = "Skills: left out phrases the bullets already show: "
 
 
+# The people a post asks the engineer to work with, listed as a skill ('Product Managers', 'Designers', 'Stakeholders'):
+# never a skill (prompt v54, SKILLS: the summary or a bullet shows them), read as a plural role noun at its end. 'QA'
+# and 'Documentation' stay: they are practices
+_PEOPLE_ITEM = re.compile(r"(?:^|\s)(?:managers|designers|researchers|scientists|analysts|stakeholders|owners)$",
+                          re.IGNORECASE)
+
+
+def _ai_tools_together(pairs: list[tuple[int | None, str]]) -> list[tuple[int | None, str]]:
+    """A row's (place, item) pairs, each AI coding tool it lists at the best place among them (prompt v54: the skills
+    list every one the bullets or the summary name next to each other, add_ai_coding_tools), so the sort keeps them
+    where the model or add_ai_coding_tools put them, and a row too long for its line cuts its later items first."""
+    tools = [place for place, item in pairs if place is not None and _coding_tools(item, False)]
+    if len(tools) < 2:
+        return pairs
+    return [(min(tools) if place is not None and _coding_tools(item, False) else place, item) for place, item in pairs]
+
+
 def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitStyle | None = None) -> list[str]:
     """The skills as the owner asked (prompt v43, v44): at most 3 rows, each kept to one line as the PDF draws it at
     `style` (the run's own; the design's sizes on Letter when not given), at most 27 items, the Languages row first. A
@@ -874,10 +891,14 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
     the row with the most. Changes the resume; returns notes naming what was left out, and what moved."""
     style = style or design_style("Letter")
     evidence = evidence_text(resume)
+    people = [item for group in resume.skills for item in group.skills if _PEOPLE_ITEM.search(item.strip())]
+    for group in resume.skills:  # the post's people are never skills (prompt v54)
+        group.skills = [item for item in group.skills if not _PEOPLE_ITEM.search(item.strip())]
     placed = [(group, [(_place(item, analysis, evidence), item) for item in group.skills]) for group in resume.skills]
     if all(place is None for _group, pairs in placed for place, _item in pairs):
         placed = [(group, [(PHRASE if _concept(item) else RELATED, item) for _place_, item in pairs])
                   for group, pairs in placed]
+    placed = [(group, _ai_tools_together(pairs)) for group, pairs in placed]
     left_out = [item for _group, pairs in placed for place, item in pairs if place is None]
     rows = []
     for group, pairs in placed:
@@ -958,7 +979,7 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
     for group, kept in rows:
         group.skills = [item for _place_, item in kept]
     resume.skills = [group for group, _kept in rows]
-    notes = []
+    notes = [f"Skills: left out the people the post asks you to work with: {_listed(people)}."] if people else []
     # the phrases the summary or a bullet shows, and certifications, get a note of their own
     phrases = [item for item in left_out if _concept(item) and _shown(evidence, item)]
     shown = set(phrases)
@@ -1089,7 +1110,8 @@ def specialties_kept(prompt_version: str | None = None) -> int:
 # word ('Media Pipelines', 'Payments APIs') is no industry.
 INDUSTRY_NAMES: tuple[tuple[str, ...], ...] = (
     ("healthcare", "health care", "health", "health tech", "healthtech", "health technology", "digital health",
-     "medical", "medtech", "medical technology", "health it"),
+     "medical", "medtech", "medical technology", "health it", "healthcare technology", "healthcare tech",
+     "healthcare it", "digital healthcare", "telehealth", "telemedicine"),
     ("biotech", "biotechnology", "pharma", "pharmaceuticals", "life sciences"),
     ("fintech", "financial services", "financial technology", "finance", "banking"),
     ("insurance", "insurtech"),
@@ -1097,7 +1119,7 @@ INDUSTRY_NAMES: tuple[tuple[str, ...], ...] = (
     ("retail",),
     ("edtech", "education", "education technology", "higher education", "e-learning", "elearning"),
     ("logistics", "supply chain", "transportation", "freight"),
-    ("gaming", "games", "video games"),
+    ("gaming", "games", "video games", "esports"),
     ("media", "digital media", "entertainment", "publishing"),
     ("sports", "sport", "sports tech", "sports technology"),
     ("real estate", "proptech"),
@@ -1129,12 +1151,24 @@ def _industry(text: str) -> tuple[str, ...] | None:
     return _INDUSTRY_OF.get(key) or _INDUSTRY_OF.get(_INDUSTRY_TAIL.sub("", key)) if key else None
 
 
+def _domain_names(group: tuple[str, ...], domain: str) -> bool:
+    """The job's `domain` names the industry `group` in one of its forms, in either spelling (mentions: 'Healthcare' is
+    named by 'healthcare technology'), or as a run of one to three of its words written together or apart, as a
+    specialty is read (_industry: 'Ed-tech' and 'Ed tech' name 'EdTech', 'SportsTech' names 'Sports')."""
+    if any(mentions(domain, name) for name in group):
+        return True
+    words = [word for word in re.split(r"[\s-]+", domain) if word]
+    return any(_industry(" ".join(words[start:start + size])) == group
+               for size in (1, 2, 3) for start in range(len(words) - size + 1))
+
+
 def _other_industry(item: str, domain: str) -> bool:
-    """The specialty, or one of its joined parts ('AI Agents & Healthcare'), is an industry the job's `domain` does not
-    name in any of that industry's forms, in either spelling ('Healthcare' is named by 'healthcare technology')."""
-    for part in [item, *_SPECIALTY_JOIN.split(item)]:
+    """The specialty, or one of its joined parts ('AI Agents & Healthcare', 'Healthcare/AI'), is an industry the job's
+    `domain` does not name in any of that industry's forms (_domain_names)."""
+    parts = [item, *_SPECIALTY_JOIN.split(item)]
+    for part in [*parts, *(name for joined in parts for name in _NAME_SLASH.split(joined))]:
         group = _industry(part) if part.strip() else None
-        if group and not any(mentions(domain, name) for name in group):
+        if group and not _domain_names(group, domain):
             return True
     return False
 
@@ -1226,7 +1260,7 @@ _NOT_TOOL_BEFORE = frozenset({"the", "a", "an", "our", "its", "their", "this", "
 # ... and a word just after it ('Copilot Studio', 'Copilot Pro', 'Cursor pagination'), or 'for' with another maker's
 # product ('Copilot for Microsoft 365')
 _NOT_TOOL_AFTER = frozenset({"studio", "pro", "pages", "pagination", "paging", "position", "positions", "based",
-                             "style", "styles", "alimentarius"})
+                             "style", "styles", "alimentarius", "connection", "connections"})
 _OTHER_MAKERS = frozenset({"microsoft", "m365", "365", "sales", "service", "security", "dynamics"})
 _SENTENCE_STOP = re.compile(r"[.!?;:()\n]")
 AI_TOOLS_NOTE = "Skills: added "  # the note of the tools added; first_draft_notes keeps it while no skill changed
@@ -1236,15 +1270,26 @@ def _tool_key(name: str) -> str:
     return _SAME_TOOL.get(name.lower(), name.lower())
 
 
-def _another_sense(name: str, before: list[str], after: list[str]) -> bool:
+def _product_word_before(text: str) -> bool:
+    """A capitalised word right before a name, within its sentence (`text`: from the sentence's start to the name),
+    that is not the sentence's first word and ends no list item: the name is part of a product's own name ('Launched
+    Claims Copilot', 'Built AI Copilot', 'with Relay Cursor Connections'), never 'Adopted Copilot' or 'Cursor,
+    Copilot and Windsurf'."""
+    words = text.split()
+    return len(words) > 1 and words[-1][:1].isupper() and not words[-1].endswith(",")
+
+
+def _another_sense(name: str, before: list[str], after: list[str], product: bool = False) -> bool:
     """Whether the words around an ambiguous name make it something else: for 'Copilot' and 'Cursor', one of the two
     words before it (_NOT_TOOL_BEFORE: 'the claims Copilot', 'Microsoft Copilot', 'a database Cursor'); for those and
-    'Codex', the word after it (_NOT_TOOL_AFTER: 'Copilot Studio', 'Cursor pagination', 'Codex Alimentarius'), or
-    'Copilot for' another maker's product ('Copilot for Microsoft 365'). Other names are only ever the tool."""
+    'Codex', a capitalised word before it in a sentence (`product`, _product_word_before: 'Claims Copilot'), the word
+    after it (_NOT_TOOL_AFTER: 'Copilot Studio', 'Cursor pagination', 'Codex Alimentarius', 'Cursor Connections'), or
+    'Copilot for' another maker's product ('Copilot for Microsoft 365'). Other names are only ever the tool. Missing
+    the tool is the safe failure."""
     if name not in ("Copilot", "Cursor", "Codex"):
         return False
     words = [word.strip(".,;:") for word in after]
-    return ((name != "Codex" and any(word.strip(",") in _NOT_TOOL_BEFORE for word in before))
+    return (product or (name != "Codex" and any(word.strip(",") in _NOT_TOOL_BEFORE for word in before))
             or (bool(words) and words[0] in _NOT_TOOL_AFTER)
             or (name == "Copilot" and words[:1] == ["for"] and len(words) > 1 and words[1] in _OTHER_MAKERS))
 
@@ -1261,9 +1306,10 @@ def _coding_tools(text: str, written: bool = True) -> list[tuple[str, str]]:
         canonical = next(tool for tool in AI_CODING_TOOLS if tool.lower() == name.lower())
         if written and name != canonical:
             continue
-        before = _SENTENCE_STOP.split(text[max(0, match.start() - 60):match.start()])[-1].lower().split()[-2:]
+        sentence = _SENTENCE_STOP.split(text[max(0, match.start() - 60):match.start()])[-1]
         after = text[match.end():match.end() + 40].lower().split()[:2]
-        if not _another_sense(canonical, before, after):
+        if not _another_sense(canonical, sentence.lower().split()[-2:], after,
+                              written and _product_word_before(sentence)):
             found.setdefault(_tool_key(name), canonical)
     return list(found.items())
 

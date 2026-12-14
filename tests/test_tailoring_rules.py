@@ -55,7 +55,7 @@ def test_system_prompt_rules_per_metrics_mode():
     for text in (estimate, strict):
         assert "{{" not in text
         assert "years of experience EXACTLY as given in <candidate_facts>" in text
-        assert "the settings or industries the candidate worked in that match the JD" in text  # prompt v52
+        assert "the settings that match the JD and the job's own industry" in text  # prompt v52, v54
         # the JD's most important skills, then the related tools the bullets' work needs (prompt v43), never filler
         assert ("then the related tools, platforms and methods that the work in the candidate's bullets needs"
                 in text)

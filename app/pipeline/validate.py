@@ -3199,8 +3199,9 @@ def vary_letter_figures(letter: CoverLetter, allowed_text: str = "") -> list[str
 
 def first_bullet_problems(resume: Resume, plan: str = "A") -> list[str]:
     """Jobs whose first bullet carries no figure, most recent first. A recruiter's six-second scan reads only that
-    bullet, so it should show the job's biggest win with its size and its result. In Plan B (`plan`) only the most
-    recent jobs (tailored_jobs): an older job's first bullet is its own."""
+    bullet, so it should show the work the post asks for most, with that project's size and its result (prompt v54;
+    the job's biggest win before). In Plan B (`plan`) only the most recent jobs (tailored_jobs): an older job's first
+    bullet is its own."""
     return [resume.profile.companies[exp.company_index].name for exp in tailored_jobs(resume, plan)
             if exp.bullets and not has_figure(exp.bullets[0])]
 
@@ -4151,23 +4152,33 @@ def claim_flags(resume: Resume, jd: str, hints: str, notes: str = "", plan: str 
     return flags
 
 
-MAX_POSTING_FLAGS = 10
+# The post's people and its documentation as a term names them (prompt v54, step 1: "product managers", "designers",
+# "QA", "documentation"): marked wherever the analysis lists them, a must-have or only a keyword or nice-to-have, since
+# the keyword rewrite pass may ask for one. Never "engineers", "analysts" or "scientists": a bullet names the people it
+# mentored or served ('for 38 analysts')
+_PEOPLE_OR_DOCS = re.compile(r"(?:^|\s)(?:managers|designers|researchers|stakeholders|owners)$|^(?:qa|documentation)$",
+                             re.IGNORECASE)
 
 
 def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, language: str | None = None) -> list[Flag]:
     """One 'info' flag per bullet or summary sentence that carries must-have terms the user's hints do not back
     up: the app writes those in to match the posting, so the user should confirm them. The first place each term
-    appears is flagged, most recent employer first, then the summary. `language`: the programming language the
+    appears is flagged, most recent employer first, then the summary; the post's people and documentation
+    (_PEOPLE_OR_DOCS) at each place, so a second mention is marked too. `language`: the programming language the
     current job names by the owner's rule (rule_language: the post's, or the usual one when the post names none),
     flagged the same way, a must-have or not: the current job names it even when the person never listed it (prompt
     v39); the hints back it as they back any term, or by any of its names ('Golang' backs Go, 'the Go gateway' too).
     Each flag's `terms` are the terms it names (prompt v54: the Tailor page's "Check before you send" list), the
-    people the post asks the engineer to work with and its documentation too, once step 1 lists them as must-haves."""
+    people the post asks the engineer to work with and its documentation too, once step 1 lists them as must-haves, or
+    the analysis lists them only as keywords or nice-to-haves (_PEOPLE_OR_DOCS). Every place is kept, with no cap: a
+    cap would cut the summary, read last, and Plan B (tailor.posting_flags) keeps only the summary's; the page's list
+    has its own limit (tailor.CHECK_ADDED)."""
     places: list[tuple[str, str]] = [
         (f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets
     ]
     places += [("summary", s) for s in re.split(r"(?<=[.!?])\s+", resume.summary) if s.strip()]
-    terms = _unique(analysis.must_have_skills)
+    terms = _unique([*analysis.must_have_skills, *(term for term in [*analysis.keywords, *analysis.nice_to_have_skills]
+                                                   if _PEOPLE_OR_DOCS.search(term.strip()))])
     if language and not any(languages.names(term, language) for term in terms):
         terms.append(language)
     grouped: dict[tuple[str, str], list[str]] = {}
@@ -4175,17 +4186,19 @@ def posting_match_flags(resume: Resume, analysis: JDAnalysis, hints: str, langua
         named = bool(language) and languages.names(term, language)  # the language, by any of its names
         if mentions(hints, term) or (named and languages.names(hints, language)):
             continue
+        every = bool(_PEOPLE_OR_DOCS.search(term.strip()))  # the post's people and documentation: each mention
         for place in places:
             if languages.names(place[1], language) if named else mentions(place[1], term):
                 grouped.setdefault(place, []).append(term)
-                break
+                if not every:
+                    break
     flags = [
         Flag(section=section, text=text, level="info", terms=terms,
              reason="Added to match the posting (" + ", ".join(terms) + "). Confirm you can speak to it in an "
                     "interview, or remove it.")
         for (section, text), terms in grouped.items()
     ]
-    return flags[:MAX_POSTING_FLAGS]
+    return flags
 
 
 def cover_flags(letter: CoverLetter, hints: str, notes: str = "") -> list[Flag]:

@@ -479,14 +479,20 @@ def check_lists(result: TailorResult) -> dict[str, list]:
     """The Tailor page's "Check before you send" lists for a run (prompt v54, for every account). `missing`: what the
     job asks for that the resume never names, its must-haves first (the coverage's missing ones) and then its
     nice-to-have skills (read as the coverage reads a term, validate.mentions), never a certification
-    (certification_names_of), each once in any letter case or plural, at most CHECK_MISSING. `added`: each place a note
-    on what was added to match the post marks (posting_flags, kept in the run's flags), as {"where": "Summary" or the
-    employer's name, "terms": [...]}, a place's notes as one, in the notes' order, at most CHECK_ADDED places; nothing
-    else of the notes. A run without a resume or an analysis (an older or a failed run): both lists empty."""
+    (certification_names_of, from the analysis's terms when the run was saved without its post), each once in any
+    letter case or plural, at most CHECK_MISSING. `added`: each place a note on what was added to match the post marks
+    (posting_flags, kept in the run's flags), as {"where": "Summary" or the employer's name, "terms": [...]}, a
+    place's notes as one, the jobs in the resume's order and then the summary, in both plans, at most CHECK_ADDED
+    places, the summary always kept; an employer named for two jobs (a promotion) gives each its title ('Northwind Labs
+    (Software Engineer)'); nothing else of the notes. A run without a resume or an analysis (an older or a failed run):
+    both lists empty."""
     resume, analysis = result.resume, result.analysis
     if resume is None or analysis is None:
         return {"missing": [], "added": []}
-    names, text = certification_names_of(result, result.jd), validate.resume_text(resume)
+    # the post's credential abbreviations from the analysis when the run was saved without its post, as run_checks
+    # reads them (main.py)
+    names = certification_names_of(result, result.jd or analysis_terms(analysis))
+    text = validate.resume_text(resume)
     must = {" ".join(term.split()).casefold() for term in analysis.must_have_skills}
     wanted = [term for term in result.coverage.missing if " ".join(term.split()).casefold() in must]
     wanted += [term for term in analysis.nice_to_have_skills if not validate.mentions(text, term)]
@@ -504,7 +510,17 @@ def check_lists(result: TailorResult) -> dict[str, list]:
         for term in terms:
             if term.casefold() not in {kept.casefold() for kept in entry["terms"]}:
                 entry["terms"].append(term)
-    return {"missing": missing[:CHECK_MISSING], "added": list(places.values())[:CHECK_ADDED]}
+    titles = {f"experience:{exp.company_index}": exp.job_title.strip() for exp in resume.experience}
+    order = list(titles)
+    jobs = sorted((section for section in places if section != "summary"),
+                  key=lambda section: order.index(section) if section in titles else len(order))
+    named = [places[section]["where"] for section in jobs]
+    for section in jobs:
+        if named.count(places[section]["where"]) > 1 and titles.get(section):
+            places[section]["where"] += f" ({titles[section]})"
+    summary = [places["summary"]] if "summary" in places else []
+    return {"missing": missing[:CHECK_MISSING],
+            "added": [places[section] for section in jobs][:CHECK_ADDED - len(summary)] + summary}
 
 
 def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) -> None:
@@ -591,8 +607,8 @@ def run_checks(result: TailorResult, jd_text: str, checked: dict | None = None) 
     openers = done["openers"]
     if openers:
         result.ats_warnings.append("These jobs do not open with a measured result: " + ", ".join(openers[:6])
-                                   + ". Recruiters read the first bullet of each job first: put that job's biggest "
-                                   "win there, with its size and its result.")
+                                   + ". Recruiters read the first bullet of each job first: put the work the post "
+                                   "asks for most there, with that project's size and its result.")
     absent, listed_only = done["unshown"]
     if absent or listed_only:
         result.ats_warnings.append(
@@ -939,9 +955,9 @@ async def run_tailor(
                 target = most if words > most else max(fewest, words * rules.MAX_SUMMARY_LINES // summary_lines)
                 (strong if summary_lines >= STRONG_SUMMARY_LINES else soft).append(
                     f"The summary takes {summary_lines} lines: it has {words} words; cut it to {target} or fewer, in "
-                    "3 sentences: the role with its years, what the candidate builds and the industries, the post's "
-                    "must-haves as hands-on work, and the strongest figure with the post's other areas (SUMMARY "
-                    "rule).")
+                    "3 sentences: the role with its years and what the candidate builds (an industry only when it is "
+                    "the job's own or the JD asks for it), the post's must-haves as hands-on work, and the strongest "
+                    "figure with the post's other areas (SUMMARY rule).")
             praise = rules.self_praise(resume.summary)
             if praise:
                 strong.append("The summary praises the candidate: " + "; ".join(f"'{s.strip()}'" for s in praise[:2])
@@ -993,12 +1009,14 @@ async def run_tailor(
                     "These jobs open without a measured result: " + ", ".join(openers[:8]) + ". A recruiter reads "
                     "only the first bullet of each job in a six-second scan: rewrite it as the work that shows this "
                     + ("JD's core must-haves best, from that job's own original bullets, with that project's size and "
-                       "its result: a figure from them exactly as written, or in words from what they say when they "
-                       "give none. Never a new project or a result they do not support. " if plan_b else
+                       "its result: a figure from that project's own original bullet exactly as written, or in words "
+                       "from what it says when it gives none. Never a new project or a result they do not support. "
+                       if plan_b else
                        "JD's core must-haves best, with that project's size and its result as figures (for example "
                        "'for 83K concurrent players, cutting queue-to-lobby time from 41 to 32 seconds'). ")
-                    + "If a later bullet of the same job already has a figure, move that result into the first bullet "
-                    f"and say the later one in words, keeping {validate.FIGURE_BULLETS_RULE}."
+                    + "If a later bullet of the same job gives a figure for this same project, move it into the first "
+                    "bullet and say the later one in words. Never move another project's figure or result into it: a "
+                    f"bigger figure from other work stays in its own later bullet. Keep {validate.FIGURE_BULLETS_RULE}."
                 )
             unbased = validate.unbased_percentage_problems(value[1]) if metrics_mode == "estimate" else []
             mismatched = validate.base_mismatch_problems(value[1]) if metrics_mode == "estimate" else []

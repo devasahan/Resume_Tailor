@@ -177,6 +177,26 @@ def test_a_joined_specialty_with_another_industry_leaves():
     assert resume.specialties == ["React"]
 
 
+@pytest.mark.parametrize("industry", ["Healthcare Technology", "Healthcare Tech", "Healthcare IT", "Digital Healthcare",
+                                      "Telehealth", "Healthcare/AI", "AI/Healthcare", "Esports"])
+def test_more_forms_of_another_industry_leave(industry):
+    """The industry in its other usual forms, and a part joined by a bare slash, is still an industry."""
+    summary = SUMMARY + f" Also built {industry.lower()} work."
+    resume = resume_of(["React", industry], summary=summary)
+    assert rules.clean_specialties(resume, (), "", None, domain=SPORTS) == [
+        f"Specialties: left out '{industry}' (an industry this job is not in)."]
+
+
+@pytest.mark.parametrize(("industry", "domain"), [
+    ("EdTech", "Ed-tech"), ("EdTech", "Ed tech"), ("Sports", "SportsTech"), ("Real Estate", "Prop-tech"),
+    ("Healthcare", "Telehealth"), ("Healthcare", "Telemedicine startups"), ("Gaming", "Esports")])
+def test_a_domain_written_another_way_still_names_the_jobs_own_industry(industry, domain):
+    summary = SUMMARY.replace("for healthcare companies", f"for {industry.lower()} companies")
+    resume = resume_of(["React", industry], summary=summary)
+    assert rules.clean_specialties(resume, (), "", None, domain=domain) == []
+    assert resume.specialties == ["React", industry]
+
+
 class Wrapped(LLMClient):
     """The demo model, with what a test changes in its answers (`draft`: the first draft's data, changed in place;
     `fix`: the rewrite pass's, or None to keep the demo's own)."""
@@ -251,6 +271,42 @@ def test_more_tools_follow_in_the_order_the_text_names_them():
                       "summary name them.")]
 
 
+def test_the_rows_keep_the_added_tools_next_to_the_other_one():
+    """The skills' layout (shape_skills, after add_ai_coding_tools) keeps the AI coding tools together, where the other
+    one stands, and a row too long for its line cuts other items first: never a tool it was just told to add."""
+    analysis = TEAM.model_copy(update={"must_have_skills": ["TypeScript", "React", "GraphQL", "AWS", "Copilot"],
+                                       "keywords": ["TypeScript", "React", "GraphQL", "AWS", "Copilot", "Docker",
+                                                    "Kubernetes", "Terraform", "PostgreSQL", "Redis", "Datadog",
+                                                    "Playwright", "Storybook", "Webpack", "Jest"]})
+    bullets = [BULLETS[0], "Wrote the GraphQL API tests with Windsurf and Tabnine, shipping 23 releases a quarter."]
+    for tools in (["Copilot", "GraphQL", "AWS", "Docker", "Kubernetes", "Terraform"],
+                  ["GraphQL", "AWS", "Copilot", "Docker", "Kubernetes", "Terraform", "PostgreSQL", "Redis", "Datadog",
+                   "Playwright", "Storybook", "Webpack", "Jest"]):
+        resume = resume_of(bullets=bullets, skills=[SkillGroup(category="Languages", skills=["TypeScript", "SQL"]),
+                                                    SkillGroup(category="Tools", skills=list(tools))])
+        notes = rules.add_ai_coding_tools(resume) + rules.shape_skills(resume, analysis)
+        row = next(group.skills for group in resume.skills if "Copilot" in group.skills)
+        at = row.index("Copilot")
+        assert row[at:at + 3] == ["Copilot", "Windsurf", "Tabnine"], (row, notes)
+        assert not any("left out" in note and "Windsurf" in note for note in notes)
+
+
+def test_the_posts_people_are_never_skills():
+    """Step 1 makes the post's people must-haves, which the skills list first; when a draft lists them anyway, they
+    leave with a note. Practices stay ('QA', 'Documentation'), and so does a product named for a role ('AWS Secrets
+    Manager')."""
+    skills = [SkillGroup(category="Languages", skills=["TypeScript", "SQL"]),
+              SkillGroup(category="Tools", skills=["GraphQL", "AWS", "AWS Secrets Manager", "Docker"]),
+              SkillGroup(category="Practices", skills=["CI/CD", "Documentation", "Product Managers", "Designers", "QA",
+                                                       "Code Review"])]
+    resume = resume_of(skills=skills)
+    notes = rules.shape_skills(resume, TEAM)
+    listed = [item for row in rows(resume) for item in row]
+    assert "Product Managers" not in listed and "Designers" not in listed
+    assert {"QA", "Documentation", "AWS Secrets Manager", "CI/CD"} <= set(listed)
+    assert notes[0] == "Skills: left out the people the post asks you to work with: Product Managers, Designers."
+
+
 def test_no_row_of_ai_coding_tools_adds_nothing():
     skills = [SkillGroup(category="Languages", skills=["TypeScript", "SQL"]),
               SkillGroup(category="Tools", skills=["GraphQL", "AWS", "Jest"])]
@@ -283,6 +339,11 @@ def test_a_tool_already_listed_is_not_added_twice(listed, named):
     "Built the Codexes archive search",
     "Built the codex of team rules",
     "Built the claims Copilot for adjusters",
+    "Launched Claims Copilot, an LLM assistant for adjusters,",
+    "Shipped Clinical Copilot to the nurses",
+    "Built AI Copilot that drafted replies",
+    "Built GraphQL APIs with Relay Cursor Connections",
+    "Added cursor connections to the GraphQL API",
     "Added Microsoft Copilot to the help desk",
     "Built Copilot Studio agents for HR",
     "Went windsurfing with the team",
@@ -292,6 +353,18 @@ def test_a_word_in_another_sense_adds_nothing(words):
     skills = [SkillGroup(category="Tools", skills=["GraphQL", "Claude Code", "Jest"])]
     resume = resume_of(skills=skills, bullets=bullets, summary=SUMMARY)
     assert rules.add_ai_coding_tools(resume) == [] and rows(resume) == [["GraphQL", "Claude Code", "Jest"]]
+
+
+@pytest.mark.parametrize("words", [
+    "Adopted Copilot across 23 teams", "Evaluated Cursor, Copilot and Windsurf", "Wrote the tests with Copilot",
+    "Copilot wrote the first drafts of the tests"])
+def test_the_tool_itself_is_still_read(words):
+    """A capitalised word before the name makes it a product's own name, but not the sentence's first word or a list
+    item before it."""
+    bullets = [BULLETS[0], f"{words} for 40 clinics, cutting page loads from 912 to 684 ms."]
+    skills = [SkillGroup(category="Tools", skills=["GraphQL", "Claude Code", "Jest"])]
+    resume = resume_of(skills=skills, bullets=bullets, summary=SUMMARY)
+    assert rules.add_ai_coding_tools(resume) and "Copilot" in rows(resume)[0]
 
 
 def test_github_copilot_is_written_as_the_bullet_names_it():
@@ -354,6 +427,16 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
     assert ('or the job\'s own industry, only when it is the JD\'s domain ("Healthcare" for a healthcare post), never '
             "another industry the candidate worked in") in section(text, "SPECIALTIES")
     assert 'or an industry the candidate worked in ("Healthcare")' not in text
+    # an industry inside a special posting title is its specialty, as the code reads it (validate.specialty)
+    assert ('for a "Healthcare Data Engineer" post, its industry, even when it is the JD\'s domain) never appears in '
+            "the headline, its specialties, the summary or the job titles") in text
+    industry_title = JDAnalysis(target_role="Senior Healthcare Data Engineer", general_role="Data Engineer",
+                                seniority="Senior", domain="Healthcare", must_have_skills=["Python"],
+                                nice_to_have_skills=[], keywords=["Python"])
+    assert validate.specialty(industry_title) == "Healthcare"
+    # ... and sentence (1)'s example names one industry, the job's own: never two, or the rules of another
+    assert "for logistics and healthcare companies (HIPAA, SOC 2)" not in text
+    assert "the settings or industries the candidate worked in" not in text
     # 2. the summary's industries and rules: only the job's own
     assert ("The summary never names a special title's specialty (see COMMON TITLE). It names an industry, or a rule "
             "such as HIPAA, SOC 2 or PCI DSS, only when the job's domain is that industry or the JD asks for it, never "
@@ -361,17 +444,18 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
     # 3. a post's term keeps the post's meaning
     ats = bullet_rule(text, "ATS WORDING")
     for phrase in (
-        ('A JD term keeps the JD\'s meaning: "agentic engineering", "agentic development" and "agentic coding" mean '
-         "building software with AI coding agents (Copilot, Claude Code, Cursor; agent instructions, AI-assisted code "
-         "review and tests), while building AI agents into a product (multi-agent systems, RAG, model routing, LLM "
-         "cost) is other work."),
+        ('A JD term keeps the meaning the JD gives it: where the JD uses "agentic engineering", "agentic development" '
+         'or "agentic coding" for how its engineers build software (with AI coding agents such as Copilot, Claude Code '
+         "or Cursor; agent instructions, AI-assisted code review and tests), building AI agents into a product "
+         "(multi-agent systems, RAG, model routing, LLM cost) is other work; where it uses one for the AI agents its "
+         "product runs, it means that work."),
         "Never attach a JD term to work it does not describe: show it in the bullet about that work.",
         ('make a modest claim inside the sentence ("with", "using", "alongside") about work it describes, rather than '
          "leaving it out"),
     ):
         assert phrase in ats, phrase
-    assert ('each one only for the work it describes (see ATS WORDING: "agentic engineering" only for work built with '
-            "AI coding agents)") in section(text, "SUMMARY")
+    assert ('each one only for the work it describes (see ATS WORDING: "agentic engineering" only for the work the JD '
+            "means by it)") in section(text, "SUMMARY")
     # 4. every AI coding tool the bullets name is listed
     assert ("List every AI coding tool the bullets or the summary name (GitHub Copilot, Claude Code, Cursor) next to "
             'each other in one row. Never list the people the JD asks the engineer to work with ("product managers", '
@@ -379,7 +463,8 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
     # 5. the first bullet is the work the post asks for most, with that project's size and result
     first = bullet_rule(text, "FIRST BULLET")
     assert ("so make it the work that shows the JD's core must-haves best (for a full-stack post, the front end and "
-            "the API behind it): the specific product or system, that same project's size") in first
+            "the API behind it, when that job's work had both; else the side it had): the specific product or system, "
+            "that same project's size") in first
     assert "A bigger figure from work outside the JD's main area goes in a later bullet." in first
     assert "Check that each job's first bullet is its strongest achievement for the JD's core must-haves" in text
     # step 4 checks rules 1-3 before answering
@@ -389,15 +474,20 @@ def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
     # 6. a specialist tool the post does not ask for is said as the work it did
     specialist = ('a specialist tool the JD does not ask for and its reader would not know is said as the work it did '
                   '("keyword and vector search", not "BM25")')
+    # ... the notes' real product names too, so the two never disagree on a specialist tool the notes name ("BM25")
+    assert ('(Google Calendar, not "calendar"; HashiCorp Vault, not "vault"), but not a specialist tool the JD does '
+            "not ask for (see below).") in text
     if plan == "A":
         assert f"Keep each tool believable for that job's dates and business. A{specialist[1:]}." in text
     else:
         assert (f"In the three most recent jobs, {specialist}; older jobs keep their tools as their original bullets "
                 "name them.") in text
     # 7. the people the post asks the engineer to work with, and its documentation: written in, and marked
-    assert ('Within the 12, add the people the JD asks the engineer to work with ("product managers", "designers", '
-            '"QA") and the practices it names ("documentation"), each as the JD writes it, only when the JD names them '
-            "in its required qualifications or core responsibilities.") in text
+    assert ('Within the 12, add the people the JD asks the engineer to work with, named as people ("product '
+            'managers", also when the JD says "Product"; "designers" for "Design"; "QA"), and the practices it names '
+            '("documentation"), only when the JD names them in its required qualifications or core responsibilities.'
+            ) in text
+    assert "each as the JD writes it" not in text  # a bare team word ("Product", "Design") matches other words
     assert ('The people and the practices step 1 adds ("product managers", "designers", "QA", "documentation") are '
             "shown once each in the same modest way, in the summary or in the one bullet about that work.") in ats
     if plan == "B":
@@ -417,6 +507,41 @@ def test_the_fix_round_keeps_the_same_rules(plan):
             "industry only when it is the job's own; the skills list every AI coding tool the bullets or the summary "
             "name;") in text
     assert "{{" not in text
+
+
+class Revisions(Wrapped):
+    """Wrapped, keeping the rewrite pass's prompts."""
+
+    def __init__(self, inner, draft=None, fix=None):
+        super().__init__(inner, draft, fix)
+        self.asked: list[str] = []
+
+    async def generate_structured(self, **kwargs):
+        if kwargs["schema_name"] == "tailor_revision":
+            self.asked.append(kwargs["user"])
+        return await super().generate_structured(**kwargs)
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_fix_round_never_moves_another_projects_figure_into_the_first_bullet(router, registry, plan):
+    """A job that opens with the post's core work and no figure (FIRST BULLET, prompt v54) is asked for that project's
+    own size and result: a later bullet's figure from other work (the AI assistant's) stays where it is."""
+    def front_end_first(data):
+        current = data["sections"]["experience"][0]
+        current["bullets"][0] = ("Built the coach video review web app in React and TypeScript with a GraphQL API on "
+                                 "AWS, so coaches tagged plays without exporting clips by hand.")
+
+    client = Revisions(FakeClient(registry.get("demo-concise")), front_end_first)
+    router.overrides["demo-concise"] = client
+    assert run(router, registry, jd=POST, plan=plan).status == "ok"
+    asked = client.asked[0]
+    assert "These jobs open without a measured result: Northwind Labs" in asked
+    assert ("If a later bullet of the same job gives a figure for this same project, move it into the first bullet and "
+            "say the later one in words. Never move another project's figure or result into it: a bigger figure from "
+            "other work stays in its own later bullet. Keep at most 3 bullets with figures in the current job") in asked
+    assert "move that result into the first bullet" not in asked
+    if plan == "B":
+        assert "a figure from that project's own original bullet exactly as written" in asked
 
 
 # ------------------------------------------------------------------ 7. write and mark: the people and documentation
@@ -464,6 +589,91 @@ def test_plan_b_marks_them_in_a_bullet_and_in_the_summary():
     assert marked(checked("B", profile=profile)) == [("summary", ["designers"])]
 
 
+TWELVE = ["TypeScript", "React", "GraphQL", "AWS", "CI/CD", "agentic engineering", "code review", "pair programming",
+          "Jest", "Docker", "Terraform", "product managers"]
+TWELVE_PLACES = [
+    "Built the coach video app in TypeScript for 40 clubs, cutting tagging time from 41 to 29 minutes a game.",
+    "Rebuilt the React player pages for 12 leagues, so analysts found clips without a support ticket.",
+    "Wrote the GraphQL API for clip search, letting coaches filter plays by player and period.",
+    "Moved the media services to AWS with autoscaling, so weekend tournaments no longer slowed uploads.",
+    "Set up CI/CD for the web app with GitHub Actions, shipping 23 releases a quarter without rollbacks.",
+    "Wrote the clip export service with agentic engineering in Cursor, adding its tests in a week.",
+]
+
+
+def twelve_places(profile: Profile | None = None) -> Resume:
+    """Each of TWELVE in a place of its own (the summary's 'product managers' last), none backed by hints."""
+    summary = ("Senior Software Engineer with 10+ years of experience building web front ends and the APIs behind "
+               "them. Built the coach video app for 40 clubs, cutting tagging time from 41 to 29 minutes a game. "
+               "Planned each release with product managers and kept the clip pages fast for 12 leagues.")
+    resume = resume_of(bullets=TWELVE_PLACES, summary=summary, profile=profile)
+    resume.experience[1].bullets = [
+        "Led code review for the order services, so 300 stores got fewer checkout bugs each release.",
+        "Paired with new engineers through pair programming on the refund flow, cutting their ramp-up time.",
+        "Added Jest tests to the store admin pages, catching broken price rules before each deploy."]
+    resume.experience[2].bullets = [
+        "Packaged the sales dashboards in Docker, so regional managers got the same numbers every week.",
+        "Wrote Terraform for the reporting servers, letting the team rebuild them in one step."]
+    return resume
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_every_place_is_marked_however_many_there_are(plan):
+    """Twelve places: the summary's 'product managers', the last must-have, is marked in both plans (Plan B keeps only
+    the summary's notes of posting_match_flags, so no bullet note may push it out). The original bullets back none of
+    the twelve, so in Plan B every bullet place is read too."""
+    analysis = TEAM.model_copy(update={"must_have_skills": TWELVE, "nice_to_have_skills": [], "keywords": TWELVE})
+    flags = validate.posting_match_flags(twelve_places(), analysis, "")
+    assert len(flags) == 12 and (flags[-1].section, flags[-1].terms) == ("summary", ["product managers"])
+    bland = [(name, title, start, end, ["Built the patient intake app for 40 clinics."])
+             for name, title, start, end, _bullets in JOBS]
+    result = checked(plan, hints="", profile=taylor(bland))
+    result.resume, result.analysis = twelve_places(result.resume.profile), analysis
+    tailor.run_checks(result, POST)
+    assert ("summary", ["product managers"]) in marked(result)
+    assert {"where": "Summary", "terms": ["product managers"]} in main.public_run(result)["check"]["added"]
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_a_person_or_documentation_only_a_keyword_is_marked_too(plan):
+    """Step 1 makes the post's people and documentation must-haves only when its requirements name them; as keywords
+    the rewrite pass may still ask for them ('These keywords are not anywhere in it yet: "designers"'), so a mention is
+    marked all the same. A keyword that names no people stays unmarked, as before."""
+    must = ["TypeScript", "React", "GraphQL", "AWS"]
+    analysis = TEAM.model_copy(update={"must_have_skills": must, "nice_to_have_skills": ["documentation"],
+                                       "keywords": [*must, "CI/CD", "designers", "Terraform"]})
+    result = checked(plan, hints="I build TypeScript, React and GraphQL apps on AWS.")
+    result.analysis = analysis
+    tailor.run_checks(result, POST)
+    assert ("summary", ["designers"]) in marked(result)
+    assert any(where == "experience:0" and "documentation" in terms for where, terms in marked(result))
+    assert not any("CI/CD" in terms for _where, terms in marked(result)) or plan == "B"  # Plan B marks its tools
+
+
+def test_the_people_a_bullet_served_get_no_mark():
+    """A keyword that only names the people a bullet served ('for 38 data analysts') is no one the post asks the
+    engineer to work with: it stays unmarked, as before."""
+    analysis = TEAM.model_copy(update={"keywords": [*TEAM.keywords, "data analysts", "data scientists"]})
+    bullets = [BULLETS[0], "Built the sales dashboards for 38 data analysts and data scientists, cutting report time."]
+    flags = validate.posting_match_flags(resume_of(bullets=bullets), analysis, HINTS)
+    assert not any({"data analysts", "data scientists"} & set(flag.terms) for flag in flags)
+    assert [flag.terms for flag in flags] == [["product managers", "documentation"], ["designers"]]
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_each_mention_of_the_people_and_documentation_is_marked(plan):
+    """The prompt asks for one mention each; when a bullet and the summary both name them, both places are marked, so
+    the summary keeps no unmarked claim (a tool is still marked only where it first appears)."""
+    summary = SUMMARY.replace("with designers", "with product managers, designers and QA, writing the documentation")
+    bullets = [("Built the TypeScript and React intake app with designers and product managers, cutting intake errors "
+                "from 41 to 6 a week."), BULLETS[1]]
+    result = checked(plan, summary=summary, bullets=bullets)
+    summary_terms = [term for where, terms in marked(result) if where == "summary" for term in terms]
+    assert {"product managers", "designers", "documentation"} <= set(summary_terms)
+    assert any(where == "experience:0" and {"product managers", "designers"} <= set(terms)
+               for where, terms in marked(result))
+
+
 # ------------------------------------------------------------------ Part B: the check the page shows
 def test_the_check_lists_what_the_job_asks_for_and_what_was_added():
     check = main.public_run(checked())["check"]
@@ -491,9 +701,24 @@ def test_the_check_holds_at_most_12_and_10():
                     for i in range(12)] + [Flag(section="summary", text="s", reason="r", level="info", terms=["S"])]
     check = main.public_run(result)["check"]
     assert len(check["missing"]) == 12 and check["missing"][:2] == ["Kotlin", "Tool0"]
-    assert len(check["added"]) == 10
-    assert [entry["where"] for entry in check["added"][:7]] == [*names, "Northwind Labs"]  # each job its own
+    assert len(check["added"]) == 10 and check["added"][-1] == {"where": "Summary", "terms": ["S"]}  # always kept
+    # each job its own, in the resume's order; an employer named twice gives each job its title
+    assert [entry["where"] for entry in check["added"][:7]] == [
+        "Northwind Labs (Senior Software Engineer)", *(f"{name} (Software Engineer)" for name in names[1:]),
+        "Northwind Labs (Software Engineer)"]
     assert all(set(entry) == {"where", "terms"} for entry in check["added"])
+
+
+def test_the_places_follow_the_resume_in_both_plans():
+    """The jobs in the resume's order, then the summary, whichever plan made the notes (Plan A's follow the post's
+    must-haves, Plan B's each bullet)."""
+    summary = SUMMARY.replace("with designers", "with product managers")
+    bullets = ["Built the TypeScript and React intake app on AWS with designers, cutting intake errors from 41 to 6.",
+               "Wrote the GraphQL API on AWS, shipping 23 releases a quarter without rollbacks."]
+    for plan in ("A", "B"):
+        added = main.public_run(checked(plan, summary=summary, bullets=bullets))["check"]["added"]
+        assert added == [{"where": "Northwind Labs", "terms": ["designers"]},
+                         {"where": "Summary", "terms": ["product managers"]}], plan
 
 
 def test_the_flags_of_one_place_are_one_entry():
@@ -565,6 +790,22 @@ def test_the_demo_reads_the_posts_preferred_skills_and_its_industry(registry):
                                                   for c in taylor().companies])
     assert "MongoDB" in str(demo_answer(registry, bare)["sections"])
     assert demo_answer(registry, bare, HEALTH_POST)["jd_analysis"]["domain"] == "Healthcare"
+
+
+@pytest.mark.parametrize(("jd", "optional"), [
+    ("Must have: TypeScript, React, GraphQL, AWS, CI/CD, nice to have: MongoDB", ["MongoDB"]),
+    ("You will build web apps with TypeScript, React and GraphQL on AWS; MongoDB is a plus.", ["MongoDB"]),
+    ("Requirements: TypeScript, React, GraphQL, AWS (Kubernetes preferred).", ["Kubernetes"]),
+    ("Requirements: TypeScript, React, GraphQL and AWS. Python (preferred).", ["Python"]),
+    ("Requirements: TypeScript, React, GraphQL and AWS. Preferred: C#, MongoDB, React Native.",
+     ["MongoDB", "C#", "React Native"]),  # in the keywords' order
+])
+def test_the_demo_reads_only_the_plus_part_of_a_sentence(jd, optional):
+    """A required skill that shares its sentence with a preferred one stays required (demo model)."""
+    from app.llm import fake_client
+    keywords = ["TypeScript", "React", "GraphQL", "AWS", "CI/CD", "MongoDB", "Kubernetes", "Python", "C#",
+                "React Native"]
+    assert fake_client.preferred_only(f"Senior Software Engineer at Tailspin Sports. {jd}", keywords) == optional
 
 
 # ------------------------------------------------------------------ the check on every route that returns a run
@@ -644,6 +885,15 @@ def test_the_check_comes_with_a_slow_runs_answer(tmp_path, monkeypatch):
 def test_an_older_saved_run_reads_back_with_an_empty_check(client):
     run_id = client.app.state.db.save_run(TailorResult(requested_model="m", status="ok"), None, "")
     assert client.get(f"/api/runs/{run_id}").json()["check"] == {"missing": [], "added": []}
+
+
+def test_a_run_saved_without_its_post_still_leaves_out_credentials():
+    """A run saved before job posts were kept (jd '') reads the credential abbreviations from its analysis, as
+    run_checks does."""
+    result = checked()
+    result.analysis = result.analysis.model_copy(update={"nice_to_have_skills": ["CISSP", "CKA", "C#"]})
+    result.jd = ""
+    assert main.public_run(result)["check"]["missing"] == ["Kotlin", "C#"]
 
 
 def test_a_certification_the_post_names_is_never_listed_as_missing():
@@ -752,11 +1002,20 @@ def test_the_readme_says_the_new_rules_and_the_box():
         "It names an industry, or a rule such as HIPAA, only when the job is in that industry or the post asks for it.",
         "- **Each job opens with the work the post asks for most.**",
         "A bigger number from other work comes in a later bullet.",
-        'A post\'s term keeps the post\'s meaning: "agentic engineering" means building software with AI coding tools',
+        ('A post\'s term keeps the post\'s meaning: when a post says "agentic engineering" for building software with '
+         "AI coding tools"),
+        "When a post uses it for the AI agents its product runs, it means that work.",
         "When the post asks you to work with product managers, designers or QA, or to write documentation",
         "Every AI coding tool your bullets or summary name (GitHub Copilot, Claude Code, Cursor) is in the skills too",
         'is said as the work it did ("keyword and vector search")',
         "6. **Download resume PDF**",
+        # the review's fixes: the box's order, the post's people out of the skills, a product's own name
+        ("The jobs come in the order of your resume, then the summary, and two jobs at one employer each show their "
+         "title."),
+        ("The people the post asks you to work with (product managers, designers) are never skills either: the app "
+         "takes them out, with a note."),
+        ('It never takes another word or a product\'s own name for a tool ("cursor-based pagination", a database '
+         'cursor, "Claims Copilot").'),
     ):
         assert phrase in readme, phrase
     assert "- **Each job opens with its biggest win.**" not in readme

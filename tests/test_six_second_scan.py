@@ -1,5 +1,6 @@
 """What a recruiter reads in a six-second scan: the title line under the name (the role only), the company and title
-of each job, and each job's first bullet, which opens with the job's biggest win, its size and its result."""
+of each job, and each job's first bullet, which opens with the work the post asks for most, with that project's size
+and its result (prompt v54; the job's biggest win before)."""
 import asyncio
 import io
 from datetime import date
@@ -27,7 +28,7 @@ LEAD = ("Built the matchmaking service for 83K concurrent players in Java on AWS
 
 
 # ------------------------------------------------------------------ the first bullet
-def test_prompt_opens_each_job_with_its_biggest_win():
+def test_prompt_opens_each_job_with_the_work_the_post_asks_for_most():
     estimate, words_only = tailor_system("estimate"), tailor_system("hints_only")
     for text in (estimate, words_only):
         assert "reads only the first bullet of each job" in text and "never a general duty" in text

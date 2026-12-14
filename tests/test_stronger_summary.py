@@ -109,9 +109,9 @@ def test_the_prompt_is_v54_and_both_plans_share_the_new_summary_and_specialties(
         ("only one whose job did that area's work from its start, as did every later job (never for work that began "
          "partway through a job, such as LLM work, common only from 2023), and that is at least the years the JD asks "
          "for in that area"),
-        ("the settings or industries the candidate worked in that match the JD, with the JD's standards or "
-         "regulations that the candidate's work met in brackets where the bullets show them, never a certification "
-         "name"),
+        ("the settings that match the JD and the job's own industry, when the candidate worked in them (never "
+         "another industry), with the JD's standards or regulations that the candidate's work met in brackets where "
+         "the bullets show them, never a certification name"),
         "if the facts say the years are unknown, do not state a number of years",
         # (2) the post's must-haves as hands-on work
         ("(2) the JD's core must-haves (for a special title, never its specialty: see COMMON TITLE) as hands-on "
@@ -212,7 +212,7 @@ def test_the_summary_example_keeps_its_own_rule():
     assert len(examples) == 3
     summary = " ".join(examples)
     assert examples[0] == ("Senior Data Engineer with 9+ years of experience and 5+ years building data platforms for "
-                           "logistics and healthcare companies (HIPAA, SOC 2).")
+                           "healthcare companies (HIPAA).")  # one industry, the job's own (prompt v54)
     # what changed is said in plain words, never as a round result with no base ('halving setup time') that no figure
     # check can see
     assert examples[2] == ("Rolled out shared pipelines to 14 product teams, ending manual setup, and troubleshot "
@@ -726,8 +726,9 @@ def test_the_rewrite_pass_texts_describe_the_new_summary(router, db, registry):
     assert result.status == "ok" and result.retries == 1, result.error
     asked = client.fix_round()
     assert re.search(r"The summary takes \d lines: it has \d+ words; cut it to \d+ or fewer, in 3 sentences: the role "
-                     r"with its years, what the candidate builds and the industries, the post's must-haves as hands-on "
-                     r"work, and the strongest figure with the post's other areas \(SUMMARY rule\)\.", asked), asked
+                     r"with its years and what the candidate builds \(an industry only when it is the job's own or "
+                     r"the JD asks for it\), the post's must-haves as hands-on work, and the strongest figure with the "
+                     r"post's other areas \(SUMMARY rule\)\.", asked), asked
     assert re.search(r"The summary lists the skills again \([^)]*\)\. Name the post's must-have tools only inside what "
                      r"was built or done, at most 5 in one sentence and 10 in all, never as a bare list \(SUMMARY "
                      r"rule\); the SKILLS section lists the rest\.", asked), asked

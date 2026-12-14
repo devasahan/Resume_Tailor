@@ -691,7 +691,8 @@ def test_the_rewrite_pass_names_a_five_line_summary_on_its_own(router, db, regis
                                            model_id="demo-concise", save=False, time_limit=0))
     assert result.status == "ok" and result.retries == 1
     found = re.search(r"The summary takes (\d) lines: it has (\d+) words; cut it to (\d+) or fewer, in 3 sentences: "
-                      r"the role with its years, what the candidate builds and the industries, the post's must-haves "
+                      r"the role with its years and what the candidate builds \(an industry only when it is the "
+                      r"job's own or the JD asks for it\), the post's must-haves "
                       r"as hands-on work, and the strongest figure with the post's other areas \(SUMMARY rule\)\.",
                       client.fix_round())
     assert found and found.group(1) == "5" and int(found.group(3)) <= 60
