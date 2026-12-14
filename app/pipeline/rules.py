@@ -850,25 +850,30 @@ PHRASES_NOTE = "Skills: left out phrases the bullets already show: "
 
 
 # The people a post asks the engineer to work with, listed as a skill ('Product Managers', 'Designers', 'Stakeholders'):
-# never a skill (prompt v54, SKILLS: the summary or a bullet shows them), read as a plural role noun at its end ('UX
-# Researchers', 'Key Stakeholders'). 'Managers' and 'Owners' are people only alone or after a team's word, which one
-# more word may come before ('Product Managers', 'Hiring Managers', 'Product Owners', 'Technical Product Managers'): a
-# kind of tool ends in them too ('Password Managers', 'Package Managers', 'Code Owners' stay). 'QA' and
-# 'Documentation' stay: they are practices
-_PEOPLE_ITEM = re.compile(r"(?:^|\s)(?:designers|researchers|scientists|analysts|stakeholders)$"
-                          r"|^(?:(?:[\w-]+\s+)?(?:product|project|program|engineering|delivery|account|hiring|people"
-                          r"|business|data)\s+)?(?:managers|owners)$", re.IGNORECASE)
+# never a skill (prompt v54, SKILLS: the summary or a bullet shows them), read as a plural role noun at its end, after
+# any team's or trade's words ('Brand Managers', 'Release Managers', 'UX Researchers', 'Designers and Product
+# Managers'), unless a kind of tool comes right before 'Managers' or 'Owners': those are tools ('Password Managers',
+# 'Package Managers', 'Node Version Managers', 'Context Managers', 'Code Owners' stay). 'QA' and 'Documentation' stay:
+# they are practices
+_PEOPLE_ITEM = re.compile(
+    r"^(?!(?:.*\s)?(?:password|package|secrets?|window|tag|display|boot|download|session|key|certificate|credential"
+    r"|code|file|task|version|dependency|device|context|queue|volume|repository|artifact|workload)\s+(?:managers"
+    r"|owners)$).*(?:^|\s)(?:managers|designers|researchers|scientists|analysts|stakeholders|owners)$", re.IGNORECASE)
 
 
-def _ai_tools_together(pairs: list[tuple[int | None, str]]) -> list[tuple[int | None, str]]:
+def _ai_tools_together(pairs: list[tuple[int | None, str]], named: set[str] | frozenset[str] = frozenset()
+                       ) -> list[tuple[int | None, str]]:
     """A row's (place, item) pairs, each AI coding tool it lists that the posting asks for or the summary or a bullet
-    shows (place SHOWN or better) at the best place among them (prompt v54: the skills list every one the bullets or
-    the summary name next to each other, add_ai_coding_tools), so the sort keeps them where the model or
-    add_ai_coding_tools put them, and a row too long for its line cuts its later items first. A tool the posting does
-    not ask for and neither the summary nor a bullet names keeps its place among the related tools: it never pushes a
-    posting's term off the line."""
-    together = [place is not None and place <= SHOWN and bool(_coding_tools(item, False)) for place, item in pairs]
-    tools = [place for (place, _item), tool in zip(pairs, together) if tool]
+    shows (place SHOWN or better), or names by another of its names ('Copilot' for the row's 'GitHub Copilot': `named`,
+    the keys of the tools the bullets and the summary name, _named_tools), at the best place among them, SHOWN at worst
+    (prompt v54: the skills list every one the bullets or the summary name next to each other, add_ai_coding_tools),
+    so the sort keeps them where the model or add_ai_coding_tools put them, and a row too long for its line cuts its
+    later items first. A tool the posting does not ask for and neither the summary nor a bullet names keeps its place
+    among the related tools: it never pushes a posting's term off the line."""
+    keys = [{key for key, _name in _coding_tools(item, False)} for _spot, item in pairs]
+    together = [place is not None and bool(own) and (place <= SHOWN or bool(own & named))
+                for (place, _item), own in zip(pairs, keys)]
+    tools = [min(place, SHOWN) for (place, _item), tool in zip(pairs, together) if tool]
     if len(tools) < 2:
         return pairs
     return [(min(tools) if tool else place, item) for (place, item), tool in zip(pairs, together)]
@@ -906,7 +911,8 @@ def shape_skills(resume: Resume, analysis: JDAnalysis | None = None, style: FitS
     if all(place is None for _group, pairs in placed for place, _item in pairs):
         placed = [(group, [(PHRASE if _concept(item) else RELATED, item) for _place_, item in pairs])
                   for group, pairs in placed]
-    placed = [(group, _ai_tools_together(pairs)) for group, pairs in placed]
+    named = {key for key, _name in _named_tools(resume)}  # the AI coding tools the bullets and the summary name
+    placed = [(group, _ai_tools_together(pairs, named)) for group, pairs in placed]
     left_out = [item for _group, pairs in placed for place, item in pairs if place is None]
     rows = []
     for group, pairs in placed:
@@ -1180,12 +1186,33 @@ _INDUSTRY_ONLY = frozenset(_compact(name) for name in (
     "real estate", "govtech", "adtech", "cleantech", "oil and gas", "esports", "nonprofit"))
 
 
+# A job post's benefits name what the job gives, never its work ('Benefits: health insurance, dental and vision
+# insurance, a 401(k) match'): a line that starts with a benefits heading's words ('Benefits', '**Perks & Benefits**',
+# 'What we offer:') starts them, to the post's end, and before it each sentence or line that names benefits, perks, a
+# 401(k), paid time off or what 'we offer' is one of them. A line of work read so ('Benefits verification for 90
+# patients a day') is the safe failure: an area only it names is read against the job's domain alone, as it was
+# before the post was read
+_BENEFITS_HEADING = re.compile(r"^[^\w\n]*(?:(?:our|employee|compensation\s*(?:&|and))\s+)?"
+                               r"(?:benefits|perks|what\s+we\s+offer|total\s+rewards)\b", re.IGNORECASE | re.MULTILINE)
+_BENEFITS = re.compile(r"\b(?:benefits?|perks|401\s*\(?k|403\s*\(?b|paid\s+time\s+off|pto|we\s+offer)\b", re.IGNORECASE)
+_POST_PIECE = re.compile(r"(?<=[.!?])\s+|\n+")  # where a post's sentences and lines end
+
+
+def _job_part(post: str) -> str:
+    """The job post without its benefits (_BENEFITS_HEADING, _BENEFITS), whose 'health insurance' is no area of the
+    job's own. Linear in the post's length: each line start reads only that line's marks before a heading's words."""
+    heading = _BENEFITS_HEADING.search(post)
+    work = post[:heading.start()] if heading else post
+    return "\n".join(piece for piece in _POST_PIECE.split(work) if not _BENEFITS.search(piece))
+
+
 def _other_industry(item: str, domain: str, post: str = "") -> bool:
     """The specialty, or one of its joined parts ('AI Agents & Healthcare', 'Healthcare/AI'), is an industry the job's
     `domain` does not name in any of that industry's forms (_domain_names), or a run of one to three of its words is
     one of _INDUSTRY_ONLY that the domain does not name ('Healthcare AI', 'AI for Healthcare'), unless the job `post`
-    itself names the specialty: such an area is the job's own ('Insurance Verification' for a hospital's billing post,
-    'Medical Writing', 'Corporate Real Estate')."""
+    (its work without its benefits: _job_part) itself names the specialty: such an area is the job's own ('Insurance
+    Verification' for a hospital's billing post, 'Medical Writing', 'Corporate Real Estate'); 'Health Insurance' that
+    only the post's benefits name is not."""
     parts = [item, *_SPECIALTY_JOIN.split(item)]
     for part in [*parts, *(name for joined in parts for name in _NAME_SLASH.split(joined))]:
         group = _industry(part) if part.strip() else None
@@ -1210,17 +1237,19 @@ def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: st
     longer one goes for its length), is an industry the job is not in (prompt v54, a run made since: one of
     INDUSTRY_NAMES, or a joined part that is one, that the job's `domain` from the analysis does not name, or an area
     named by a word that only ever means such an industry, 'Healthcare AI', unless the job `post` itself names that
-    area, 'Insurance Verification' for a hospital's billing post; an empty domain, an older run's, drops none), has
-    more than 4 words or 32 characters, repeats one before it in any letter case, or is shown neither by the summary
-    nor by a bullet (_specialty_shown); the first 4 left stay (3 for a run made before prompt v52: `prompt_version`,
-    the run's own; None: a new run, see specialties_kept), in the model's order. Only the first 12 are read
-    (MAX_SPECIALTIES_READ), and any after them go unread. Changes the resume; returns a note naming each one left out
-    and why. Each check reads one specialty, the evidence once per part and the post at most once, so it stays
+    area in its work, 'Insurance Verification' for a hospital's billing post, never only in its benefits, 'Health
+    Insurance' (_job_part); an empty domain, an older run's, drops none), has more than 4 words or 32 characters,
+    repeats one before it in any letter case, or is shown neither by the summary nor by a bullet (_specialty_shown);
+    the first 4 left stay (3 for a run made before prompt v52: `prompt_version`, the run's own; None: a new run, see
+    specialties_kept), in the model's order. Only the first 12 are read (MAX_SPECIALTIES_READ), and any after them go
+    unread. Changes the resume; returns a note naming each one left out and why. The post's benefits are left out
+    once; each check reads one specialty, the evidence once per part and the post's work at most once, so it stays
     linear."""
     evidence, title, most = evidence_text(resume), resume.headline, specialties_kept(prompt_version)
     # the specialty's words, in either spelling, each joined part on its own ('Voice', 'Conversational')
     niche = [_specialty_pattern(part) for part in _SPECIALTY_JOIN.split(special) if part.strip()]
     industries = made_since(prompt_version, JOB_MATCH) and bool(domain.strip())  # the job's own industry only
+    work = _job_part(post) if industries and post else ""  # the post without its benefits
     kept: list[str] = []
     seen: set[str] = set()
     dropped: list[tuple[str, str]] = []
@@ -1242,7 +1271,7 @@ def clean_specialties(resume: Resume, names: list[str] | tuple = (), special: st
             reason = "a title or a level"
         elif len(item) <= MAX_SPECIALTY_CHARS and any(pattern.search(item) for pattern in niche):
             reason = "the specialty of the post's special title, shown only in the bullets"
-        elif industries and len(item) <= MAX_SPECIALTY_CHARS and _other_industry(item, domain, post):
+        elif industries and len(item) <= MAX_SPECIALTY_CHARS and _other_industry(item, domain, work):
             reason = "an industry this job is not in"
         elif (len(item) > MAX_SPECIALTY_CHARS
               or sum(1 for word in item.split() if _SPECIALTY_WORD.search(word)) > MAX_SPECIALTY_WORDS):
@@ -1282,9 +1311,10 @@ _AI_TOOL = re.compile(r"(?<![\w.@/-])(?:" + "|".join(re.escape(name) for name in
 # it ('the claims Copilot', a product's own feature) ...
 _NOT_TOOL_OWNER = frozenset({"the", "a", "an", "our", "its", "their", "this", "that", "each", "every", "his", "her",
                              "your"})
-# ... or, right before it, another maker's assistant ('Microsoft Copilot', 'Microsoft 365 Copilot', 'Security
-# Copilot') or a database cursor ('a database Cursor', 'SQL Server Cursor'). Two words back, such a word belongs to the
-# work ('Wrote the GraphQL server with Cursor', 'Coached 4 teams on Copilot', 'Migrated to Azure with Copilot')
+# ... or, right before it or before its version number, another maker's assistant ('Microsoft Copilot', 'Microsoft 365
+# Copilot', 'Security Copilot', 'Windows 11 Copilot') or a database cursor ('a database Cursor', 'SQL Server Cursor').
+# Two words back otherwise, such a word belongs to the work ('Wrote the GraphQL server with Cursor', 'Coached 4 teams on
+# Copilot', 'Migrated to Azure with Copilot')
 _NOT_TOOL_BEFORE = frozenset({"microsoft", "m365", "365", "security", "sales", "service", "dynamics", "windows",
                               "office", "bing", "edge", "azure", "fabric", "power", "viva", "teams", "database", "db",
                               "sql", "query", "mouse", "text", "server", "client", "result"})
@@ -1293,7 +1323,10 @@ _NOT_TOOL_BEFORE = frozenset({"microsoft", "m365", "365", "security", "sales", "
 _NOT_TOOL_AFTER = frozenset({"studio", "pro", "pages", "pagination", "paging", "position", "positions", "based",
                              "style", "styles", "alimentarius", "connection", "connections"})
 _OTHER_MAKERS = frozenset({"microsoft", "m365", "365", "sales", "service", "security", "dynamics"})
-_TOOLS_JOINED = frozenset({"and", "or", "&", "+"})  # 'Copilot and Cursor': two tools in one skills item
+# A word that joins a name in a skills item to another tool or to the work ('Copilot and Cursor', 'Copilot and/or
+# Cursor', 'Pair Programming with Copilot'): no product's own name, nor is a mark ('Claude Code / Cursor', 'Copilot &
+# Cursor')
+_TOOLS_JOINED = frozenset({"and", "or", "and/or", "with"})
 _SENTENCE_STOP = re.compile(r"[.!?;:()\n]")
 AI_TOOLS_NOTE = "Skills: added "  # the note of the tools added; first_draft_notes keeps it while no skill changed
 
@@ -1314,19 +1347,20 @@ def _product_word_before(text: str) -> bool:
 def _another_sense(name: str, before: list[str], after: list[str], product: bool = False) -> bool:
     """Whether the words around an ambiguous name make it something else (`before`: the two words before it, in lower
     case): for 'Copilot' and 'Cursor', an article or an owner within those two words (_NOT_TOOL_OWNER: 'the claims
-    Copilot'), or another maker's or a database's word right before it (_NOT_TOOL_BEFORE: 'Microsoft Copilot',
-    'Microsoft 365 Copilot', 'a database Cursor'; never two words back: 'the GraphQL server with Cursor' is the tool);
-    for those and 'Codex', a product's own name (`product`: a capitalised word before it in a sentence,
-    _product_word_before, 'Claims Copilot'; any word before it in a skills item, 'AWS Copilot'), the word after it
-    (_NOT_TOOL_AFTER: 'Copilot Studio', 'Cursor pagination', 'Codex Alimentarius', 'Cursor Connections'), or 'Copilot
-    for' another maker's product ('Copilot for Microsoft 365'). Other names are only ever the tool. Missing the tool
-    is the safe failure."""
+    Copilot'), or another maker's or a database's word right before it or before its version number right before it
+    (_NOT_TOOL_BEFORE: 'Microsoft Copilot', 'Microsoft 365 Copilot', 'Windows 11 Copilot', 'a database Cursor'; never
+    two words back otherwise: 'the GraphQL server with Cursor' is the tool); for those and 'Codex', a product's own
+    name (`product`: a capitalised word before it in a sentence, _product_word_before, 'Claims Copilot'; a word before
+    it in a skills item, 'AWS Copilot'), the word after it (_NOT_TOOL_AFTER: 'Copilot Studio', 'Cursor pagination',
+    'Codex Alimentarius', 'Cursor Connections'), or 'Copilot for' another maker's product ('Copilot for Microsoft
+    365'). Other names are only ever the tool. Missing the tool is the safe failure."""
     if name not in ("Copilot", "Cursor", "Codex"):
         return False
     words = [word.strip(".,;:") for word in after]
     near = [word.strip(",") for word in before]
-    return (product or (name != "Codex" and (any(word in _NOT_TOOL_OWNER for word in near)
-                                             or (bool(near) and near[-1] in _NOT_TOOL_BEFORE)))
+    maker = bool(near) and (near[-1] in _NOT_TOOL_BEFORE  # 'Windows 11 Copilot': the maker before its version
+                            or (len(near) == 2 and near[-1].isdigit() and near[0] in _NOT_TOOL_BEFORE))
+    return (product or (name != "Codex" and (any(word in _NOT_TOOL_OWNER for word in near) or maker))
             or (bool(words) and words[0] in _NOT_TOOL_AFTER)
             or (name == "Copilot" and words[:1] == ["for"] and len(words) > 1 and words[1] in _OTHER_MAKERS))
 
@@ -1335,10 +1369,12 @@ def _coding_tools(text: str, written: bool = True) -> list[tuple[str, str]]:
     """(key, name as its maker writes it) of each AI coding tool the text names, in its order, once each. `written`: in
     a sentence, a name counts only as its maker writes it ('cursor' and 'codex' are words), and an ambiguous one only
     where nothing around it makes it something else (_another_sense: the two words before it, within its sentence,
-    and the word after it); a skills item is read in any letter case ('Github Copilot'), and any word before an
+    and the word after it); a skills item is read in any letter case ('Github Copilot'), and a word before an
     ambiguous name within the item makes it a product's own name ('AWS Copilot', 'Einstein Copilot', 'PL/SQL
-    Cursor'), unless that word ends a list item or joins two tools ('Cursor, Copilot', 'Copilot and Cursor'). Linear
-    in the text's length: each name is read with the few words around it."""
+    Cursor'), unless that word ends a list item, is only a mark between two tools or joins the name to another tool or
+    to the work (_TOOLS_JOINED: 'Cursor, Copilot', 'Claude Code / Cursor', 'Copilot | Cursor', 'Copilot and/or
+    Cursor', 'Pair Programming with Copilot'). Linear in the text's length: each name is read with the few words
+    around it."""
     found: dict[str, str] = {}
     for match in _AI_TOOL.finditer(text):
         name = match.group(0)
@@ -1347,9 +1383,10 @@ def _coding_tools(text: str, written: bool = True) -> list[tuple[str, str]]:
             continue
         sentence = _SENTENCE_STOP.split(text[max(0, match.start() - 60):match.start()])[-1]
         after = text[match.end():match.end() + 40].lower().split()[:2]
-        words = sentence.split()  # in a skills item, any word before the name ('AWS Copilot', 'Einstein Copilot')
+        words = sentence.split()  # in a skills item, a word before the name ('AWS Copilot', 'Einstein Copilot')
         product = (_product_word_before(sentence) if written
-                   else bool(words) and not words[-1].endswith(",") and words[-1].lower() not in _TOOLS_JOINED)
+                   else bool(words) and not words[-1].endswith(",") and words[-1].lower() not in _TOOLS_JOINED
+                   and any(char.isalnum() for char in words[-1]))  # never a mark: 'Claude Code / Cursor'
         if not _another_sense(canonical, sentence.lower().split()[-2:], after, product):
             found.setdefault(_tool_key(name), canonical)
     return list(found.items())
@@ -1360,26 +1397,41 @@ def _joined(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def _named_tools(resume: Resume) -> list[tuple[str, str]]:
+    """(key, name) of each AI coding tool the bullets (the most recent job first) and then the summary name, in that
+    order, once each (_coding_tools)."""
+    return _coding_tools("\n".join([*(b for exp in resume.experience for b in exp.bullets), resume.summary]))
+
+
 def add_ai_coding_tools(resume: Resume, prompt_version: str | None = None) -> list[str]:
     """Every AI coding tool the bullets or the summary name is in the skills (prompt v54, a run made since: None, a new
     run): one the skills do not list ('Claude Code' in a bullet, 'Copilot' alone in the skills) joins the first row
-    that lists another AI coding tool, right after the last one there, in the order the bullets (the most recent job
-    first) and then the summary name them, as the text writes it ('GitHub Copilot'). With no such row, nothing is added:
-    the row is the model's to choose. 'GitHub Copilot' and 'Copilot' are one tool. Runs before shape_skills, which keeps
-    each row to one line. Changes the resume; returns a note naming what was added."""
+    that lists another AI coding tool, in the order the bullets (the most recent job first) and then the summary name
+    them, as the text writes it ('GitHub Copilot'), right after the last tool there that the summary or a bullet shows
+    or names by another of its names ('Copilot' for the row's 'GitHub Copilot'). shape_skills keeps those next to each
+    other, and the note names the tool they follow. When the text names none of the row's tools, they go after the
+    last one there, and the note names no place: shape_skills puts what the bullets show before a related tool nothing
+    names, or cuts that tool for room. With no such row, nothing is added: the row is the model's to choose. 'GitHub
+    Copilot' and 'Copilot' are one tool. Runs before shape_skills, which keeps each row to one line. Changes the
+    resume; returns a note naming what was added."""
     if not made_since(prompt_version, JOB_MATCH):
         return []
-    named = _coding_tools("\n".join([*(b for exp in resume.experience for b in exp.bullets), resume.summary]))
+    named = _named_tools(resume)
     listed = {key for group in resume.skills for item in group.skills for key, _name in _coding_tools(item, False)}
     new = [name for key, name in named if key not in listed]
     row = next((group for group in resume.skills if any(_coding_tools(item, False) for item in group.skills)), None)
     if not new or row is None:
         return []
-    at = max(index for index, item in enumerate(row.skills) if _coding_tools(item, False))
+    evidence, keys = evidence_text(resume), {key for key, _name in named}
+    tools = [index for index, item in enumerate(row.skills) if _coding_tools(item, False)]
+    shown = [index for index in tools if _shown(evidence, row.skills[index])
+             or any(key in keys for key, _name in _coding_tools(row.skills[index], False))]
+    at = max(shown or tools)
     anchor = row.skills[at]
     row.skills[at + 1:at + 1] = new
     them = "it" if len(new) == 1 else "them"
-    return [f"{AI_TOOLS_NOTE}{_joined(new)} after {anchor}, as the bullets or the summary name {them}."]
+    where = f" after {anchor}" if shown else ""  # a related tool nothing names may move: no place
+    return [f"{AI_TOOLS_NOTE}{_joined(new)}{where}, as the bullets or the summary name {them}."]
 
 
 # ---------------------------------------------------------------------- checks
