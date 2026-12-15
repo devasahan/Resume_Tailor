@@ -927,7 +927,7 @@ def test_the_width_rule_still_leaves_off_the_last_ones_that_do_not_fit(paper):
                                   "Agentic AI"]
     sheet = pdf_module._resume_page(design_style(paper))
     runs, _size = title_line(resume.headline, resume.specialties, sheet.size, sheet.width)
-    shown = "".join(run.text for run in runs)
+    shown = "".join(piece.text for piece in runs)
     assert text_width(shown, MEDIUM, sheet.size) <= sheet.width < text_width(
         " | ".join([resume.headline, *resume.specialties]), MEDIUM, sheet.size)
     assert shown.startswith("Senior AI Platform Engineer | Retrieval and Ranking Systems | ")
