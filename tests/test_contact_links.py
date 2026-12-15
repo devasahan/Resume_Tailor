@@ -613,8 +613,9 @@ def test_the_tailor_page_shows_its_result_again_after_a_link_in_the_preview(tmp_
     the page then comes back without its result (Back loads it afresh). The page's address names the run it shows
     ('/tailor?run=7'), with what the page needs to tell whether the job's boxes still hold the same job, so the run
     and its downloads are shown again after Back or a reload. A run that is gone or failed drops the address; no
-    result on screen, no run in the address. For the admin the links ticked for the run (tests/test_link_choice.py)
-    go with it; another account has no choice (null)."""
+    result on screen, no run in the address. The links ticked for the run go with it, marked as kept by a page that
+    has the link boxes for every account (tests/test_link_choice.py): here the admin ticked two, and a user's resume
+    had no saved link (null)."""
     def run(run_id, letter=True, spelling="us"):
         return {"run_id": run_id, "status": "ok", "pages": 1, "fits": True, "coverage": {"score": 0.9},
                 "cover_letter": {"paragraphs": ["I build data pipelines."]} if letter else None, "spelling": spelling,
@@ -624,12 +625,13 @@ def test_the_tailor_page_shows_its_result_again_after_a_link_in_the_preview(tmp_
     made = {"run": run(7, letter=False), "jd": "Senior Data Engineer at Fabrikam ...", "profileId": 3,
             "spelling": "us", "company": "Fabrikam", "links": links}
     job = {"jd": made["jd"], "profileId": 3, "spelling": "eu", "company": "Fabrikam", "links": links}  # run 7's
+    kept = {**job, "linkBoxes": True}  # as the page keeps it in the history entry
     cases = {
         "made": {"search": "", "state": None, "runs": {}, "shown": made},
         # Back to the resume shown (a link clicked in it), though the run has a letter too
-        "back": {"search": "?run=7", "state": {"run": 7, "view": "resume", **job},
+        "back": {"search": "?run=7", "state": {"run": 7, "view": "resume", **kept},
                  "runs": {"/api/runs/7": run(7, spelling="eu")}},
-        "back to the letter": {"search": "?run=7", "state": {"run": 7, "view": "cover", **job},
+        "back to the letter": {"search": "?run=7", "state": {"run": 7, "view": "cover", **kept},
                                "runs": {"/api/runs/7": run(7, spelling="eu")}},
         "address only": {"search": "?run=7", "state": None, "runs": {"/api/runs/7": run(7)}},
         "gone": {"search": "?run=8", "state": None, "runs": {"/api/runs/8": None}},
@@ -649,9 +651,9 @@ def test_the_tailor_page_shows_its_result_again_after_a_link_in_the_preview(tmp_
 
     made_job = {key: made[key] for key in ("jd", "profileId", "spelling", "company", "links")}
     assert seen["made"]["before"] == {
-        "urls": ["/tailor?run=7"], "state": {"run": 7, "view": "resume", **made_job}, "result": True, "empty": False,
-        "preview": "/api/runs/7/resume.pdf", "downloads": resume_only, "current": {"run": 7, **made_job}, "eu": False,
-        "messages": []}
+        "urls": ["/tailor?run=7"], "state": {"run": 7, "view": "resume", **made_job, "linkBoxes": True},
+        "result": True, "empty": False, "preview": "/api/runs/7/resume.pdf", "downloads": resume_only,
+        "current": {"run": 7, **made_job}, "eu": False, "messages": []}
     assert seen["made"]["cleared"]["urls"] == ["/tailor?run=7", "/tailor"] and seen["made"]["cleared"]["state"] is None
     assert not seen["made"]["cleared"]["result"] and seen["made"]["cleared"]["empty"]
 
@@ -660,7 +662,7 @@ def test_the_tailor_page_shows_its_result_again_after_a_link_in_the_preview(tmp_
         back = seen[name]["before"]
         assert back["result"] and not back["empty"] and back["preview"] == f"/api/runs/7/{view}.pdf", name
         assert back["downloads"] == both and back["current"] == {"run": 7, **job} and back["eu"], name
-        assert back["urls"] == ["/tailor?run=7"] and back["state"] == {"run": 7, "view": view, **job}, name
+        assert back["urls"] == ["/tailor?run=7"] and back["state"] == {"run": 7, "view": view, **kept}, name
     # the address alone (typed, or kept by another browser): shown, but never taken for the job now in the boxes
     alone = seen["address only"]["before"]
     assert alone["result"] and alone["downloads"] == both and alone["preview"] == "/api/runs/7/cover.pdf"

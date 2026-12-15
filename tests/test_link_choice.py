@@ -681,7 +681,8 @@ TAILOR_HARNESS = DOM + r"""
 // Runs the Tailor page's whole script, then what each case asks (ticks, another resume, the buttons), and prints the
 // tick boxes, what the page remembered and what it sent. The resumes are read again for a new resume: then they are
 // what another tab saved since (resumesLater), or there is no answer (lostLater). With `blocked` the browser keeps
-// nothing (storage blocked); with `slow` each answer takes a moment.
+// nothing (storage blocked); with `slow` each answer takes a moment. With `search` ('?run=3') and `state` the page
+// opens on a run's address with its history entry, as after a reload or Back (the run has no letter yet).
 async function show(c) {
   const page = fs.readFileSync(process.argv[2], 'utf8');
   const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'));
@@ -709,15 +710,17 @@ async function show(c) {
     }
     const letter = /^\/api\/runs\/(\d+)\/cover-letter$/.exec(path);
     if (letter) return run(Number(letter[1]), true);
+    const shownRun = /^\/api\/runs\/(\d+)$/.exec(path);
+    if (shownRun) return run(Number(shownRun[1]), false);
     throw new Error(`No stand-in for ${path}`);
   };
-  const history = { state: null, replaceState(state) { this.state = JSON.parse(JSON.stringify(state)); } };
+  const history = { state: c.state || null, replaceState(state) { this.state = JSON.parse(JSON.stringify(state)); } };
   const exposed = '\nreturn { create, get current() { return current; } };';
   const tailor = new Function('$', '$$', 'el', 'api', 'finished', 'notice', 'chip', 'money', 'ME', 'recallValue',
     'rememberValue', 'location', 'history', 'window', 'document', code + exposed)(
     $, $$, el, api, async data => data, notice, words => el('span', { text: words }), String,
     { id: '1', admin: c.admin }, name => (name in store ? store[name] : null),
-    (name, value) => { if (!c.blocked) store[name] = String(value); }, { search: '' }, history,
+    (name, value) => { if (!c.blocked) store[name] = String(value); }, { search: c.search || '' }, history,
     { matchMedia: () => ({ matches: false }), addEventListener() {} }, { addEventListener() {} });
   await settle();
   const seen = () => ({
@@ -916,6 +919,68 @@ def test_a_link_saved_in_another_tab_is_shown_before_a_resume_is_made(tmp_path):
     double = seen["double click"]["made"]
     assert double["calls"] == [["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": every_link}]]
     assert double["current"] == {"run": 7, "links": every_link}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="runs the Tailor page's own script with Node.js")
+def test_a_users_result_kept_before_the_link_boxes_gets_only_its_letter(tmp_path):
+    """Back or a reload shows the run the address names again, with what it was made from (kept in its history
+    entry), so Add or Rewrite cover letter (both press create(True, True)) writes only its letter while the same links
+    are ticked. Before every account had the link boxes, a user's page kept no links (null): that run printed every
+    link its resume had saved. Now a box is drawn for each saved link, all ticked the first time, so such a run is
+    taken as made with the links its resume (the one it was made from) has saved now: the letter is for the resume on
+    screen, never a whole new resume and letter. A box unticked makes the resume again without that link. The admin's
+    page had the boxes then, and an entry kept now says so (linkBoxes): there null is a resume with no saved link, as
+    before."""
+    every = entry_of(5, SAVED)
+    github_now = entry_of(5, {**SAVED, "linkedin": "", "website": ""})  # GitHub saved after the run
+    none_saved = entry_of(5, {**SAVED, "linkedin": "", "github": "", "website": ""})
+    other = entry_of(6, {**SAVED, "linkedin": "", "github": "github.com/taylorquinn-labs", "website": ""})
+    before = {"run": 3, "view": "resume", "jd": LINK_JD, "profileId": 5, "spelling": "us", "company": "Fabrikam",
+              "links": None}  # run 3's history entry, as a user's page kept it before the link boxes
+    letter = {"name": "letter", "create": [True, True]}
+    asked = {
+        "user": {"resumes": [every], "steps": [{"name": "shown"}, letter]},
+        "unticked": {"resumes": [every], "store": {"untickedLinks": json.dumps([f"website {WEBSITE}"])},
+                     "steps": [letter]},
+        "another resume first": {"resumes": [every, other], "store": {"resumeId": "6"},
+                                 "steps": [{"name": "its resume", "choose": 5}, letter]},
+        "no saved link": {"resumes": [none_saved], "steps": [letter]},
+        "admin": {"admin": True, "resumes": [github_now], "steps": [letter]},
+        "kept now": {"resumes": [github_now], "state": {**before, "linkBoxes": True}, "steps": [letter]},
+        "kept now, admin": {"admin": True, "resumes": [github_now], "state": {**before, "linkBoxes": True},
+                            "steps": [letter]},
+    }
+    cases = {name: {"admin": False, "search": "?run=3", "state": before, **case} for name, case in asked.items()}
+    seen = node_run(tmp_path, TAILOR_HARNESS, TAILOR_PAGE, cases)
+    letter_only = [["/api/runs/3/cover-letter", {"job_link": "https://jobs.example.com/data-engineer"}]]
+    every_link = ["linkedin", "github", "website"]
+
+    # the run is shown again, with a box for each saved link, all ticked the first time
+    user = seen["user"]
+    assert user["start"]["calls"] == ["/api/resumes", "/api/runs/3"]
+    assert user["start"]["boxes"] == [["LinkedIn", LINKEDIN, True, False], ["GitHub", GITHUB, True, False],
+                                      ["Website", WEBSITE, True, False]]
+    # Add cover letter writes only the letter, for the resume on screen, not a new resume and letter
+    assert user["letter"]["calls"] == letter_only and user["letter"]["current"] == {"run": 3, "links": every_link}
+    # the run is taken as made with every link saved, and its entry now keeps them, marked as kept with the boxes
+    assert user["shown"]["current"] == {"run": 3, "links": every_link}
+    assert user["shown"]["state"] == {**before, "links": every_link, "linkBoxes": True}
+    # a box unticked (remembered in this browser): the resume is made again without that link
+    assert seen["unticked"]["start"]["boxes"][2] == ["Website", WEBSITE, False, False]
+    assert seen["unticked"]["letter"]["calls"] == [
+        ["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github"]}]]
+    # opened on another resume, then the run's own chosen: the links of the resume the run was made from count
+    first = seen["another resume first"]
+    assert first["start"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", True, False]]
+    assert first["letter"]["calls"] == letter_only
+    # no saved link: no boxes, and only the letter, as before
+    assert seen["no saved link"]["start"]["boxes"] == [] and seen["no saved link"]["letter"]["calls"] == letter_only
+    # the admin's entries, and those kept now: null was a resume with no saved link, so a link saved since (ticked)
+    # makes the resume again with it, as before
+    made_again = [["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["github"]}]]
+    for name in ("admin", "kept now", "kept now, admin"):
+        assert seen[name]["start"]["boxes"] == [["GitHub", GITHUB, True, False]], name
+        assert seen[name]["letter"]["calls"] == made_again, name
 
 
 def test_the_tailor_page_sends_the_choice_with_the_job(client):
