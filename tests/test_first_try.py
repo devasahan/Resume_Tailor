@@ -668,12 +668,14 @@ def test_a_job_led_by_the_persons_own_figure_keeps_it_as_written(router, registr
     """Plan B in estimate mode: the project that gives the person's own figure leads its job, and the figure comes after
     the bullet's first comma. The demo keeps that bullet as written, rather than cutting the figure off and giving the
     same project a made-up size and result in the first bullet, the one a recruiter reads (prompt v55: a job's first
-    bullet gives that project's own figures when it has them)."""
+    bullet gives that project's own figures when it has them). Since prompt v56 the demo may end it with a few words
+    that fill its line (fake_client.filled): it opens with the person's own words and figure, and adds no figure."""
     result = run(router, registry, profile=quinn(AFTER_A_COMMA), plan="B")
     assert result.status == "ok" and result.metrics_mode == "estimate"
-    assert [exp.bullets[0] for exp in result.resume.experience[:2]] == [
-        "Moved the clinic reports to Snowflake, cutting report runs from 46 to 34 minutes.",
-        "Rebuilt the nightly exports, cutting the month-end close from 9 to 4 days."]
+    owns = ["Moved the clinic reports to Snowflake, cutting report runs from 46 to 34 minutes",
+            "Rebuilt the nightly exports, cutting the month-end close from 9 to 4 days"]
+    for exp, own in zip(result.resume.experience[:2], owns):
+        assert exp.bullets[0].startswith(own) and not validate.has_figure(exp.bullets[0][len(own):]), exp.bullets[0]
     assert validate.first_bullet_problems(result.resume, "B") == []
 
 
@@ -837,9 +839,9 @@ def test_the_readme_asks_the_person_to_check_the_years():
     marks one: it asks the person to check the years in the summary, and the demo shows the checks, not flags."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for phrase in (
-        ("It uses the second number only when you did that work from the start of that job and in every job since, "
-         "and when it is at least the years the post asks for. Check it before you send: if it does not hold, remove "
-         'it and write "now" before what you build. Check any other number of years in the summary too.'),
+        ("It uses the second number only when you did that field's work from the start of that job and in every job "
+         "since, and when it is at least the years the post asks for. Check it before you send: if it does not hold, "
+         'remove it and write "now" before what you build. Check any other number of years in the summary too.'),
         "They exist to show the flow (fit to one page, the checks, retries)",
     ):
         assert phrase in readme, phrase

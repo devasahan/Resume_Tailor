@@ -523,7 +523,8 @@ FULL_DROPS = (
     # ... and of Plan B's forms (PLAN_B_FULL and the others)
     (" that relied on it", ""), ("the team's work consistent", "work consistent"),
     (" so releases stopped breaking reports", " so reports kept working"), ("report errors", "errors"),
-    (" the team reused", ""),
+    (" the team reused", ""), ("broken releases a quarter", "broken releases"),
+    ("teams' work consistent", "teams in step"),
 )
 DROP_WORDS = 3  # a phrase left out costs as much as this many words added: a tail is tried first
 REUSED_TAIL = 4  # ... and a tail another bullet of the job ends with costs this many more: the job's endings differ
