@@ -232,10 +232,12 @@ class ExperienceOut(BaseModel):
 
 class TailoredSections(BaseModel):
     headline: str
-    # Printed after the headline on the line under the name (prompt v45; 4 short areas since prompt v52). Required in
-    # the model's schema; the default only serves code that builds sections by hand (a hand edit) and older outputs.
+    # Printed after the headline on the line under the name (prompt v45; 4 short areas since prompt v52, of the 6 the
+    # model gives since prompt v56, the most important first). Required in the model's schema; the default only serves
+    # code that builds sections by hand (a hand edit) and older outputs.
     specialties: list[str] = Field(default_factory=list, description=(
-        "4 short areas printed after the headline (\"Data Platforms\", \"Healthcare\"), each one to three words"))
+        "6 short areas, the most important first; the first 4 that pass are printed after the headline (\"Data "
+        "Platforms\", \"Healthcare\"), each one to three words"))
     summary: str
     skills: list[SkillGroup]
     experience: list[ExperienceOut]
@@ -328,8 +330,9 @@ class SkillChange(BaseModel):
 class TailorRevision(BaseModel):
     """A fix of a draft: only what changes. Everything left out stays as the draft has it, word for word."""
     headline: str = Field("", description='the complete new headline, or "" to keep the draft\'s')
-    specialties: list[str] = Field(default_factory=list, description="the complete new specialties (4 short areas), "
-                                                                     "or [] to keep the draft's")
+    specialties: list[str] = Field(default_factory=list, description="the complete new specialties (6 short areas, "
+                                                                     "the most important first), or [] to keep the "
+                                                                     "draft's")
     summary: str = Field("", description='the complete new summary, or "" to keep the draft\'s')
     titles: list[TitleChange] = Field(default_factory=list, description="only the job titles that change")
     bullets: list[BulletChange] = Field(default_factory=list, description="only the bullets that change")

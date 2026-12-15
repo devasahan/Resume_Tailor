@@ -4,6 +4,7 @@ Bump PROMPT_VERSION whenever the wording changes; every run records the version 
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
 from datetime import date
@@ -23,7 +24,7 @@ from ..pipeline.facts import (
 from ..pipeline.notes import clean_notes
 from ..schemas import PLANS, CareerStep, Certification, Company, JDAnalysis, Resume
 
-PROMPT_VERSION = "v55"
+PROMPT_VERSION = "v56"
 RETRY_MARKER = "Your previous answer was rejected"
 
 _DIR = Path(__file__).parent
@@ -31,9 +32,9 @@ _TOKEN = re.compile(r"\{\{(\w+)\}\}")
 
 SHORTEN_NOTE = (
     " The previous draft did not fit its page plan, so some employers above now get fewer bullets. Keep every bullet "
-    "15-22 words and the summary at 45-60 words, but keep the same quality: each bullet still says what was done, how, "
-    "and what changed, each percentage keeps its base, and every must-have phrase from the job description still "
-    "appears word for word in the summary or a bullet."
+    "to one or two full lines and the summary at 45-60 words, but keep the same quality: each bullet still says what "
+    "was done, how, and what changed, each percentage keeps its base, and every must-have phrase from the job "
+    "description still appears word for word in the summary or a bullet."
 )
 
 
@@ -160,16 +161,33 @@ def _spelling_rule(spelling: str) -> str:
     return _read(f"spelling_{spelling}.md").strip()
 
 
+def line_targets(paper: str = "Letter") -> dict[str, str]:
+    """The characters a line holds on the run's paper at the design's sizes, as the prompts give them (prompt v56: the
+    BULLETS and SUMMARY rules, and the fix round): a bullet line's and a summary line's (rules.line_chars, from measured
+    text widths), and the characters of a bullet of one full line or two and of a summary of three or four, its last
+    line at least rules.FULL_LINE of a line ('73-103' on Letter)."""
+    # late: the rules read the renderer, and the pipeline reads this module
+    from ..pipeline.rules import FULL_LINE, line_chars
+
+    bullet, summary = line_chars(paper)
+    near, last = math.ceil(FULL_LINE * bullet), math.ceil(FULL_LINE * summary)
+    return {"bullet_line": str(bullet), "bullet_one": f"{near}-{bullet}", "bullet_two": f"{bullet + near}-{2 * bullet}",
+            "summary_line": str(summary), "summary_three": f"{2 * summary + last}-{3 * summary}",
+            "summary_four": f"{3 * summary + last}-{4 * summary}"}
+
+
 def tailor_system(metrics_mode: str = "estimate", spelling: str = "us", certifications_section: bool = True,
-                  plan: str = "A") -> str:
+                  plan: str = "A", paper: str = "Letter") -> str:
     """`certifications_section` False (Settings): the CERTIFICATIONS rule is one line: list only the job post's own
     certifications (never printed, they only keep those names out of the text) and name none in the resume. `plan`:
-    Plan A or Plan B's own wording (plan_parts)."""
+    Plan A or Plan B's own wording (plan_parts). `paper` (Settings, Letter or A4): the characters a line holds on it,
+    in the BULLETS and SUMMARY rules (line_targets)."""
     if metrics_mode not in METRICS_MODES:
         raise ValueError(f"metrics_mode must be one of {METRICS_MODES}")
     rule = "certifications_on.md" if certifications_section else "certifications_off.md"
     return _fill(_read("system.md"), metrics_rule=_read(f"metrics_{metrics_mode}.md").strip(),
-                 spelling_rule=_spelling_rule(spelling), certifications_rule=_read(rule).strip(), **plan_parts(plan))
+                 spelling_rule=_spelling_rule(spelling), certifications_rule=_read(rule).strip(), **plan_parts(plan),
+                 **line_targets(paper))
 
 
 def _escaped(text: str) -> str:
@@ -236,12 +254,13 @@ def revise_user(
     jd: str, companies: list[Company], hints: str, facts: str = "", *, bullets: list[int] | None = None,
     today: date | None = None, analysis: JDAnalysis, plan: list[CareerStep], draft: str, problems: str,
     certifications: Sequence[Certification] = (), certifications_section: bool = True, pages: int = 1,
-    plan_mode: str = "A",
+    plan_mode: str = "A", paper: str = "Letter",
 ) -> str:
     """The fix round: the same opening as tailor_user (so the provider can reuse its cache of it), then the final
     analysis and plan, the numbered draft and what to fix. The answer is a TailorRevision: only what changes.
     `certifications_section` False (Settings): no <candidate_certifications> block, and `pages`, as in tailor_user;
-    `plan_mode`, tailor_user's `plan` (the career plan is `plan`), and in Plan B the titles stay as they are."""
+    `plan_mode`, tailor_user's `plan` (the career plan is `plan`), and in Plan B the titles stay as they are. `paper`:
+    the characters a line holds on it, as tailor_system gives them (line_targets)."""
     steps = [f"company_index {s.company_index}: {s.product or 'product not known'} | {s.scope} | {', '.join(s.focus)}"
              for s in plan]
     return _fill(
@@ -260,6 +279,7 @@ def revise_user(
         marker=RETRY_MARKER,
         problems=problems,
         **plan_parts(plan_mode),
+        **line_targets(paper),
     )
 
 

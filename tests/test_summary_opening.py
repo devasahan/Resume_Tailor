@@ -67,15 +67,18 @@ NEW_RULE_1 = [
     ('both sides for a full-stack post, only when the bullets show both ("building web front ends and the APIs behind '
      'them")'),
     'and for a plain title ("Software Engineer") the kind of work the JD asks for most; ',
-    # the years in the post's area only when it started later, before that phrase, on v52's conditions; when it
-    # started later and no figure fits, "now" before the phrase, so the total years never read as the area's
-    ("only when the JD's main area started later in the career, the years in that area go before that phrase: a "
-     'figure from the "Years since" line of <candidate_facts>, exactly as written, and only one whose job did that '
-     "area's work from its start, as did every later job (never for work that began partway through a job, such as "
-     "LLM work, common only from 2023), and that is at least the years the JD asks for in that area; when it started "
-     'later but no figure fits, "now" goes before that phrase ("10+ years of experience, now building LLM agents"), '
-     "so the total years never read as years in that area; then the settings that match the JD and the job's own "
-     "industry, when the candidate worked in them (never another industry)"),
+    # the years in the title's field only when it started later, before that phrase (prompt v56: also when the post's
+    # narrower area started later still, which "now" then introduces: tests/test_full_lines.py); when it started later
+    # and no figure fits, "now" before the phrase, so the total years never read as the field's
+    ("when the title's field (AI, Data, Backend and so on) started later in the career, the years in that field go "
+     'before that phrase: the figure of the "Years since" line of <candidate_facts> for the job where it started, '
+     "exactly as written, when that job did the field's work from its start (its title or its bullets show it), as "
+     "did every later job, and the figure is at least the years the JD asks for"),
+    ('when the field started later but no figure fits (it began partway through a job, or the figure is under the '
+     'years the JD asks for), "now" goes before that phrase ("10+ years of experience, now building LLM agents"), so '
+     "the total years never read as years in that field; a figure the line does not give is never written; then the "
+     "settings that match the JD and the job's own industry, when the candidate worked in them (never another "
+     "industry)"),
 ]
 
 
@@ -87,7 +90,7 @@ def rule_1(text: str) -> str:
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("spelling", ["us", "eu"])
 def test_the_prompt_is_v54_and_sentence_1_always_says_what_the_candidate_builds(metrics, spelling):
-    assert prompts.PROMPT_VERSION == "v55"
+    assert prompts.PROMPT_VERSION == "v56"
     assert validate.made_since("v53", validate.STRONGER_SUMMARY) and validate.stronger_summary("v53")  # no new gate
     plan_a, plan_b = (prompts.tailor_system(metrics, spelling, plan=plan) for plan in ("A", "B"))
     assert section(plan_a, "SUMMARY") == section(plan_b, "SUMMARY")  # one text for both plans
@@ -100,19 +103,22 @@ def test_the_prompt_is_v54_and_sentence_1_always_says_what_the_candidate_builds(
     # in the order of the sentence: the title and the total years, the area years (only when it started later) before
     # the phrase, the industries after it
     order = ["the total years of experience EXACTLY", "in every career, what the candidate builds",
-             "the years in that area go before that phrase", "then the settings that match the JD"]
+             "the years in that field go before that phrase", "then the settings that match the JD"]
     assert [first.index(part) for part in order] == sorted(first.index(part) for part in order)
     assert first.endswith("if the facts say the years are unknown, do not state a number of years;")
-    assert len(first.split()) < 320  # v52's 184, the study's draft 286, and the "now" case for a later start
+    # v52's 184, the study's draft 286, the "now" case for a later start, and v56's years in the title's field with its
+    # narrower area (406)
+    assert len(first.split()) < 420
     # step 4 checks it, in each plan's own words
     for text, check in ((plan_a, "Check that the headline is the current job's title word for word"),
                         (plan_b, "Check that the headline is the post's role (see HEADLINE)")):
         assert (f"{check}, that the summary opens with it and then says what the candidate builds in the JD's main "
                 "area, and that the current job names its programming language (see BULLETS).") in text
-        assert ("Rewrite the summary if it is over 3 sentences or 60 words, praises the candidate, does not show the "
+        assert ("Rewrite the summary if it is over 3 sentences or 60 words, ends on a short last line, has a part "
+                "after the title that does not back the title (see SUMMARY), praises the candidate, does not show the "
                 "JD's core must-haves (never a special title's specialty) as hands-on work and the strongest figure "
                 "the bullets give, lists tools as a bare list, more than 5 in one sentence or more than 10 in all, or "
-                "reads as a string of short fragments.") in text
+                "reads as a string of short fragments.") in text  # the last line and the title since prompt v56
     assert "{{" not in plan_a and "{{" not in plan_b
 
 
@@ -135,10 +141,11 @@ OLD_USE = ("Use one only as the years in the job post's main area, exactly as wr
 
 
 def test_the_facts_say_no_years_in_the_area_unless_it_started_later():
-    assert facts.SINCE_USE == (
-        "Use one only as the years in the job post's main area, exactly as written, and only when that area started "
-        "later in the career, that job did that area's work from its start and every later job did too, and the "
-        "figure is at least the years the job post asks for in that area; otherwise state no years in that area.")
+    assert facts.SINCE_USE == (  # the years in the field of the headline's title since prompt v56
+        "Use one only as the years in the field of the headline's title (such as AI or Data), exactly as written, and "
+        "only when that field started later in the career, that job did the field's work from its start and every "
+        "later job did too, and the figure is at least the years the job post asks for; otherwise state no years in "
+        "that field.")
     second = facts.candidate_facts(jobs_of(THREE), TODAY).split("\n")[1]
     assert second == (f"{facts.SINCE_HEAD}: 3+ years since Northwind Labs (Mar 2023), 6+ years since Bluefin Commerce "
                       f"(Jun 2020). {facts.SINCE_USE}")
@@ -355,9 +362,10 @@ def test_a_later_start_with_no_figure_that_fits_says_now():
     candidate builds, so the total years never read as years in that area ('10+ years of experience building LLM
     agents' would claim 10 years of LLM work). The app's steps leave that opening as it is, and the summary keeps its
     limits."""
-    assert ('when it started later but no figure fits, "now" goes before that phrase ("10+ years of experience, now '
-            'building LLM agents"), so the total years never read as years in that area;'
-            ) in rule_1(prompts.tailor_system("estimate"))
+    assert ('when the field started later but no figure fits (it began partway through a job, or the figure is under '
+            'the years the JD asks for), "now" goes before that phrase ("10+ years of experience, now building LLM '
+            'agents"), so the total years never read as years in that field;'
+            ) in rule_1(prompts.tailor_system("estimate"))  # the title's field since prompt v56
     profile = Profile(name="Taylor Quinn", contact=Contact(email="taylor@example.com", phone="(555) 010-2030"),
                       companies=[Company(name=name, start=start, end=end, mode="Remote", job_title=title)
                                  for name, start, end, title in AI_JOBS],
@@ -981,9 +989,9 @@ def test_the_readme_says_the_opening_follows_the_post_and_comma_titles_keep_thei
         "both the front end and the back end for a full-stack job, when your bullets show both;",
         'for a plain "Software Engineer" job, the kind of work the post asks for most',
         "It names the kind of system, not the tools: the second sentence names the tools.",
-        "When that work began later in your career, your years in it come first",
+        "When the field of your title began later in your career, your years in that field come first",  # v56
         ('If those years cannot be given, it says "now building ..." ("10+ years of experience, now building LLM '
-         'agents"), so your total years never read as years in that work.'),
+         'agents"), so your total years never read as years in that field.'),
         ('The app asks you to confirm it, and if it does not hold, to remove it and write "now" before what you '
          'build.'),
         ('On that line and in the summary, a "Software Engineer" or "Software Developer" title with a backend, '

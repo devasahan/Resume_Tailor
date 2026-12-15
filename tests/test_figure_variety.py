@@ -10,7 +10,7 @@ import pytest
 
 from app.llm.base import LLMClient
 from app.llm.fake_client import FakeClient
-from app.pipeline import validate
+from app.pipeline import tailor, validate
 from app.pipeline.tailor import run_tailor
 from app.prompts import RETRY_MARKER, cover_system, tailor_system
 from app.schemas import Company, CoverLetter, Profile
@@ -614,7 +614,10 @@ def test_the_demo_shows_the_mix_itself(router, db, profile):
     assert "tickets from 87 to 76 a week" in leads[2] and "%" not in leads[2]  # the real numbers alone
 
 
-def test_a_first_draft_with_brackets_everywhere_is_fixed_at_no_cost(router, db, registry, profile):
+def test_a_first_draft_with_brackets_everywhere_is_fixed_at_no_cost(router, db, registry, profile, monkeypatch):
+    # a run made before prompt v56: these first bullets follow its 15-22 words, and end short since then
+    # (tests/test_full_lines.py); the figures' shapes are fixed the same way in both
+    monkeypatch.setattr(tailor, "PROMPT_VERSION", "v55")
     client = Rewrites(FakeClient(registry.get("demo-concise")), first=BRACKETS)
     router.overrides["demo-concise"] = client
     result = run(router, db, profile)

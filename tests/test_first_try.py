@@ -104,7 +104,7 @@ def bullet_rule(text: str, name: str) -> str:
 
 
 def test_the_version_is_v55_and_gates_the_new_checks():
-    assert prompts.PROMPT_VERSION == "v55" and validate.RECENT_FIRST == 55
+    assert prompts.PROMPT_VERSION == "v56" and validate.RECENT_FIRST == 55
     assert validate.made_since("v55", validate.RECENT_FIRST) and not validate.made_since("v54", validate.RECENT_FIRST)
 
 
@@ -575,7 +575,9 @@ def test_a_job_with_room_for_fewer_projects_keeps_the_persons_own_figure(router,
     result = run(router, registry, profile=quinn(LATER_FIGURES), plan="B")
     assert result.status == "ok" and result.metrics_mode == "estimate"
     fabrikam = next(exp for exp in result.resume.experience if exp.company_index == 3)
-    assert fabrikam.bullets == ["Checked 4,812 invoices a month against orders."]
+    # as written, with a few more words since prompt v56 when it ends short, so it fills its line
+    assert len(fabrikam.bullets) == 1
+    assert fabrikam.bullets[0].startswith("Checked 4,812 invoices a month against orders")
 
 
 def test_every_job_opens_with_a_figure_when_its_own_is_in_a_later_bullet(router, registry):

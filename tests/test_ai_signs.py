@@ -482,9 +482,9 @@ def test_bare_percentages_are_given_their_base_in_the_one_fix_round(router, db, 
 def test_with_only_the_users_numbers_a_bare_percentage_is_only_noted(router, db, registry, profile, jd):
     db.set_settings({"metrics_mode": "hints_only"})
 
-    def bare(sections):
+    def bare(sections):  # the bullet's first clause, then the bare percentage: two lines at most (prompt v56)
         for job in sections["experience"][:2]:
-            job["bullets"][0] = job["bullets"][0].rstrip(".") + ", cutting costs by 17.8%."
+            job["bullets"][0] = job["bullets"][0].split(", ")[0].rstrip(".") + ", cutting costs by 17.8%."
 
     client = Injects(FakeClient(registry.get("demo-concise")), bare)
     router.overrides["demo-concise"] = client

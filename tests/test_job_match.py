@@ -456,7 +456,7 @@ def bullet_rule(text: str, name: str) -> str:
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("plan", ["A", "B"])
 def test_the_prompt_is_v54_with_the_job_match_rules(metrics, plan):
-    assert prompts.PROMPT_VERSION == "v55"
+    assert prompts.PROMPT_VERSION == "v56"
     assert validate.made_since("v54", validate.JOB_MATCH) and not validate.made_since("v53", validate.JOB_MATCH)
     text = prompts.tailor_system(metrics, plan=plan)
     assert "{{" not in text

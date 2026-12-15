@@ -123,11 +123,12 @@ def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
     the 45-60 words in at most 4 lines, the past tense, no size alone, no praise or fragments, and a special title's
     specialty kept out of both."""
     text = tailor_system("estimate")
-    assert PROMPT_VERSION == "v55"
-    assert ('SPECIALTIES: `specialties` holds 4 short areas printed after the headline on the line under the name '
-            '("Senior Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"): the areas this '
-            "JD asks for most that the bullets show, the most important first, in the JD's words, each one to three "
-            "words") in text
+    assert PROMPT_VERSION == "v56"
+    assert ('SPECIALTIES: `specialties` holds 6 short areas, the most important first: the app prints the first 4 '
+            "that pass its checks after the headline on the line under the name, as many as fit on one line "
+            '("Senior Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"). They are the '
+            "areas this JD asks for most that the bullets show, in the JD's words, each one to three words") in text
+    # 6 areas since prompt v56 (tests/test_full_lines.py)
     assert ('Never the title or its level, a special title\'s specialty (see COMMON TITLE), a quality ("Leadership"), '
             'a certification, or a tool no bullet shows.') in text
     # a special title's specialty ('Voice' for a 'Voice AI Engineer' post) stays in the bullets: never asked for
@@ -178,7 +179,8 @@ def test_the_rewrite_pass_sees_the_specialties_and_may_replace_them():
                                      f"Summary: {SUMMARY}"]
     asked = revise_user(SAMPLE_JD, resume.profile.companies, "", "facts", analysis=ANALYSIS, plan=[], draft=text,
                         problems="(none)")
-    assert '- specialties: the complete new list (4 short areas), or [] to keep the draft\'s.' in asked
+    assert ("- specialties: the complete new list (6 short areas, the most important first), or [] to keep the "
+            "draft's.") in asked  # 6 since prompt v56
     out = TailorOutput(jd_analysis=ANALYSIS, sections=TailoredSections(
         headline=resume.headline, specialties=resume.specialties, summary=resume.summary, skills=resume.skills,
         experience=[ExperienceOut(company_index=e.company_index, job_title=e.job_title, bullets=e.bullets)
@@ -386,9 +388,9 @@ def test_a_special_title_run_keeps_its_specialty_off_the_title_line(router, db, 
     """A whole run, at no cost: the first draft names the specialty after the title ('Voice Agents') and in a
     bullet; the bullet keeps it, the line under the name does not, and the Format notes say why."""
     def change(sections):
-        sections["experience"][0]["bullets"][0] = (
+        sections["experience"][0]["bullets"][0] = (  # two full lines (prompt v56): nothing else asks for a rewrite
             "Build voice agents in Python with RAG over 2,147 call scripts, cutting average handle time from 7.4 to "
-            "3.2 minutes for 43 agents.")
+            "3.2 minutes for 43 agents on the claims line without new hires or longer weekend shifts.")
         sections["specialties"] = ["Voice Agents", *sections["specialties"]]
 
     router.overrides["demo-concise"] = VoicePost(FakeClient(registry.get("demo-concise")), change)
@@ -447,7 +449,10 @@ def test_build_cleans_the_specialties_after_the_summary_and_the_spelling(router,
     assert "PostgreSQL Tuning" not in result.resume.specialties  # no bullet shows it
     assert ("Specialties: left out 'PostgreSQL Tuning' (not in the summary or a bullet), 'Senior' (a title or a "
             "level).") in result.notes
-    assert len(result.resume.specialties) == 1
+    # since prompt v56 the line is filled to 4 from the post's terms that pass the same checks, after the one kept
+    # (tests/test_full_lines.py)
+    assert len(result.resume.specialties) == 4
+    assert any(note.startswith(rules.SPECIALTIES_ADDED_NOTE) for note in result.notes)
 
 
 def test_the_specialties_are_listed_for_the_keyword_scan_but_show_no_skill():

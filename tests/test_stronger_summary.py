@@ -94,21 +94,22 @@ def test_the_prompt_is_v54_and_both_plans_share_the_new_summary_and_specialties(
     """v52's summary and specialties, as v54 keeps them (v53's own first sentence is pinned in
     tests/test_summary_opening.py; v54 names an industry after the title only when it is the job's own, pinned
     in tests/test_job_match.py)."""
-    assert prompts.PROMPT_VERSION == "v55"
+    assert prompts.PROMPT_VERSION == "v56"
     plan_a, plan_b = (prompts.tailor_system(metrics, spelling, plan=plan) for plan in ("A", "B"))
     for name in ("SUMMARY", "SPECIALTIES"):
         assert section(plan_a, name) == section(plan_b, name)  # one text for both plans
     summary, specialties = section(plan_a, "SUMMARY"), section(plan_a, "SPECIALTIES")
     assert summary.startswith("SUMMARY: 3 sentences, 45-60 words (four lines at most), specific to this JD")
     for phrase in (
-        # (1) the title, the total years, the years in the post's main area only when it started later, the settings
+        # (1) the title, the total years, the years in the title's field only when it started later (prompt v56:
+        # tests/test_full_lines.py), the settings
         "(1) the headline's title, word for word and in the same capitals (never a special title)",
         "the total years of experience EXACTLY as given in <candidate_facts>",
-        "only when the JD's main area started later in the career, the years in that area",
-        'a figure from the "Years since" line of <candidate_facts>, exactly as written',
-        ("only one whose job did that area's work from its start, as did every later job (never for work that began "
-         "partway through a job, such as LLM work, common only from 2023), and that is at least the years the JD asks "
-         "for in that area"),
+        "when the title's field (AI, Data, Backend and so on) started later in the career, the years in that field",
+        'the figure of the "Years since" line of <candidate_facts> for the job where it started, exactly as written',
+        ("when that job did the field's work from its start (its title or its bullets show it), as did every later "
+         "job, and the figure is at least the years the JD asks for"),
+        "(LLM work only from 2023)",
         ("the settings that match the JD and the job's own industry, when the candidate worked in them (never "
          "another industry), with the JD's standards or regulations that the candidate's work met in brackets where "
          "the bullets show them, never a certification name"),
@@ -140,20 +141,21 @@ def test_the_prompt_is_v54_and_both_plans_share_the_new_summary_and_specialties(
         'Use the usual resume voice with no pronouns (never "I", "my" or "we")',
     ):
         assert phrase in summary, phrase
-    assert specialties == (
-        'SPECIALTIES: `specialties` holds 4 short areas printed after the headline on the line under the name ("Senior '
-        'Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"): the areas this JD asks for '
-        "most that the bullets show, the most important first, in the JD's words, each one to three words: a skill "
-        'area ("Data Quality"), a platform ("Google Cloud") or the job\'s own industry, only when it is the JD\'s '
-        'domain and the candidate worked in it ("Healthcare" for a healthcare post), never another industry the '
-        'candidate worked in. The app leaves '
-        "the last one out when the line would not fit on one line. Never the title or its level, a special title's "
-        'specialty (see COMMON TITLE), a quality ("Leadership"), a certification, or a tool no bullet shows.')
+    assert specialties == (  # 6 areas since prompt v56, the first 4 that pass printed (tests/test_full_lines.py)
+        "SPECIALTIES: `specialties` holds 6 short areas, the most important first: the app prints the first 4 that "
+        "pass its checks after the headline on the line under the name, as many as fit on one line (\"Senior Data "
+        'Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"). They are the areas this JD asks '
+        "for most that the bullets show, in the JD's words, each one to three words: a skill area (\"Data Quality\"), "
+        'a platform ("Google Cloud") or the job\'s own industry, only when it is the JD\'s domain and the candidate '
+        'worked in it ("Healthcare" for a healthcare post), never another industry the candidate worked in. Never the '
+        "title or its level, a special title's specialty (see COMMON TITLE), a quality (\"Leadership\"), a "
+        "certification, or a tool no bullet shows.")
     # step 4 checks the summary by the new rule
-    assert ("Rewrite the summary if it is over 3 sentences or 60 words, praises the candidate, does not show the JD's "
+    assert ("Rewrite the summary if it is over 3 sentences or 60 words, ends on a short last line, has a part after "
+            "the title that does not back the title (see SUMMARY), praises the candidate, does not show the JD's "
             "core must-haves (never a special title's specialty) as hands-on work and the strongest figure the "
             "bullets give, lists tools as a bare list, more than 5 in one sentence or more than 10 in all, or reads "
-            "as a string of short fragments.") in plan_a
+            "as a string of short fragments.") in plan_a  # the short last line and the title, since prompt v56
     assert plan_a.index("\nHEADLINE: ") < plan_a.index("\nSPECIALTIES: ") < plan_a.index("\nSUMMARY: ")
     assert "{{" not in plan_a and "{{" not in plan_b
 
@@ -170,15 +172,18 @@ def test_the_v51_summary_and_specialties_texts_are_gone(plan):
         assert old not in text, old
     revise = prompts.revise_user(SAMPLE_JD, taylor(3).companies, "", "", analysis=ANALYSIS, plan=[], draft="",
                                  problems="(none)", plan_mode=plan)
-    assert "- specialties: the complete new list (4 short areas), or [] to keep the draft's." in revise
+    assert ("- specialties: the complete new list (6 short areas, the most important first), or [] to keep the "
+            "draft's.") in revise  # 6 since prompt v56
     assert "(2 or 3)" not in revise
 
 
-def test_the_schema_asks_for_4_short_areas_in_the_draft_and_the_fix():
+def test_the_schema_asks_for_6_short_areas_in_the_draft_and_the_fix():
+    """6 since prompt v56, the first 4 that pass printed (tests/test_full_lines.py)."""
     draft = schemas.TailoredSections.model_fields["specialties"].description
     fix = schemas.TailorRevision.model_fields["specialties"].description
-    assert draft == '4 short areas printed after the headline ("Data Platforms", "Healthcare"), each one to three words'
-    assert fix == "the complete new specialties (4 short areas), or [] to keep the draft's"
+    assert draft == ('6 short areas, the most important first; the first 4 that pass are printed after the headline '
+                     '("Data Platforms", "Healthcare"), each one to three words')
+    assert fix == "the complete new specialties (6 short areas, the most important first), or [] to keep the draft's"
 
 
 EXAMPLE_ANALYSIS = JDAnalysis(target_role="Senior Data Engineer", general_role="Data Engineer", seniority="Senior",
@@ -270,10 +275,11 @@ def test_the_facts_keep_their_first_line_and_add_the_years_since_each_job():
     assert first == TOTAL.format("8+ years")
     assert second == since("3+ years since Northwind Labs (Mar 2023)", "6+ years since Bluefin Commerce (Jun 2020)")
     assert facts.SINCE_HEAD == "Years since a job started, counting that job and every later one"
-    assert facts.SINCE_USE == ("Use one only as the years in the job post's main area, exactly as written, and only "
-                               "when that area started later in the career, that job did that area's work from its "
-                               "start and every later job did too, and the figure is at least the years the job post "
-                               "asks for in that area; otherwise state no years in that area.")
+    assert facts.SINCE_USE == (  # the years in the field of the headline's title since prompt v56
+        "Use one only as the years in the field of the headline's title (such as AI or Data), exactly as written, and "
+        "only when that field started later in the career, that job did the field's work from its start and every "
+        "later job did too, and the figure is at least the years the job post asks for; otherwise state no years in "
+        "that field.")
     assert facts.since_years(jobs_of(THREE).companies, TODAY) == [(0, "3+ years"), (1, "6+ years")]
     assert [facts.years_since(jobs_of(THREE).companies, index, TODAY) for index in range(3)] == [
         "3+ years", "6+ years", "8+ years"]
@@ -819,8 +825,13 @@ def test_the_demo_names_areas_and_claims_only_what_its_bullets_show(router, db, 
     """The line under the name holds areas, platforms and an industry, never a programming language (the Languages
     row lists those), and the summary's closing list says only that the work used the post's other terms, as the
     bullets do, never work no bullet shows ('fixed failures across ...')."""
-    resume = demo_run(router, db, plan, jobs).resume
-    assert resume.specialties == ["ETL", "Airflow", "Spark", "Healthcare"]
+    result = demo_run(router, db, plan, jobs)
+    resume = result.resume
+    # the post's areas and platforms its bullets show, then its industry: which two follow 'ETL' depends on the
+    # summary the demo picks so its last line is full (prompt v56)
+    assert resume.specialties[0] == "ETL" and resume.specialties[-1] == "Healthcare" and len(resume.specialties) == 4
+    assert set(resume.specialties[1:3]) <= {"Airflow", "Spark", "AWS"}
+    assert all(term in result.analysis.must_have_skills for term in resume.specialties[:3])
     assert not any(languages.only_language(term) for term in resume.specialties)
     assert "fixed failures" not in resume.summary and "worked across" in resume.summary, resume.summary
 
@@ -865,8 +876,8 @@ def test_the_readme_says_the_new_summary_and_title_line():
         "The app keeps only short areas (one to four words) that your summary or a bullet shows, at most 4",
         "The summary is 3 sentences of 45-60 words (four lines at most), written for this post, with no \"I\".",
         "It also gives the years since each job started.",
-        ("It uses the second number only when you did that work from the start of that job and in every job since, "
-         "and when it is at least the years the post asks for. The app asks you to confirm it"),
+        ("It uses the second number only when you did that field's work from the start of that job and in every job "
+         "since, and when it is at least the years the post asks for. The app asks you to confirm it"),  # v56
         "The second shows the post's most important skills as work you did with your own hands",
         "The third gives your biggest number",
         "it names at most 5 tools in one sentence and 10 in all, always inside what you did.",
@@ -899,8 +910,10 @@ def test_the_plan_b_demo_keeps_whole_sentences_and_its_figure_on_a_long_post(rou
                                            model_id="demo-concise", save=False, plan="B"))
     assert result.status == "ok", result.error
     summary = result.resume.summary
-    first = result.resume.experience[0].bullets[0].rstrip(".")
-    assert first in summary and validate.has_figure(first), summary  # sentence 2: the first bullet, whole
+    first, second = result.resume.experience[0].bullets[0], sentences_of(summary)[1].rstrip(".")
+    # sentence 2: the first bullet, whole as written (since prompt v56 the bullet may end with a few more words that
+    # fill its line: tests/test_full_lines.py)
+    assert first.startswith(second) and validate.has_figure(second), summary
     assert len(sentences_of(summary)) == 3 and 45 <= validate.word_count(summary) <= 60, summary
     assert rules.summary_strength(result.resume, result.analysis) is None
 

@@ -365,8 +365,10 @@ def test_the_latest_job_is_the_most_tailored(router, db):
     shares = [kept(i) for i in range(6)]
     assert shares[0] < shares[1] and shares[0] < shares[2] and max(shares[1:3]) < min(shares[3:])
     assert added(0) > added(1) > 0 and added(2) > 0 and added(3) == added(4) == added(5) == 0
-    for index in (3, 4, 5):  # older jobs: the same projects, the first bullet as written
-        assert result.resume.experience[index].bullets[0] == result.resume.profile.companies[index].bullets[0]
+    for index in (3, 4, 5):  # older jobs: the same projects, the first bullet as written (since prompt v56 with a few
+        # more words when it ends short, so it fills its line: tests/test_full_lines.py)
+        own = result.resume.profile.companies[index].bullets[0]
+        assert result.resume.experience[index].bullets[0].startswith(own.rstrip("."))
     db.set_settings({"metrics_mode": "estimate"})
     estimated = tailor(router, db, career(6), plan="B")
     for index in (3, 4, 5):  # the same words, then that job's size and its result
@@ -451,14 +453,18 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # and the Honesty rule's) and the METRICS rule's counts in estimate mode (the most recent job, the one marked current,
 # 2 or 3 bullets with figures, every other job 1, each job's first bullet with that project's own figures first, the
 # candidate's own figures in the bullets the resume keeps always kept, each estimate one the candidate could speak to
-# in an interview: tests/test_first_try.py). The user prompt and the fix round's are unchanged.
+# in an interview: tests/test_first_try.py); then with prompt v56, the only change since: the top of the resume backs
+# the title and no text ends on a short last line (step 4's checks of both, 6 short areas in SPECIALTIES, the
+# summary's parts backing the title and the years in the title's field in SUMMARY, and the characters a line holds on
+# the run's paper in BULLETS, SUMMARY and the fix round's rules line, which also asks for 6 areas:
+# tests/test_full_lines.py). The user prompt is unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "d7b4f08e130f861b", ("estimate", "us", False): "d4a47f9bee76db35",
-    ("estimate", "eu", True): "b8f63f635d2ce045", ("estimate", "eu", False): "4b8816377c71b193",
-    ("hints_only", "us", True): "526828aa3e01a250", ("hints_only", "us", False): "2759b857f9af34b0",
-    ("hints_only", "eu", True): "988933bd50d8b75e", ("hints_only", "eu", False): "61ccfa2e5fae8b49",
+    ("estimate", "us", True): "3e65ea07cb45b6ff", ("estimate", "us", False): "e0c3da1ea6181897",
+    ("estimate", "eu", True): "dd287e1a5b7c2540", ("estimate", "eu", False): "2bb2e4348ba394a3",
+    ("hints_only", "us", True): "6a83672b28464c26", ("hints_only", "us", False): "6ebedcfd953e21ba",
+    ("hints_only", "eu", True): "0893bc0a9722e9c1", ("hints_only", "eu", False): "cc07a04048c3b743",
 }
-PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "36982c2d5e16587a"
+PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "529862b64a636d3b"
 SAMPLE_JOBS = [
     Company(name="Northwind Labs", job_title="Senior Data Engineer", start="Mar 2022", end="Present", mode="Remote",
             bullets=["Built streaming pipelines in Python."], projects="Order tracking app: rebuilt its API"),
@@ -485,7 +491,7 @@ def sample_revise(**kw) -> str:
 
 
 def test_plan_as_prompts_are_byte_identical_to_before():
-    assert PROMPT_VERSION == "v55"
+    assert PROMPT_VERSION == "v56"
     for (metrics, style, section), digest in PLAN_A_SYSTEM.items():
         assert sha(tailor_system(metrics, style, section)) == digest
         assert tailor_system(metrics, style, section, plan="A") == tailor_system(metrics, style, section)

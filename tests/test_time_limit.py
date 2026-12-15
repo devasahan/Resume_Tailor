@@ -19,6 +19,10 @@ def fresh_follow_up_times(monkeypatch):
     monkeypatch.setattr(generate, "_FOLLOW_UP_SECONDS", {})
 
 
+THIN_SUMMARY = ("Data engineer who builds ETL pipelines in Python and SQL on AWS and Snowflake for the finance and "
+                "claims teams, with tests on every nightly load and an alert for each failed run.")
+
+
 class SlowRewrite(LLMClient):
     """The demo model, with a rewrite pass (the follow-up) that takes `delay` seconds and a first draft that takes
     `first` seconds; every call is counted."""
@@ -34,7 +38,9 @@ class SlowRewrite(LLMClient):
             await asyncio.sleep(self.first)
         result = await self.inner.generate_structured(**kwargs)
         if kwargs["schema_name"] == "tailor_output" and len(self.calls) == 1:
-            result.data["sections"]["summary"] = "Data engineer."  # too thin: the rewrite pass is asked for
+            # too thin (under 40 words): the rewrite pass is asked for, as polish, since its last line is full (a
+            # summary that ends short asks for it past the limit since prompt v56: tests/test_full_lines.py)
+            result.data["sections"]["summary"] = THIN_SUMMARY
         return result
 
 
