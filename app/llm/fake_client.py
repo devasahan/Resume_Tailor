@@ -6,7 +6,8 @@ measure of what real models write. Its bullets name only tools that each job cou
 with a strong verb, in the past tense at every job, the current one too (v46), as the prompt asks, and in a new run
 (v56) each one and the summary end near the end of their line, one full line or two (filled: a few plain words before
 the full stop about when the change came or how long it held, never who it served or where, or an optional phrase left
-out, measured as the app measures them); a run made before (the context's prompt_version) keeps its 15-22 words. Its
+out, in Plan B never one of the person's own words, measured as the app measures them); a run made before (the
+context's prompt_version) keeps its 15-22 words. Its
 headline is followed by 4 short areas (v52: the post's top terms its bullets show, one to an area and never a
 programming language, then the post's industry when it names one of INDUSTRIES, which its analysis gives as the post's
 domain, v54). Its analysis lists the skills the post asks for only as a plus
@@ -469,18 +470,19 @@ def _first_clause(text: str) -> str:
     return _NEXT_CLAUSE.split(text.rstrip("."), maxsplit=1)[0]
 
 
-def _first_fitting(variants: list[str], paper: str, full: bool = False) -> Fill:
+def _first_fitting(variants: list[str], paper: str, full: bool = False, keep: str = "") -> Fill:
     """The first summary of `variants` (the richest first) that takes at most SUMMARY_LINES lines and
     SUMMARY_MOST_WORDS words on the run's paper, as the app measures it; else the last (a Fill). In a new run (`full`,
     prompt v56) the first of them that ends on a nearly full line, as it is, with a few words added or a phrase left
-    out (filled: the bullets that hold that phrase leave it out too, _followed), before one that ends short."""
+    out (filled: the bullets that hold that phrase leave it out too, _followed; never a phrase `keep`, the person's own
+    text, holds), before one that ends short."""
     def fits(summary: str) -> bool:
         return len(summary.split()) <= SUMMARY_MOST_WORDS and summary_lines(summary, paper) <= SUMMARY_LINES
 
     for aim in (FULL_AIM, SUMMARY_AIM) if full else ():  # the richest that reaches the aim, then the lower one
         for summary in variants:
             if fits(summary) and (done := filled(summary, paper, bullet=False, most=SUMMARY_LINES, aim=aim,
-                                                 most_words=SUMMARY_MOST_WORDS)):
+                                                 most_words=SUMMARY_MOST_WORDS, keep=keep)):
                 return done
     for summary in variants:
         if fits(summary):
@@ -494,6 +496,8 @@ def _first_fitting(variants: list[str], paper: str, full: bool = False) -> Fill:
 # the text's end; for a longer gap one of WHEN_TAILS, 'and', and one of HELD_TAILS) or one or two optional phrases
 # left out (FULL_DROPS), which ends it on one line sooner; a job's first two bullets leave a phrase out only when no
 # tail fills them (full_bullets). The summary and the bullets it quotes leave out the same phrases (Fill, _followed).
+# In Plan B a phrase the person's own text holds is never left out (`keep`): their own words and figures stay as
+# written ('9 broken releases a quarter', '12.4K active users').
 # A run made before (the context's prompt_version) keeps its texts as they were. Aimed above the app's 70%, so its own
 # fixes after the draft (a figure's shape, the spelling) keep it full.
 FULL_AIM = 0.8
@@ -517,7 +521,7 @@ FULL_DROPS = (
     (" to a tested setup", ""), ("missing-order tickets", "missing orders"), (" on every change", ""),
     ("the core customer workflow", "the customer workflow"), (" each morning", ""), ("reliable runs", "runs"),
     (" during delivery", ""), (" through reviews", ""), ("repeated rework", "rework"),
-    (" and feeding fixes into planning", ""),
+    (" and feeding fixes into planning", ""), (" agreed with operations", ""),
     (" as the team grew", ""), ("manual follow-up", "follow-up"), (" for the parts that needed it", ""),
     ("active users", "users"), ("partner companies", "partners"), ("regional offices", "offices"),
     # ... and of Plan B's forms (PLAN_B_FULL and the others)
@@ -592,19 +596,19 @@ def left_out(text: str, drops: tuple[tuple[str, str], ...]) -> str:
 
 
 def filled(text: str, paper: str, bullet: bool = True, most: int = 2, aim: float = FULL_AIM, drop: bool = True,
-           used: set[str] | None = None, most_words: int | None = None) -> Fill | None:
+           used: set[str] | None = None, most_words: int | None = None, keep: str = "") -> Fill | None:
     """The text ending on a full line (at least `aim` of it, in at most `most` lines and `most_words` words when
     given), by the change that costs the fewest words: as it is, with a tail (FULL_TAILS, or a pair of them; one in
     `used`, which another bullet of the job ends with, costs REUSED_TAIL more) whose width fits between the aim and the
     end of its last line, or, with `drop`, with one or two of its optional phrases left out (FULL_DROPS, each costing
-    DROP_WORDS), with a tail or not; None when none does. A text that holds a percentage the app may leave out
-    (_RESTATED) ends on a full line without it too. Each text is measured once, a tail by its own width, and the one
-    chosen is measured again. The tails it ends with join `used`."""
+    DROP_WORDS; never one that `keep`, the person's own text, holds), with a tail or not; None when none does. A text
+    that holds a percentage the app may leave out (_RESTATED) ends on a full line without it too. Each text is measured
+    once, a tail by its own width, and the one chosen is measured again. The tails it ends with join `used`."""
     from ..pipeline import rules  # late, as in fits_era
 
     used = set() if used is None else used
     width = rules._widths(paper)[0 if bullet else 1]
-    drops = [(old, new) for old, new in FULL_DROPS if old in text] if drop else []
+    drops = [(old, new) for old, new in FULL_DROPS if old in text and old not in keep] if drop else []
     bodies = [((), 0)] + [(((old, new),), DROP_WORDS) for old, new in drops]
     bodies += [((a, b), 2 * DROP_WORDS) for n, a in enumerate(drops) for b in drops[n + 1:]]
     candidates: list[tuple[int, str, tuple[str, ...], tuple[tuple[str, str], ...]]] = []
@@ -631,13 +635,15 @@ def filled(text: str, paper: str, bullet: bool = True, most: int = 2, aim: float
     return None
 
 
-def full_bullets(bullets: list[str], paper: str, drop: bool = True) -> list[Fill]:
+def full_bullets(bullets: list[str], paper: str, drop: bool = True, keep: str = "") -> list[Fill]:
     """A new run's bullets of one job, each ending on a full line (filled), or as written when none fits; its first
     two, the strongest, which a summary may quote, keep their words when a few words at their end fill them, and only
-    else leave a phrase out; without `drop`, every one takes only a few words at its end."""
+    else leave a phrase out, never one the person's own text holds (`keep`); without `drop`, every one takes only a
+    few words at its end."""
     used: set[str] = set()
-    return [(index < 2 and filled(bullet, paper, drop=False, used=used)) or filled(bullet, paper, drop=drop, used=used)
-            or Fill(bullet) for index, bullet in enumerate(bullets)]
+    return [(index < 2 and filled(bullet, paper, drop=False, used=used))
+            or filled(bullet, paper, drop=drop, used=used, keep=keep) or Fill(bullet)
+            for index, bullet in enumerate(bullets)]
 
 
 def _followed(bullet: str, fill: Fill, drops: tuple[tuple[str, str], ...], paper: str) -> str:
@@ -1221,9 +1227,10 @@ class FakeClient(LLMClient):
                 mine = [term for term in k if fits_era(term, 0, end)] or GENERIC
                 held = is_current(Company.model_validate(company), index)
                 written_b = plan_b_bullets(company, index, n, mine, language, held, estimate, index == current)
-                # the job listed first, said in the post's terms, may leave out a phrase; the others keep the person's
-                # words closer and only take a few words at their end
-                done = (full_bullets(written_b, paper, drop=index == 0) if full
+                # the job listed first, said in the post's terms, may leave out a phrase, but never one the person's
+                # own text holds (`own`: their figures and words stay as written); the others keep the person's words
+                # closer and only take a few words at their end
+                done = (full_bullets(written_b, paper, drop=index == 0, keep=own) if full
                         else [Fill(bullet) for bullet in written_b])
                 drafts.append((written_b, done))
                 as_written.append({"company_index": index,
@@ -1264,8 +1271,8 @@ class FakeClient(LLMClient):
             # Engineer' at a job that ended before 2023), unless that job's notes name its title ('joined as an AI
             # Engineer'), as the prompt asks; the headline and the summary keep titles[0], the current job's title
             title = titles[index] if index == current else dated_title(titles[index], end)
-            own = str(company.get("projects", "")) if title != titles[index] else ""  # read only for a dated title
-            if own and validate._notes_name_role(clean_notes(own), titles[index]):
+            job_notes = str(company.get("projects", "")) if title != titles[index] else ""  # only for a dated title
+            if job_notes and validate._notes_name_role(clean_notes(job_notes), titles[index]):
                 title = titles[index]  # the title the person's notes name
             done = full_bullets(bullets, paper) if full else [Fill(bullet) for bullet in bullets]
             drafts.append((bullets, done))
@@ -1274,7 +1281,7 @@ class FakeClient(LLMClient):
 
         if plan_b:  # the years in the post's area when the person's own titles show it started later (prompt v52)
             summary_fill = self._summary_b(role, k, companies, current, as_written, industry, paper,
-                                           area_years(companies, role, asked_years(jd)), full)
+                                           area_years(companies, role, asked_years(jd)), full, own)
         else:
             summary_fill = self._summary(titles[0] if titles else target, k, companies, current, made, estimate,
                                          industry, paper, language,
@@ -1408,7 +1415,7 @@ class FakeClient(LLMClient):
 
     @staticmethod
     def _summary_b(role: str, k: list[str], companies: list[dict], current: int, experience: list[dict],
-                   industry: str, paper: str, area: str = "", full: bool = False) -> Fill:
+                   industry: str, paper: str, area: str = "", full: bool = False, keep: str = "") -> Fill:
         """Plan B's summary (prompt v52), in the past tense with no pronouns: (1) the post's role (the headline) with
         the years and, when the person's own titles show that the post's area started later in the career, the years
         in it (`area`, a figure the facts list: area_years), building with the post's first two terms, for its
@@ -1419,7 +1426,8 @@ class FakeClient(LLMClient):
         list goes, a term at a time, then the third sentence becomes the short list alone ('Also worked across ...'),
         and only then is each bullet cut to its first words (_first_fitting): the first bullet stays whole, with its
         figure, as long as it can. In a new run (`full`, prompt v56) the first of these that ends on a full line, as it
-        is or with a few words added (a Fill)."""
+        is, with a few words added or with a phrase left out that the person's own text (`keep`) never holds, so the
+        bullets that quote it never lose their own words (a Fill, _followed)."""
         years = years_phrase(experience_months([Company.model_validate(c) for c in companies]))
         stay = f"{years} of experience" if years else "hands-on experience"
         who = industry.lower() if industry else "product and operations"
@@ -1452,7 +1460,7 @@ class FakeClient(LLMClient):
 
         # the first bullet whole, with its figure, and a short third sentence before a bullet is cut to its first words
         return _first_fitting([summary(40, 3), summary(40, 2), summary(40, 0), summary(40, 2, short=True),
-                               *(summary(words, 0) for words in (16, 12, 9))], paper, full)
+                               *(summary(words, 0) for words in (16, 12, 9))], paper, full, keep)
 
     def _cover_letter(self, ctx: dict) -> dict:
         """The letter the prompt asks for (v48), from what tailor._write_letter gives a demo model: 4 paragraphs of

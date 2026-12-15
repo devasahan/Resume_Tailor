@@ -459,12 +459,14 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # summary's parts backing the title and the years in the title's field in SUMMARY, and the characters a line holds on
 # the run's paper in BULLETS, SUMMARY and the fix round's rules line, which also asks for 6 areas; "now" before a
 # newer area when the title's field held from the first job, and the summary on three full lines, each range ending
-# below what a wrapped line holds: tests/test_full_lines.py). The user prompt is unchanged.
+# below what a wrapped line holds; the bullets shown as the ones to follow, BULLETS' three "Strong" examples and the
+# METRICS rule's first bullet, each on two full lines on both papers: tests/test_full_lines.py). The user prompt is
+# unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "553903a628e1cd30", ("estimate", "us", False): "0d48912c61af0a35",
-    ("estimate", "eu", True): "5c34df51617faadd", ("estimate", "eu", False): "89dbf2b738103a74",
-    ("hints_only", "us", True): "cc9457426083b454", ("hints_only", "us", False): "e2617a51eb1a4847",
-    ("hints_only", "eu", True): "21d1f8131badb7c8", ("hints_only", "eu", False): "b931c1bd1f03d881",
+    ("estimate", "us", True): "dd2186a206b4b1a1", ("estimate", "us", False): "34c04ded5c71a97b",
+    ("estimate", "eu", True): "fef9863c065cee77", ("estimate", "eu", False): "30c410d530e27537",
+    ("hints_only", "us", True): "050cf25d5b4494ee", ("hints_only", "us", False): "d8f1e4d56d290832",
+    ("hints_only", "eu", True): "6bcafcd0bbbcfbce", ("hints_only", "eu", False): "a6ad06a7f42db0d1",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "860b6dae606ff3ac"
 SAMPLE_JOBS = [

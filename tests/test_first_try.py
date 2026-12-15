@@ -138,9 +138,9 @@ def test_the_metrics_rule_counts_figures_per_job(plan):
         ('The most recent job (the one marked "Present (current role)" in <employers>, else the most recent) has 2 or '
          "3 bullets with figures: its first bullet gives two figures, its size and its result (for example, instead of "
          '"Built backend services using Java, MySQL and AWS": "Built the matchmaking service for 83K concurrent '
-         'players in Java on AWS, cutting queue-to-lobby time from 41 to 32 seconds"), and 1 or 2 more of its bullets '
-         "give one figure each (its scale, such as users or runs per day, the tests it runs and the regressions they "
-         "caught, or a cost saved)."),
+         "players in Java on AWS, with region-aware queues and a Redis lobby cache, cutting queue-to-lobby time from "
+         '41 to 32 seconds at peak"), and 1 or 2 more of its bullets give one figure each (its scale, such as users or '
+         "runs per day, the tests it runs and the regressions they caught, or a cost saved)."),
         "Every other job has exactly 1 bullet with figures, its first, with its size and its result.",
         ("The candidate's own figures (from the hints, the project notes and the original bullets, when given) come "
          "first, exactly as given: a job's first bullet gives that project's own figures when it has them, else "

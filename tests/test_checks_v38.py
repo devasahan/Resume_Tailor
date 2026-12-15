@@ -23,6 +23,7 @@ from app.prompts import (
     SHORTEN_NOTE,
     TWO_PAGE_LAYOUT_LINE,
     TWO_PAGES_LINE,
+    line_targets,
     revise_user,
     tailor_system,
     tailor_user,
@@ -495,10 +496,16 @@ def test_a_four_line_summary_is_not_named_even_with_other_fixes(router, db, regi
 
 
 def test_a_five_line_summary_alone_asks_for_the_rewrite(router, db, registry, profile):
+    """Since prompt v56 it is asked for three full lines, as the SUMMARY rule gives them: about the words of its own
+    length that fit them (45 at least) and their characters, never the 60 words that fit four lines."""
     client, result = tailored(router, db, registry, profile, after_the_demos_first_sentence(SENTENCE_2, LONG_3))
     assert result.retries == 1
-    found = re.match(r"The summary takes 5 lines: it has (\d+) words; cut it to 60 or fewer", client.fix_round())
+    found = re.match(r"The summary takes 5 lines: it has (\d+) words; cut it to about (\d+) words on three full lines "
+                     r"\(about (\d+-\d+) characters\)", client.fix_round())
     assert found and int(found.group(1)) > 60
+    words, (fewest, most) = int(found.group(1)), validate.SUMMARY_WORDS
+    assert int(found.group(2)) == min(most, max(fewest, words * rules.SUMMARY_FULL_LINES // 5))
+    assert found.group(3) == line_targets("Letter")["summary_three"]
 
 
 def test_the_other_fix_texts_say_45_to_60_words(router, db, registry, profile):

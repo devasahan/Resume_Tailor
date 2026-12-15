@@ -1528,22 +1528,30 @@ def _proper_name(term: str) -> bool:
 
 
 def _as_printed(term: str, text: str) -> str | None:
-    """The term as `text` prints it, whole and in any letter case ('PostgreSQL' for the post's 'postgresql'), or
-    None."""
-    found = re.search(rf"(?<![\w.]){re.escape(term)}(?![\w+#])", text, re.IGNORECASE)
-    return found.group(0) if found else None
+    """The term as `text` prints it whole, the first time it does so with a capital ('PostgreSQL' for the post's
+    'postgresql', 'React' after a 'react to', 'Go' after a 'go live'); in small letters only when the post writes it so
+    too ('pytest'); else None, and the post's own form is printed (_capitalized): never 'react' the verb, the 'go' of
+    'go live' or 'observability' written mid-sentence."""
+    forms = [found.group(0) for found in re.finditer(rf"(?<![\w.]){re.escape(term)}(?![\w+#])", text, re.IGNORECASE)]
+    written = [form for form in forms if form != form.lower()]
+    return written[0] if written else (forms[0] if forms and term == term.lower() else None)
 
 
 # What a post's analysis may list that is no area of the line under the name, though the summary or a bullet shows it
-# (prompt v56: the fill takes skill areas, platforms and tools): the people the engineer works with and the practices
-# step 1 adds to the must-haves ('QA', 'stakeholders', 'customers', 'security teams', 'documentation': with
-# validate._PEOPLE_OR_DOCS and _PEOPLE_ITEM), a soft must-have or a phrase any post uses ('technical tradeoffs', 'best
-# practices'), a spoken language, a degree, and the way or the terms of the work ('remote', 'on-call', 'equity')
+# (prompt v56: the fill takes skill areas, platforms and tools): the people the engineer works with or serves and the
+# practices step 1 adds to the must-haves ('QA', 'stakeholders', 'customers', 'security teams', 'nurses', 'founders',
+# 'vendors', 'documentation': with validate._PEOPLE_OR_DOCS and _PEOPLE_ITEM; an area about them, such as 'Identity
+# Providers' or 'Vendor Management', stays), a soft must-have or a phrase any post uses ('technical tradeoffs', 'best
+# practices'), a spoken language, also with its level ('Fluent English', 'English (C1)'), a degree, and the way or the
+# terms of the work ('remote', 'remote-first', 'on-call rotation', 'full-time', 'equity')
 _NOT_AN_AREA = re.compile(
-    r"(?:^|\s)(?:customers|clients|users|teams?|pms|clinicians|patients|people)$"
-    r"|^(?:english|german|french|spanish|italian|portuguese|dutch|polish|japanese|mandarin|chinese|korean|hindi"
-    r"|arabic)$|\bdegree\b|\bbachelor'?s?\b|\bmaster's\b|\bph\.?d\b|\bcitizenship\b"
-    r"|^(?:remote|hybrid|on-?site|on[\s-]?call|hiring|equity)$"
+    r"(?:^|\s)(?:customers|clients|users|teams?|pms|clinicians|patients|people|nurses|physicians|doctors|executives"
+    r"|leaders|founders|partners|vendors|merchants|sellers|students|teachers|staff)$"
+    r"|^(?:(?:fluent|business|written|spoken|native)\s+)?(?:english|german|french|spanish|italian|portuguese|dutch"
+    r"|polish|japanese|mandarin|chinese|korean|hindi|arabic)(?:\s+(?:fluency|\(?(?:fluent|[abc][12])\)?))?$"
+    r"|\bdegree\b|\bbachelor'?s?\b|\bmaster's\b|\bph\.?d\b|\bcitizenship\b"
+    r"|^(?:remote|hybrid|on-?site|on[\s-]?call|hiring|equity)(?:[\s-](?:first|rotation|support|only))?$"
+    r"|^(?:full|part)[\s-]time$"
     r"|^(?:technical\s+)?trade-?offs$|^software\s+development$|^best\s+practices$|^production\s+systems$",
     re.IGNORECASE)
 
@@ -1553,7 +1561,8 @@ def _capitalized(term: str) -> str:
     'Agentic AI', 'data platform' -> 'Data Platform', 'end-to-end testing' -> 'End-to-End Testing'), but a small word
     after the first ('and', 'of'); acronyms and names written with capitals stay as written ('RAG', 'PostgreSQL',
     'gRPC'), and so does a tool's name the app knows, such as one its maker writes in small letters ('pytest', 'dbt'):
-    the fill prints a tool as the bullets print it (_as_printed) when it finds it there whole."""
+    the fill prints a tool as a bullet prints it whole with its capitals, or in small letters as the post writes it
+    (_as_printed), when it finds it there."""
     if term.casefold() in _TOOL_NAMES:  # a tool's name, as the post writes it
         return term
 
@@ -1566,6 +1575,13 @@ def _capitalized(term: str) -> str:
                     for first, token in ((index == 0, token) for index, token in enumerate(term.split())))
 
 
+def _area_parts(item: str) -> list[str]:
+    """A specialty and each area it joins ('LLM Agents & RAG': 'LLM Agents' and 'RAG'), a bare slash pair's names too
+    ('LLM Agents/RAG')."""
+    return [part for joined in [item, *_SPECIALTY_JOIN.split(item)] for part in [joined, *_NAME_SLASH.split(joined)]
+            if part.strip()]
+
+
 def fill_specialties(resume: Resume, analysis: JDAnalysis | None, names: list[str] | tuple = (), special: str = "",
                      prompt_version: str | None = None, domain: str = "", post: str = "") -> list[str]:
     """The line under the name filled to MAX_SPECIALTIES (prompt v56, a run made since: `prompt_version`, None for a new
@@ -1573,12 +1589,15 @@ def fill_specialties(resume: Resume, analysis: JDAnalysis | None, names: list[st
     skills, then its keywords (`analysis`, the run's), in the post's order, that the summary or a bullet shows, each
     passing every check clean_specialties applies (_specialty_checks: never a title or a level, a quality or soft skill,
     a whole field, a certification, an industry the job is not in, the special title's specialty, over 4 words or 32
-    characters), never a repeat in any letter case or form ('Data Platform' after 'Data Platforms'), never an
-    employer's name (the hiring company's or one of the person's), never what is no area (_NOT_AN_AREA: the people
-    and the practices the post names, 'QA', 'stakeholders', 'documentation', a soft must-have, a spoken language, a
-    degree or the way of work), and a tool, a platform or a language (_tool_term), or a word written as a name
-    (_proper_name: 'Pinecone'), only when a bullet shows it. A tool is written as the bullets print it ('PostgreSQL' for
-    the post's 'postgresql': _as_printed), any other term with capitals (_capitalized).
+    characters), never a repeat in any letter case or form ('Data Platform' after 'Data Platforms'), also of one area
+    that an item of the line, or the term, joins with another ('RAG' after 'LLM Agents & RAG', 'LLM Agents and RAG'
+    after 'RAG': _area_parts), never an employer's name (the hiring company's or one of the person's), never what is
+    no area (_NOT_AN_AREA: the people and the practices the post names, 'QA', 'stakeholders', 'nurses',
+    'documentation', a soft must-have, a spoken language, a degree or the way of work), and a tool, a platform or a
+    language (_tool_term), or a word written as a name (_proper_name: 'Pinecone'), only when a bullet shows it. A tool
+    or a name is written as a bullet prints it with its capitals ('PostgreSQL' for the post's 'postgresql'; never
+    'react' the verb, or 'observability' mid-sentence: _as_printed), else as the post writes it, and any other term
+    with capitals (_capitalized).
     The title line still leaves off the last ones that do not fit on its one line (pdf.title_line). Changes the resume;
     returns a note naming what was added (the admin's, as the notes of what was left out), or none: a full line, an
     older run or no analysis."""
@@ -1595,11 +1614,12 @@ def fill_specialties(resume: Resume, analysis: JDAnalysis | None, names: list[st
         term = " ".join(raw.split())
         if len(resume.specialties) + len(added) >= MAX_SPECIALTIES:
             break
-        line = [*resume.specialties, *added]
+        line = [part for item in [*resume.specialties, *added] for part in _area_parts(item)]  # each joined area too
+        term_parts = _area_parts(term)
         tool = _tool_term(term) or _proper_name(term)
         if (not term or reason_for(term, seen) is not None or term.casefold() in employers
                 or _NOT_AN_AREA.search(term) or _PEOPLE_ITEM.search(term) or _PEOPLE_OR_DOCS.search(term)
-                or any(mentions(item, term) and mentions(term, item) for item in line)
+                or any(mentions(item, part) and mentions(part, item) for item in line for part in term_parts)
                 or (tool and not _specialty_shown(bullets, term))):
             seen.add(term.casefold())
             continue

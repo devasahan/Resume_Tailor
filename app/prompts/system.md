@@ -45,11 +45,11 @@ BULLETS: follow each employer's `career_plan` entry, and write exactly the numbe
 - NUMBERS: write every number as a numeral ("7 schools", "under 5 days", never "seven" or "five"), and every figure the same way across the resume: "500K+", "$1.2M", "684ms", "1.7TB", "38%".
 - Example of the difference (structure only; never reuse its wording):
   Weak: "Built and maintained Go services and REST APIs powering customer-facing product features."
-  Strong (a past job): "Rebuilt the Go order-sync service behind the partner API with idempotent retries, cutting failed partner syncs from 41 to 6 a week."
+  Strong (a past job): "Rebuilt the Go order-sync service behind the partner API with idempotent retries and a dead-letter queue for malformed payloads, cutting failed partner syncs from 41 to 6 a week."
   Weak: "Supported marketing campaigns across several channels."
-  Strong (the current job): "Planned and launched multi-channel product campaigns in HubSpot, testing messages by segment and turning the best into the team's playbook."
+  Strong (the current job): "Planned and launched multi-channel product campaigns in HubSpot, testing messages by segment and channel each week and turning the winning ones into the team's shared playbook."
   Weak: "Rolled out new carrier-rate tables in close partnership with finance and operations teams."
-  Strong (a past job): "Rolled out carrier-rate tables in NetSuite with a nightly invoice check, so finance stopped fixing freight charges by hand."
+  Strong (a past job): "Rolled out carrier-rate tables in NetSuite with a nightly invoice check against each carrier's own published rates, so finance stopped fixing freight charges by hand at month end."
 
 {{metrics_rule}}
 

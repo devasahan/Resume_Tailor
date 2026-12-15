@@ -963,7 +963,8 @@ def test_the_rewrite_line_asks_for_what_the_candidate_builds(router, db, registr
     result = asyncio.run(tailor.run_tailor(router, db, profile=profile, profile_id=None, jd=SINCE_POST,
                                            model_id="demo-concise", save=False, time_limit=0))
     assert result.status == "ok" and result.retries == 1, result.error
-    found = re.search(r"The summary takes (\d) lines: it has (\d+) words; cut it to (\d+) or fewer, in 3 sentences: "
+    found = re.search(r"The summary takes (\d) lines: it has (\d+) words; cut it to about (\d+) words on three full "
+                      r"lines \(about \d+-\d+ characters\), in 3 sentences: "
                       r"the role with its years and what the candidate builds \(an industry only when it is the "
                       r"job's own or the JD asks for it\), the post's must-haves "
                       r"as hands-on work, and the strongest figure with the post's other areas \(SUMMARY rule\)\.",

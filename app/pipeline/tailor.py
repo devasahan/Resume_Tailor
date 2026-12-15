@@ -397,8 +397,9 @@ def short_ending_fix(ending: rules.Ending, resume: Resume) -> str:
     bullet, more of the how or the result) or to cut so it ends one line sooner ('... ends its second line at 35% of
     the line: add about 6 words (more of the how or the result) or cut about 4 so it ends on one line.'). The summary
     keeps its 3 sentences, 4 lines at most and its 45-60 words (validate.SUMMARY_WORDS) on its three full lines
-    (rules.SUMMARY_FULL_LINES): it is told to add words only from its third line on and within 60 words, and to cut
-    only from a fourth line down to three and to 45 words at least; else to end on three full lines."""
+    (rules.SUMMARY_FULL_LINES): it is told to add words only to fill its third line and within 60 words, never a
+    fourth, and to cut only from a fourth line down to three and to 45 words at least; else to end on three full
+    lines."""
     count = len(ending.lines)
     line = _ORDINALS[count - 1] if 0 < count <= len(_ORDINALS) else f"{count}th"
     sooner = _LINES[count - 1] if count <= len(_LINES) else f"{count - 1} lines"
@@ -406,7 +407,7 @@ def short_ending_fix(ending: rules.Ending, resume: Resume) -> str:
     if ending.company_index is None:
         words, (fewest, most) = validate.word_count(resume.summary), validate.SUMMARY_WORDS
         full = rules.SUMMARY_FULL_LINES
-        asks = ([f"add about {ending.add} words"] if count >= full and words + ending.add <= most else []) + (
+        asks = ([f"add about {ending.add} words"] if count == full and words + ending.add <= most else []) + (
             [f"cut about {ending.cut} so it ends on {sooner}"] if count > full and words - ending.cut >= fewest else [])
         ask = " or ".join(asks) or f"rewrite it so it ends on {_LINES[full].split()[0]} full lines"
         return f"The summary {gap} {ask}, keeping its 3 sentences and {rules.MAX_SUMMARY_LINES} lines at most."
@@ -677,10 +678,12 @@ def keeps_as_much(trimmed: Fitted, shorter: Fitted, analyses: list[JDAnalysis], 
     """Whether a shorter draft, fitted to its page, is kept over the trimmed first draft (both from fit_new): laid out
     better (fewer pages, or as many at a larger size), or as well with fewer bullets removed and at least as many left,
     so more bullets never make up for an extra page or a smaller font; showing every must-have (of either draft's
-    analysis) the trimmed draft shows in its summary or a bullet; and naming the post's programming language at the
-    current job where the trimmed draft does (validate.missing_language with the post's text `jd`, the owner's rule
-    since prompt v39), each draft read by its own analysis (the trimmed draft's first in `analyses`, the shorter
-    draft's last), as the checks read the one kept: the shorter draft had no fix round to ask for it."""
+    analysis) the trimmed draft shows in its summary or a bullet; ending no more of its texts on a short last line
+    than the trimmed draft (rules.short_endings, each draft at its own style, prompt v56); and naming the post's
+    programming language at the current job where the trimmed draft does (validate.missing_language with the post's
+    text `jd`, the owner's rule since prompt v39), each draft read by its own analysis (the trimmed draft's first in
+    `analyses`, the shorter draft's last), as the checks read the one kept: the shorter draft had no fix round to ask
+    for them."""
     def bullets(fitted: Fitted) -> int:
         return sum(len(exp.bullets) for exp in fitted.resume.experience)
 
@@ -690,6 +693,9 @@ def keeps_as_much(trimmed: Fitted, shorter: Fitted, analyses: list[JDAnalysis], 
     before, after = validate.evidence_text(trimmed.resume), validate.evidence_text(shorter.resume)
     terms = dict.fromkeys(term for analysis in analyses for term in analysis.must_have_skills)
     if not all(validate.mentions(after, term) for term in terms if validate.mentions(before, term)):
+        return False
+    if len(rules.short_endings(shorter.resume, shorter.style.paper, shorter.style)) > len(
+            rules.short_endings(trimmed.resume, trimmed.style.paper, trimmed.style)):
         return False
     return not (analyses and validate.missing_language(trimmed.resume, analyses[0], jd) is None
                 and validate.missing_language(shorter.resume, analyses[-1], jd) is not None)
@@ -991,13 +997,15 @@ async def run_tailor(
                     "characters), keeping its what, how and result and its must-have phrases.")
             if summary_lines:
                 words, (fewest, most) = validate.word_count(resume.summary), validate.SUMMARY_WORDS
-                # the words that fit 4 lines: 60, or fewer when its words are long ones
-                target = most if words > most else max(fewest, words * rules.MAX_SUMMARY_LINES // summary_lines)
+                # three full lines, as the SUMMARY rule asks (rules.SUMMARY_FULL_LINES): about the words of its own
+                # length that fit them, within its 45-60, never the 60 that fit four lines and end the fourth short
+                aim = min(most, max(fewest, words * rules.SUMMARY_FULL_LINES // summary_lines))
                 (strong if summary_lines >= STRONG_SUMMARY_LINES else soft).append(
-                    f"The summary takes {summary_lines} lines: it has {words} words; cut it to {target} or fewer, in "
-                    "3 sentences: the role with its years and what the candidate builds (an industry only when it is "
-                    "the job's own or the JD asks for it), the post's must-haves as hands-on work, and the strongest "
-                    "figure with the post's other areas (SUMMARY rule).")
+                    f"The summary takes {summary_lines} lines: it has {words} words; cut it to about {aim} words on "
+                    f"three full lines (about {lines['summary_three']} characters), in 3 sentences: the role with its "
+                    "years and what the candidate builds (an industry only when it is the job's own or the JD asks for "
+                    "it), the post's must-haves as hands-on work, and the strongest figure with the post's other areas "
+                    "(SUMMARY rule).")
             praise = rules.self_praise(resume.summary)
             if praise:
                 strong.append("The summary praises the candidate: " + "; ".join(f"'{s.strip()}'" for s in praise[:2])
@@ -1033,9 +1041,9 @@ async def run_tailor(
             language at the current job or the post's keywords (under 80% of them; prompt v55: the owner wants the
             first resume to be strong), or when the summary, or 3 or more bullets, end on a short last line (prompt v56:
             rules.short_endings, measured at the run's style, each named with the words to add or cut,
-            short_ending_fix); a draft whose only problems are polish (weak bullets, figures, plain words, copies, the
-            few-figures line) keeps the limit, and 1 or 2 bullets that end short are named only along with other
-            fixes."""
+            short_ending_fix; a summary over its 4 lines by its own line, the long summary's, from reviewer_feedback);
+            a draft whose only problems are polish (weak bullets, figures, plain words, copies, the few-figures line)
+            keeps the limit, and 1 or 2 bullets that end short are named only along with other fixes."""
             feedback = []
             density = validate.metric_density_problems(value[1], own_figures)
             if density:
@@ -1218,15 +1226,18 @@ async def run_tailor(
                 )
             # texts that end on a short last line (prompt v56), measured as the PDF prints them at the run's style: one
             # line each; one over its lines is named by reviewer_feedback instead (3-line bullets, a long summary). The
-            # summary, or 3 or more bullets, ask for the pass (required); 1 or 2 bullets are polish, named only along
-            # with other fixes, as one 3-line bullet is. Every printed bullet counts, an older Plan B job's too; in
-            # Plan B the words a bullet takes are only what that job's original bullets support, as for a weak bullet
-            endings = [ending for ending in rules.short_endings(value[1], paper, run_style)
+            # summary, or 3 or more bullets, ask for the pass (required): the summary also when it runs over its 4
+            # lines (README: the pass always runs when the summary ends short); 1 or 2 bullets are polish, named only
+            # along with other fixes, as one 3-line bullet is. Every printed bullet counts, an older Plan B job's too;
+            # in Plan B the words a bullet takes are only what that job's original bullets support, as for a weak bullet
+            found = (rules.short_endings(value[1], paper, run_style) if validate.full_lines(result.prompt_version)
+                     else [])
+            endings = [ending for ending in found
                        if len(ending.lines) <= (rules.MAX_BULLET_LINES if ending.company_index is not None
-                                                else rules.MAX_SUMMARY_LINES)
-                       ] if validate.full_lines(result.prompt_version) else []
+                                                else rules.MAX_SUMMARY_LINES)]
             short_bullets = sum(ending.company_index is not None for ending in endings)
-            short_required = len(endings) > short_bullets or short_bullets >= SHORT_BULLETS_REQUIRED
+            short_required = (any(ending.company_index is None for ending in found)
+                              or short_bullets >= SHORT_BULLETS_REQUIRED)
             feedback += reviewer_feedback(value[1], bool(feedback) or short_required, value[0].jd_analysis)
             if endings and (short_required or feedback):
                 feedback.append(
@@ -1370,9 +1381,9 @@ async def run_tailor(
                                                 document, jd=jd, style=run_style, plan=smaller)
                 # kept when it reaches the page laid out better (fewer pages, or a larger size), or as well with fewer
                 # bullets removed and as many left, and still shows every must-have the trimmed draft shows and the
-                # post's language at the current job where it names it (it had no fix round): its bullets are the
-                # model's own choice for the smaller budget, which beats removing many from a draft that ignored the
-                # plan
+                # post's language at the current job where it names it, and ends no more texts short (it had no fix
+                # round): its bullets are the model's own choice for the smaller budget, which beats removing many
+                # from a draft that ignored the plan
                 analyses = [output.jd_analysis, short_output.jd_analysis]
                 if short.pages <= target and keeps_as_much(fitted, short, analyses, jd):
                     output, resume, title_notes, doubled, fitted = (short_output, short_resume, short_title_notes,

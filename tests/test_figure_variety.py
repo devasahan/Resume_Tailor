@@ -507,7 +507,8 @@ def test_the_prompts_teach_varied_shapes_not_brackets():
                     "freeing 12 hours a week for 38 analysts", "cut weekly support tickets by 41.2%, from 97 to 57",
                     "brought p95 latency from 847 to 669ms, a 21% drop",
                     "reduced cloud spend by 17.8%, or $41,000 a year",
-                    "83K concurrent players in Java on AWS, cutting queue-to-lobby time from 41 to 32 seconds"):
+                    ("83K concurrent players in Java on AWS, with region-aware queues and a Redis lobby cache, cutting "
+                     "queue-to-lobby time from 41 to 32 seconds")):
         assert example in estimate
     # one page: each job's first bullet carries its figures, so the old share of 2 in 5 bullets is gone
     assert "about 2 of every 5 bullets" not in estimate and "never use numbers ending in 0 or 5" in estimate

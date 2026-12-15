@@ -732,7 +732,8 @@ def test_the_rewrite_pass_texts_describe_the_new_summary(router, db, registry):
                                            model_id="demo-concise", save=False, time_limit=0))
     assert result.status == "ok" and result.retries == 1, result.error
     asked = client.fix_round()
-    assert re.search(r"The summary takes \d lines: it has \d+ words; cut it to \d+ or fewer, in 3 sentences: the role "
+    assert re.search(r"The summary takes \d lines: it has \d+ words; cut it to about \d+ words on three full lines "
+                     r"\(about \d+-\d+ characters\), in 3 sentences: the role "
                      r"with its years and what the candidate builds \(an industry only when it is the job's own or "
                      r"the JD asks for it\), the post's must-haves as hands-on work, and the strongest figure with the "
                      r"post's other areas \(SUMMARY rule\)\.", asked), asked

@@ -104,7 +104,8 @@ def test_the_prompt_asks_for_the_past_tense_at_every_job(mode):
     assert "PRESENT" not in text and "its job's tense" not in text and "present for the current job" not in text
     # the current job's example is in the past tense too
     assert ('Strong (the current job): "Planned and launched multi-channel product campaigns in HubSpot, testing '
-            'messages by segment and turning the best into the team\'s playbook."') in text
+            "messages by segment and channel each week and turning the winning ones into the team's shared "
+            'playbook."') in text
     assert '"Plan and launch' not in text
 
 
