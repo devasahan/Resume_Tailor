@@ -481,12 +481,11 @@ const notice = (kind, words) => el('div', { class: `notice ${kind}`, text: words
 const settle = () => new Promise(resolve => setTimeout(resolve, 50));
 """
 PROFILE_HARNESS = DOM + r"""
-// Runs the Profile page's whole script (Settings > Certifications section off), then what each case asks, and prints
-// what the cards show and what the page sent.
+// Runs the Profile page's whole script, then what each case asks, and prints what the cards show and what the page
+// sent.
 async function show(c) {
   const page = fs.readFileSync(process.argv[2], 'utf8');
-  const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'))
-    .replace('{{ certifications_on | tojson }}', 'false');
+  const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'));
   const { $, $$ } = documentOf();
   const calls = [];
   const api = async (path, options = {}) => {
@@ -637,7 +636,7 @@ async function show(c) {
   const page = fs.readFileSync(process.argv[2], 'utf8');
   const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'));
   const { $, $$ } = documentOf();
-  ['#result', '#toggles', '#timing', '#certs', '#steps', '#links'].forEach(id => $(id).classList.add('hidden'));
+  ['#result', '#toggles', '#timing', '#steps', '#links'].forEach(id => $(id).classList.add('hidden'));
   const store = { ...(c.store || {}) }, calls = [];
   let made = 6, busyBoxes = null, reads = 0, busyReading = null;
   const run = (id, letter) => ({ run_id: id, status: 'ok', pages: 1, fits: true, coverage: { score: 0.9 },

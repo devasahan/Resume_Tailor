@@ -36,6 +36,7 @@ from app.schemas import (
 from app.storage.db import Database
 
 from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, add_user, log_in
+from .test_certifications import made_before
 from .test_link_choice import DOM, TAILOR_PAGE, node_run
 from .test_plan_b import resume_text, upload
 
@@ -856,8 +857,9 @@ def test_the_check_is_sent_to_every_account_and_comes_back_with_the_saved_run(cl
 
 
 def test_the_check_comes_with_a_cover_letter_a_tick_and_an_edit(client):
-    client.put("/api/settings", json={"certifications_section": True})
     answer = tailored(client)
+    assert answer["certifications"] == []  # a new run has no rows: the ticks are a run made before's
+    answer = {**made_before(client, answer["run_id"]), "check": answer["check"]}
     assert answer["certifications"]
     letter = client.post(f"/api/runs/{answer['run_id']}/cover-letter", json={})
     assert letter.status_code == 200 and letter.json()["check"] == answer["check"]
@@ -929,7 +931,7 @@ async function show(c) {
   const page = fs.readFileSync(process.argv[2], 'utf8');
   const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'));
   const { $, $$ } = documentOf();
-  ['#result', '#toggles', '#timing', '#certs', '#steps', '#links', '#check']
+  ['#result', '#toggles', '#timing', '#steps', '#links', '#check']
     .forEach(id => $(id).classList.add('hidden'));
   const api = async path => {
     if (path === '/api/resumes') return { resumes: [] };

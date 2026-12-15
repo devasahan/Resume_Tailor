@@ -30,6 +30,7 @@ from app.schemas import (
 
 from .test_api import save_profile
 from .test_api import tailor as tailor_request
+from .test_certifications import made_before
 
 AI_POST = (
     "Senior AI Engineer\nContoso Health is hiring a Senior AI Engineer to build LLM agents and RAG systems for our "
@@ -222,12 +223,11 @@ NEW_CURRENT = [  # a v46 run's, in the past tense, with one bullet the app left 
 @pytest.mark.parametrize("version,current,named", [("v45", SAVED_CURRENT, LEFT_IN_THE_PAST),
                                                    ("v46", NEW_CURRENT, LEFT_IN_THE_PRESENT)])
 def test_a_run_is_checked_by_its_own_rule_after_an_edit_and_a_tick(client, version, current, named):
-    """The admin's edit and a certification tick check the run again (run_checks): its text stays as it was, and so
-    do its notes, by the rule of the prompt it was made with."""
+    """The admin's edit and a certification tick (a run made before layout 3) check the run again (run_checks): its
+    text stays as it was, and so do its notes, by the rule of the prompt it was made with."""
     db = client.app.state.db
-    db.set_settings({"certifications_section": True})
     resume_id = save_profile(client, text=TAYLOR_RESUME)["id"]
-    run_id = tailor_request(client, jd=AI_POST, profile_id=resume_id).json()["run_id"]
+    run_id = made_before(client, tailor_request(client, jd=AI_POST, profile_id=resume_id).json()["run_id"])["run_id"]
     saved = db.get_run(run_id)
     saved.prompt_version = version
     saved.resume.experience[0].bullets = list(current)

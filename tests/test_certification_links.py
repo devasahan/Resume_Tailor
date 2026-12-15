@@ -1,8 +1,9 @@
 """A link for each certification: the person puts it at the end of the certification's line on the Profile page
-('..., The Linux Foundation, 2024, https://www.credly.com/badges/...'), and a resume prints an underlined 'Verify' at
-the end of that certification's line that opens it. Only a safe web address is saved and linked; the prompts never
-see a link; a tick on the Tailor page never drops or changes one; and runs saved before print as they did. Taylor
-Quinn, every company and every link here are invented."""
+('..., The Linux Foundation, 2024, https://www.credly.com/badges/...'), and a new resume prints an underlined
+'Credential' on the right of that certification's line that opens it (tests/test_all_certifications.py); a run made
+before layout 3 prints an underlined 'Verify' at the end of its line (before_style, the tests of that look here). Only
+a safe web address is saved and linked; the prompts never see a link; a tick on a run made before never drops or
+changes one; and runs saved before print as they did. Taylor Quinn, every company and every link here are invented."""
 import asyncio
 import io
 import json
@@ -54,6 +55,7 @@ from app.schemas import (
 from .conftest import SAMPLE_JD, SAMPLE_RESUME_TEXT
 from .test_api import save_profile, tailor
 from .test_certificate_upload import DEMO, Answer, answer, certificate_pdf, taylor
+from .test_certifications import made_before
 from .test_plan_b import PLAN_A_USER, SAMPLE_ANALYSIS, SAMPLE_JOBS, sha
 from .test_plan_b import SAMPLE_JD as PLAN_JD
 from .test_two_pages import TODAY, career
@@ -77,8 +79,10 @@ def fields(cert: Certification) -> tuple[str, str, str, str, str]:
     return cert.name, cert.issuer, cert.year, cert.expires, cert.url
 
 
-def certifications_on(client) -> None:
-    client.app.state.db.set_settings({"certifications_section": True})
+def before_style(paper: str = "Letter"):
+    """The design's own sizes in the layout of a run made before layout 3 (the two-page layout, FitStyle.layout 2):
+    its certification lines end with an underlined 'Verify', their dates on the right."""
+    return fit.styles(paper, 2)[0]
 
 
 def stored(client, resume_id: int) -> list[dict]:
@@ -163,7 +167,7 @@ def test_the_box_shows_a_saved_link_back_at_the_end_of_its_line():
 ASTEXT_HARNESS = r"""
 const fs = require('fs');
 const page = fs.readFileSync(process.argv[2], 'utf8');
-const dates = page.slice(page.indexOf('function certDates(c)'), page.indexOf('// Whether this list is printed now.'));
+const dates = page.slice(page.indexOf('function certDates(c)'), page.indexOf('// The certifications this person has'));
 const line = page.match(/const asText = list => .*;/)[0];
 const asText = new Function(dates + '\n' + line + '\nreturn asText;')();
 console.log(JSON.stringify(asText(JSON.parse(fs.readFileSync(process.argv[3], 'utf8')))));
@@ -185,7 +189,7 @@ def test_the_boxs_help_text_says_how_to_add_a_link_in_plain_words():
     page = re.sub(r"'\s*\+\s*'", "", PAGE.read_text(encoding="utf-8"))  # its strings joined as the page shows them
     assert page.count("name | issuer | date earned - date it expires | link") == 2  # the help text and the example
     assert ("To add the link where an employer can check one (for example your Credly badge), put its web address at "
-            "the end of its line. Your resume then shows an underlined Verify that opens it.") in page
+            "the end of its line. Your resume then shows an underlined Credential that opens it.") in page
     assert ("Certified Kubernetes Application Developer (CKAD) | The Linux Foundation | 2024 | "
             "https://www.credly.com/badges/...") in page
 
@@ -263,7 +267,7 @@ def verify_links(pdf: bytes) -> list[tuple[str, str, float, float, float]]:
 
 def test_the_pdf_prints_verify_with_its_link_underlined_and_the_dates_on_the_right(profile):
     resume = linked_resume(profile)
-    style = page_fit.design_style("Letter")
+    style = before_style("Letter")
     pdf = render_resume_pdf(resume, style)[0]
     links = verify_links(pdf)
     assert [(text, uri) for text, uri, *_rest in links] == [("Verify", CKAD.url), ("Verify", AWS.url)]
@@ -286,7 +290,7 @@ def test_the_pdf_prints_verify_with_its_link_underlined_and_the_dates_on_the_rig
 
 
 def test_the_word_copy_prints_verify_as_an_underlined_hyperlink(profile):
-    doc = Document(io.BytesIO(resume_docx(linked_resume(profile), page_fit.design_style("Letter"))))
+    doc = Document(io.BytesIO(resume_docx(linked_resume(profile), before_style("Letter"))))
     rows = {p.text: p for p in doc.paragraphs if "·" in p.text}
     aws = rows[f"{AWS.name} · Amazon Web Services · Verify\tMar 2025 – Mar 2028"]
     assert f"{CSM.name} · Scrum Alliance\tFeb 2020" in rows
@@ -304,7 +308,7 @@ LONG = Certification(name="Contoso Certified Machine Learning Engineer – Profe
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
 def test_a_line_that_wraps_with_verify_is_measured_and_planned_for(profile, paper):
-    style = page_fit.design_style(paper)
+    style = before_style(paper)
     sheet = _resume_page(style)
     line = sheet.size * sheet.line
     plain = LONG.model_copy(update={"url": ""})
@@ -322,10 +326,13 @@ def test_a_line_that_wraps_with_verify_is_measured_and_planned_for(profile, pape
         profile.model_copy(update={"certifications": [plain]}), [2, 1, 1]), style)
 
 
-def test_the_page_plan_leaves_room_for_the_verify_lines():
-    """Three certifications whose lines wrap with 'Verify' take three more lines: the one-page plan of a career of 3
-    jobs that fills its page gives one bullet fewer ([4, 2, 2], not [5, 2, 2])."""
-    links = [LONG.model_copy(update={"url": BADGE + str(n)}) for n in (1, 2, 3)]
+BESIDE = LONG.model_copy(update={"name": LONG.name + " Data Platform Track"})  # two lines beside 'Credential'
+
+
+def test_the_page_plan_leaves_room_for_the_lines_a_link_wraps():
+    """Three certifications whose lines wrap beside 'Credential' (one line each without a link) take three more lines:
+    the one-page plan of a career of 3 jobs that fills its page gives one bullet fewer ([4, 2, 2], not [5, 2, 2])."""
+    links = [BESIDE.model_copy(update={"url": BADGE + str(n)}) for n in (1, 2, 3)]
     person = career(3).model_copy(update={"certifications": links})
     plain = person.model_copy(update={"certifications": [c.model_copy(update={"url": ""}) for c in links]})
     with_links, without = page_fit.plan_pages(person, "Letter", TODAY), page_fit.plan_pages(plain, "Letter", TODAY)
@@ -357,9 +364,8 @@ class Recording(LLMClient):
 
 
 def test_a_run_for_a_profile_with_links_sends_the_model_exactly_what_it_did_without(router, db, registry, profile):
-    """With the Certifications section on, every prompt of a run (the draft, the fix round, the letter) is the same
-    with links as without, and holds none."""
-    db.set_settings({"certifications_section": True})
+    """Every prompt of a run (the draft, the fix round, the letter) is the same with links as without, and holds
+    none."""
     sent = {}
     plain = [cert.model_copy(update={"url": ""}) for cert in (CKAD, AWS, CSM)]
     for kind, certs in (("linked", [CKAD, AWS, CSM]), ("plain", plain)):
@@ -388,10 +394,15 @@ def ticks(client, run_id, have):
 
 
 def test_a_run_carries_the_link_and_a_tick_never_drops_or_changes_it(client):
-    certifications_on(client)
+    """A new run prints each certification with its link (an underlined 'Credential'); on a run made before, with its
+    "I have it" ticks, a tick never drops or changes a saved link."""
     resume_id = save_profile(client, text=LINKED_RESUME)["id"]
     assert [(c["name"], c["url"]) for c in stored(client, resume_id)] == [(PRO, BADGE + "6"), (CSM.name, "")]
-    run = tailor(client, profile_id=resume_id).json()
+    new = tailor(client, profile_id=resume_id).json()
+    assert [(c["name"], c["url"]) for c in new["resume"]["certifications"]] == [(PRO, BADGE + "6"), (CSM.name, "")]
+    pdf = client.get(f"/api/runs/{new['run_id']}/resume.pdf").content
+    assert [(text, uri) for text, uri, *_edges in verify_links(pdf)] == [("Credential", BADGE + "6")]
+    run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     assert [(r["name"], r["have"], r["url"]) for r in run["certifications"]][:2] == [
         (PRO, True, BADGE + "6"), (CSM.name, True, "")]
     assert [(c["name"], c["url"]) for c in run["resume"]["certifications"]] == [(PRO, BADGE + "6"), (CSM.name, "")]
@@ -451,7 +462,7 @@ def test_the_rules_resume_reader_reads_a_certifications_link():
 @pytest.mark.parametrize("kind", ["pdf", "docx"])
 def test_an_upload_of_the_apps_own_file_reads_verify_as_its_link(profile, kind):
     resume = linked_resume(profile)
-    style = page_fit.design_style("Letter")
+    style = before_style("Letter")
     data = render_resume_pdf(resume, style)[0] if kind == "pdf" else resume_docx(resume, style)
     read = parse_resume_text(extract_text(data, f"resume.{kind}")).certifications
     assert [fields(cert) for cert in read] == [fields(CKAD), fields(AWS), fields(CSM)]

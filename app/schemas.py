@@ -145,19 +145,24 @@ class Education(BaseModel):
     _text = field_validator("school", "degree", "field", "start", "end", "details", "location", mode="before")(_as_text)
 
 
-MAX_CERTIFICATIONS = 4  # the model picks this many per job (the Tailor page's rows); a run saved before prints as many
-PRINTED_CERTIFICATIONS = 3  # a resume made since the two-page layout (FitStyle.layout 2) prints at most this many
+# The most certifications the model lists for a job: the job post's own (TailorResult.posting_certifications), or in a
+# run made before layout 3 with Settings > Certifications section on, its picks (the Tailor page's rows); a run saved
+# before the two-page layout prints as many
+MAX_CERTIFICATIONS = 4
+PRINTED_CERTIFICATIONS = 3  # a run made in the two-page layout (FitStyle.layout 2) prints at most this many of its rows
 
 
 def most_certifications(layout: int) -> int:
-    """The most certifications a resume of this layout (FitStyle.layout) prints: 3 since the two-page layout (the
-    owner's 2 or 3 most relevant), 4 in a run saved before it."""
+    """The most of its rows a run of this layout (FitStyle.layout) prints: 3 since the two-page layout (the owner's 2 or
+    3 most relevant), 4 in a run saved before it. A run of layout 3 has no rows: it prints every certification the
+    person saved that has not expired (facts.unexpired_certifications), so it is never asked."""
     return PRINTED_CERTIFICATIONS if layout >= 2 else MAX_CERTIFICATIONS
 
 
 class Certification(BaseModel):
     """A certification or license the person has, copied exactly as written."""
-    # From the uploaded resume, or ticked "I have it" on the Tailor page. Only these are ever printed on a resume.
+    # From the uploaded resume, the Profile page's Certifications box, or ticked "I have it" on the Tailor page of a run
+    # made before layout 3. Only these are ever printed on a resume: since layout 3 every one that has not expired.
     # (The docstring above is part of the AI resume reader's schema; this comment is not.)
     name: str
     issuer: str = ""
@@ -165,9 +170,10 @@ class Certification(BaseModel):
     year: str = Field("", description='the date it was earned, as written ("2023", "Mar 2023"); "" when not stated')
     expires: str = Field("", description='the date it expires, as written ("Mar 2026"); "" when it does not expire '
                                          'or this is not stated')
-    # The link where an employer can check it ('https://www.credly.com/badges/...'), as the person wrote it: a resume
-    # prints an underlined 'Verify' that opens it (app/render/pdf.py certification_runs), only when it is a safe web
-    # address. Never sent to a tailoring prompt. "" in profiles and runs saved before.
+    # The link where an employer can check it ('https://www.credly.com/badges/...'), as the person wrote it: a new
+    # resume prints an underlined 'Credential' on the right of its line that opens it (app/render/pdf.py
+    # credential_line), a run made before layout 3 an underlined 'Verify' (certification_runs), only when it is a safe
+    # web address. Never sent to a tailoring prompt. "" in profiles and runs saved before.
     url: str = Field("", description='the link to check it online, exactly as written; "" when none')
 
     _text = field_validator("name", "issuer", "year", "expires", "url", mode="before")(_as_text)
@@ -256,9 +262,10 @@ class CareerStep(BaseModel):
 class CertificationPick(BaseModel):
     """One certification for this job, as the CERTIFICATIONS rule in the prompt says. Only one of the candidate's own
     is ever printed; any other is never shown as theirs."""
-    # The docstring and descriptions are part of the model's schema, sent in both Settings modes, so they stay true in
-    # both. On: a pick that is not the person's own is a suggestion on the Tailor page. Off: picks are never printed
-    # or shown; they only keep names out of the text.
+    # The docstring and descriptions are part of the model's schema, sent with the prompt of every run, so they stay
+    # true for both CERTIFICATIONS rules. Every new run sends the one-line rule (certifications_off.md, since layout 3):
+    # the picks are never printed or shown; they only keep names out of the text. A run made before with Settings >
+    # Certifications section on sent the other: a pick that was not the person's own was a suggestion to tick.
     name: str = Field(description=(
         "the certification's official full name, without dash punctuation (for example \"AWS Certified Solutions "
         "Architect Professional\"); for one of the candidate's own, its name exactly as listed"))
@@ -375,15 +382,18 @@ class Resume(BaseModel):
     summary: str
     skills: list[SkillGroup]
     experience: list[ResumeExperience]
-    # Printed under CERTIFICATIONS, best for the job first: at most 3 since the two-page layout (most_certifications),
-    # 4 in a run made before it. Always ones the person has (each is also in profile.certifications). [] in older runs.
+    # Printed under CERTIFICATIONS. Since layout 3 (Item 17): every certification the person saved that has not
+    # expired, in the Profile page's order (facts.unexpired_certifications). In a run made before it: the model's picks
+    # the person has, best for the job first, at most 3 in the two-page layout (most_certifications), 4 before it.
+    # Always ones the person has (each is also in profile.certifications). [] in older runs.
     certifications: list[Certification] = Field(default_factory=list)
 
 
 class CertificationChoice(BaseModel):
-    """One of the model's picks for a run, as the Tailor page lists it: `have` means the person has it, so it is
-    printed on the resume (the first 3 of them since the two-page layout, most_certifications). The person ticks or
-    unticks it there."""
+    """One of the model's picks for a run made before layout 3 with Settings > Certifications section on: `have` means
+    the person has it, so it is printed on the resume (the first 3 of them in the two-page layout,
+    most_certifications). The Tailor page listed them with an "I have it" tick; PUT /api/runs/{id}/certifications still
+    takes the ticks of such a run. A new run has none."""
     name: str
     issuer: str = ""
     year: str = ""  # earned
@@ -436,13 +446,16 @@ class FitStyle(BaseModel):
     for a career of 5 or more jobs, a new page at the job `break_before_job` (its place in the experience: 2, so page 1
     holds only the two most recent jobs). 0 there means no such break: one page, a career of 1-4 jobs, a career too
     long for page 2 to hold its older jobs (page_fit.fit_new), or an older run. Runs saved without these fields load
-    with 0."""
+    with 0. `layout` 3 (every new run since Item 17) is layout 2 with a new Certifications section: every certification
+    the person saved that has not expired, in the Profile page's order, each line the name and the issuing company
+    (app/render/pdf.py printed_issuer) on the left and an underlined 'Credential' on the right that opens its link
+    (credential_line), with no dates and no 'Verify'."""
     font_pt: float = 9.1
     margin_in: float = 0.67
     paper: Literal["Letter", "A4"] = "Letter"
     spacing: float = Field(1.0, gt=0, le=1)
     inline_skills: bool = False
-    layout: int = Field(0, ge=0, le=2)
+    layout: int = Field(0, ge=0, le=3)
     break_before_job: int = Field(0, ge=0)
 
 
@@ -481,9 +494,9 @@ class TailorResult(BaseModel):
     pages: int = 0
     fits: bool = False
     # The pages the run was planned for (app/pipeline/page_fit.py plan_pages): 1, or 2 for a career of 5 or more jobs
-    # (since prompt v49) or when even one bullet per older job does not fit on one. A hand edit or a certification tick
-    # fits to it again, in the run's own layout (`style`). 0 in runs saved before: they keep the old fitting (up to two
-    # pages, app/pipeline/fit.py).
+    # (since prompt v49) or when even one bullet per older job does not fit on one. A hand edit (or a certification
+    # tick, in a run made before layout 3) fits to it again, in the run's own layout (`style`). 0 in runs saved before:
+    # they keep the old fitting (up to two pages, app/pipeline/fit.py).
     page_target: int = 0
     style: FitStyle = Field(default_factory=FitStyle)
     notes: list[str] = Field(default_factory=list)  # what the fit step did (shrunk font, trimmed bullets, ...)
@@ -506,18 +519,20 @@ class TailorResult(BaseModel):
     metrics_mode: str = ""  # the "Numbers in bullets" setting the run was made with ("" for older runs)
     spelling: Literal["", "us", "eu"] = ""  # the Tailor page's US/EU style button ("" for older runs: US)
     # The Tailor page's Plan A / Plan B switch ("A" for older runs). Plan B keeps each job's title as the uploaded
-    # resume writes it and builds its bullets from the job's own; an edit, a certification tick and a new cover letter
-    # keep it.
+    # resume writes it and builds its bullets from the job's own; an edit, a certification tick (a run made before
+    # layout 3) and a new cover letter keep it.
     plan: Literal["A", "B"] = "A"
     career_plan: list[CareerStep] = Field(default_factory=list)  # how the model spread the JD across the jobs
-    # The model's picks, the rows the Tailor page shows. [] while the Certifications section is off, and in older runs.
+    # The model's picks in a run made before layout 3 with Settings > Certifications section on: the rows its "I have
+    # it" ticks change (PUT /api/runs/{id}/certifications). [] in every new run (it prints every certification the
+    # person saved that has not expired), in a run made with the switch off, and in older runs.
     certifications: list[CertificationChoice] = Field(default_factory=list)
-    # While the Certifications section is off (Settings): the certifications the job post names, as the model listed
-    # them. Never printed and never rows to tick: the checks only keep these names out of the text, as they do the
-    # rows' names. [] while it is on (the rows hold the picks) and in older runs.
+    # The certifications the job post names, as the model listed them (every new run, and a run made before layout 3
+    # with the switch off). Never printed and never rows to tick: the checks only keep these names out of the text, as
+    # they do the rows' names. [] in a run made with the switch on (its rows hold the picks) and in older runs.
     posting_certifications: list[str] = Field(default_factory=list)
-    # The jobs' bullets as they were before a tick on the Tailor page removed some to keep its pages ([] when none
-    # did): each later tick starts from them again, so unticking brings those bullets back.
+    # The jobs' bullets as they were before a tick of a run made before layout 3 removed some to keep its pages ([]
+    # when none did): each later tick starts from them again, so unticking brings those bullets back.
     untrimmed: list[ResumeExperience] = Field(default_factory=list)
     created_at: str = ""
     timing: RunTiming | None = None  # where the job's time went (admin only); None in older runs

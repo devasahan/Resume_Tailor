@@ -78,14 +78,6 @@
       <div class="certs hidden" id="check"></div>
       <p class="small muted hidden" id="timing" style="margin:0 0 10px"></p>
       <div class="downloads" id="downloads"></div>
-      <div id="cert-note"></div>
-      <div class="certs hidden" id="certs">
-        <h3 class="certs-title">Certifications for this job</h3>
-        <p class="small muted">The AI picked the best certifications for this job. Tick the ones you have: only
-          ticked ones are on your resume (3 at most, in this order), and they are remembered for your next jobs
-          with this resume.</p>
-        <div class="cert-rows" id="cert-rows"></div>
-      </div>
       <div class="preview-bar hidden" id="toggles">
         <div class="tabs" role="group" aria-label="Preview">
           <button id="show-resume" type="button">Resume</button>
@@ -141,7 +133,7 @@ function choosePlan(value) {  // Plan B only for a resume that has what it needs
 function busy(on, text = '') {
   working = on;
   for (const button of [$('#create'), $('#resume-only'), $('#add-cover'), $('#rewrite-cover'), $('#spell-us'),
-    $('#spell-eu'), $('#plan-a'), $('#plan-b'), ...$$('#cert-rows input'), ...$$('#link-rows input')]) {
+    $('#spell-eu'), $('#plan-a'), $('#plan-b'), ...$$('#link-rows input')]) {
     if (button) button.disabled = on || !resumes.length;
   }
   if (!planBReady(resumes.find(x => x.id === chosenId()))) $('#plan-b').disabled = true;
@@ -279,7 +271,6 @@ function showResult(run, view = 'resume') {
   $('#toggles').classList.toggle('hidden', !run.cover_letter);
   showCheck(run);
   showTiming(run);
-  showCertifications(run);
   preview(run.cover_letter ? view : 'resume');
 }
 
@@ -356,44 +347,6 @@ function timingLine(run, pageMs) {
   return parts.join(' · ');
 }
 
-// The AI's picks for this job, each with an "I have it" tick: only ticked ones are printed on the resume (the first 3).
-function showCertifications(run) {
-  const rows = run.certifications || [];
-  $('#certs').classList.toggle('hidden', !rows.length);
-  $('#cert-rows').replaceChildren(...rows.map((c, i) => {
-    const box = el('input', { type: 'checkbox', id: `cert-${i}`, checked: c.have, disabled: working });
-    box.addEventListener('change', () => tickCertification(run.run_id));
-    const dates = c.year && c.expires ? `${c.year} - ${c.expires}` : c.year || (c.expires ? `Expires ${c.expires}` : '');
-    const more = [c.issuer, dates].filter(Boolean).join(' · ');
-    return el('label', { class: 'cert', for: `cert-${i}` }, box,
-      el('span', { class: 'cert-have', text: 'I have it' }),
-      el('span', { class: 'cert-name' }, el('strong', { text: c.name }),
-        more ? el('span', { class: 'muted', text: ' · ' + more }) : null));
-  }));
-}
-
-async function tickCertification(runId) {
-  if (working || !current || current.run.run_id !== runId) return;
-  const have = $$('#cert-rows input').map(box => box.checked);
-  $('#cert-note').replaceChildren();
-  busy(true, 'Updating your resume…');
-  try {
-    const run = await api(`/api/runs/${runId}/certifications`, { method: 'PUT', body: { have } });
-    busy(false, 'Your resume is updated.');
-    if (current && current.run.run_id === runId) {  // a newer resume on the page wins
-      current.run = run;
-      showResult(current.run, 'resume');
-      if (run.message) $('#cert-note').replaceChildren(notice(run.message_kind || 'warn', run.message));
-    }
-  } catch (err) {
-    busy(false);
-    if (current && current.run.run_id === runId) {
-      showCertifications(current.run);  // the ticks as they really are
-      $('#cert-note').replaceChildren(notice('bad', err.message));
-    }
-  }
-}
-
 function preview(view) {
   if (!current) return;
   const id = current.run.run_id;
@@ -417,7 +370,6 @@ function stillWorking(waited, error) {  // the slow-service note only once the w
 
 function clearResult() {  // no usable result: do not leave the previous one's downloads on screen
   current = null;
-  $('#cert-note').replaceChildren();
   $('#result').classList.add('hidden'); $('#empty').classList.remove('hidden');
   history.replaceState(null, '', '/tailor');  // nor its run in the address, for a reload to show
 }
@@ -441,7 +393,6 @@ async function tailorNow(jd, withLetter, company, link) {
   }
   timed = { runId: run.run_id, pageMs: Date.now() - began };
   current = { run, jd, profileId, spelling, company, links, plan: chosenPlan };
-  $('#cert-note').replaceChildren();  // a note about the previous resume's ticks
   return run;
 }
 

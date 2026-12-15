@@ -81,8 +81,9 @@ MIN_LAST_PAGE_FILL = 0.25  # a second page less full than this looks unfinished:
 def styles(paper: str, layout: int = 0, break_before_job: int = 0) -> list[FitStyle]:
     """The size ladder, largest first: the LADDER steps, then the compact step (the floor's sizes, closer gaps), then
     the compact step with the skills in line. `layout`: FitStyle.layout of every step (1 for runs made since the
-    one-page rule, 2 since the two-page layout, see page_fit.py), and `break_before_job` its page break (a two-page
-    run of 5 or more jobs: 2), so a smaller step keeps the run's own layout."""
+    one-page rule, 2 since the two-page layout, 3 since every saved certification is printed, see page_fit.py), and
+    `break_before_job` its page break (a two-page run of 5 or more jobs: 2), so a smaller step keeps the run's own
+    layout."""
     plain = [FitStyle(font_pt=f, margin_in=m, paper=paper, layout=layout,  # type: ignore[arg-type]
                       break_before_job=break_before_job) for f, m in LADDER]
     font_pt, margin_in = LADDER[-1]

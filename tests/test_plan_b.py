@@ -38,6 +38,7 @@ from app.schemas import (
     plan_b_ready,
 )
 
+from .test_certifications import made_before
 from .test_link_choice import DOM, TAILOR_PAGE
 
 JD = ("Senior Data Engineer at Fabrikam. You will build ETL pipelines with Python, SQL, Airflow and Spark on AWS and "
@@ -376,9 +377,8 @@ def test_the_latest_job_is_the_most_tailored(router, db):
 
 # ---------------------------------------------------------------- the plan is kept
 def test_the_plan_is_kept_through_an_edit_a_tick_and_a_new_letter(client):
-    client.put("/api/settings", json={"certifications_section": True})
     entry = upload(client, resume_text(JOBS[:3]))
-    run = tailor_request(client, entry, plan="B", cover_letter=True).json()
+    run = made_before(client, tailor_request(client, entry, plan="B", cover_letter=True).json()["run_id"])
     assert run["plan"] == "B" and run["certifications"], "the demo picks certifications for an AWS post"
 
     def no_titles(seen: dict) -> None:

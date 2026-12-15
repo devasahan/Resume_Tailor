@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from ..schemas import Company, Profile
+from ..schemas import Certification, Company, Profile
 
 MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
@@ -56,6 +56,13 @@ def is_expired(expires: str, today: date | None = None) -> bool:
     today = today or date.today()
     point = parse_point(expires, is_end=True, today=today) if expires and expires.strip() else None
     return point is not None and point < (today.year, today.month)
+
+
+def unexpired_certifications(profile: Profile, today: date | None = None) -> list[Certification]:
+    """What a new resume prints under CERTIFICATIONS (FitStyle.layout 3, Item 17): every certification saved on the
+    Profile page that has not expired (is_expired), in the Profile page's order, each a copy exactly as saved (its name,
+    issuer, dates and link). The page plan keeps room for the same list (app/pipeline/page_fit.py)."""
+    return [cert.model_copy() for cert in profile.certifications if not is_expired(cert.expires, today)]
 
 
 def _index(point: tuple[int, int]) -> int:

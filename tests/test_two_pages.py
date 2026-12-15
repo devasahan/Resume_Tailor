@@ -1,7 +1,8 @@
 """Two pages for a career of 5 or more jobs (the owner's layout since prompt v49): page 1 holds only the two most recent
 jobs, the current one with the most detail (8 + 5 bullets for a career like the owner's), and page 2 the older jobs at
-exactly 3 bullets for the third and 2 for every older one, never more to fill the page, then Certifications (at most 3)
-and Education, with only the graduation date on the right. Careers of 1-4 jobs keep their one full page, and runs saved
+exactly 3 bullets for the third and 2 for every older one, never more to fill the page, then Certifications (every
+one the person saved that has not expired since layout 3, tests/test_all_certifications.py; at most 3 in layout 2) and
+Education, with only the graduation date on the right. Careers of 1-4 jobs keep their one full page, and runs saved
 before (layouts 0 and 1) look, refit and check exactly as they did. Every person, employer and school here is invented.
 
 New names are read from their modules inside the tests (page_fit.plan_style, not imported at the top), so on the code
@@ -40,7 +41,7 @@ from app.schemas import (
 )
 
 from .conftest import SAMPLE_JD
-from .test_certifications import ticks
+from .test_certifications import made_before, ticks
 from .test_one_page import fit_notes, unchanged
 from .test_render import _lines_by_page
 
@@ -119,7 +120,7 @@ def test_five_jobs_get_two_pages_with_the_two_most_recent_on_page_one(paper, cer
     second = 5 if paper == "Letter" else 6
     assert page_fit.plan_pages(career(5, certifications), paper, TODAY) == (2, [8, second, 3, 2, 2])
     style = page_fit.plan_style(paper, 2, 5)
-    assert style.layout == page_fit.LAYOUT == 2 and style.break_before_job == page_fit.PAGE_ONE_JOBS == 2
+    assert style.layout == page_fit.LAYOUT == 3 and style.break_before_job == page_fit.PAGE_ONE_JOBS == 2
     assert page_fit.plan_style(paper, 1, 4).break_before_job == 0  # 1-4 jobs: one page, no break
     assert page_fit.plan_style(paper, 2, 4).break_before_job == 0  # nor when the minimum of 1-4 jobs overflows one
 
@@ -241,13 +242,14 @@ def test_one_to_four_jobs_keep_their_one_page_plan(name, paper, certifications):
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
-def test_the_plan_keeps_room_for_three_certifications_at_most(paper):
-    """At most 3 are printed, so 5 of a person's own take the room of 3."""
+def test_the_plan_keeps_room_for_every_certification(paper):
+    """Every one of them is printed since layout 3 (Item 17), so 5 of a person's own take the room of 5: fewer bullets
+    on one page than with 3, never more."""
     for name in ("three", "four", "four long"):
         jobs, stays = CAREERS[name]
-        assert page_fit.plan_pages(career(jobs, 5, stays), paper, TODAY) == page_fit.plan_pages(
-            career(jobs, 3, stays), paper, TODAY)
-    assert len(page_fit._plan_resume(career(5, 5), [8, 5, 3, 2, 2]).certifications) == 3
+        five, three = (page_fit.plan_pages(career(jobs, n, stays), paper, TODAY) for n in (5, 3))
+        assert five[0] == three[0] == 1 and sum(five[1]) <= sum(three[1]), (name, five, three)
+    assert len(page_fit._plan_resume(career(5, 5), [8, 5, 3, 2, 2]).certifications) == 5
 
 
 def test_the_readme_says_what_the_older_jobs_get():
@@ -320,8 +322,9 @@ def test_the_education_row_shows_only_the_graduation_date():
 
 
 def test_at_most_three_certifications_are_printed():
-    """The model may still list 4 (the person's own first, then suggestions to tick); a new resume prints the first 3
-    the person has. A run saved before prints up to 4, as it did."""
+    """In a run made in the two-page layout (FitStyle.layout 2) with Settings > Certifications section on, the model
+    listed 4 (the person's own first, then suggestions to tick), and the resume printed the first 3 the person has. A
+    run saved before it prints up to 4, as it did. A new run prints every one: tests/test_all_certifications.py."""
     from app import schemas
 
     assert schemas.PRINTED_CERTIFICATIONS == 3 and schemas.MAX_CERTIFICATIONS == 4
@@ -627,21 +630,20 @@ def is_heading(text: str) -> bool:
 @pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
 @pytest.mark.parametrize("jobs", [3, 4, 5, 6, 9])
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
-@pytest.mark.parametrize("certifications_on", [True, False])
-def test_whole_demo_runs(router, db, model, jobs, paper, certifications_on):
+def test_whole_demo_runs(router, db, model, jobs, paper):
     """End to end with the demo models: 1-4 jobs on one full page, 5 or more on two with only the two most recent on
-    page 1 and page 2 at 3, 2 and 2 at most; at most 3 certifications, before Education; Education's graduation date
-    alone on the right."""
-    db.set_settings({"paper_size": paper, "certifications_section": certifications_on})
+    page 1 and page 2 at 3, 2 and 2 at most; every certification of the person's, before Education, with no rows to
+    tick; Education's graduation date alone on the right."""
+    db.set_settings({"paper_size": paper})
     profile = career(jobs, 3)
     result = asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=SAMPLE_JD, model_id=model,
                                     save=False))
     assert result.status == "ok" and result.fits, result.error
     counts = counts_of(result.resume)
     style = result.style
-    assert style.paper == paper and style.layout == 2 and style.font_pt == LADDER[0][0]
+    assert style.paper == paper and style.layout == 3 and style.font_pt == LADDER[0][0]
     if jobs >= 5:
-        _pages, plan = page_fit.plan_pages(profile if certifications_on else career(jobs), paper, date.today())
+        _pages, plan = page_fit.plan_pages(profile, paper, date.today())
         assert result.page_target == result.pages == 2 and style.break_before_job == 2
         assert pages_of_jobs(result.resume, style) == [1, 1] + [2] * (jobs - 2)
         assert counts[0] > counts[1] >= 1 and counts[0] <= 8
@@ -652,23 +654,18 @@ def test_whole_demo_runs(router, db, model, jobs, paper, certifications_on):
         assert result.page_target == result.pages == 1 and style.break_before_job == 0
     lines = [text for _page, text in drawn(result.resume, style)]
     headings = [text for text in lines if is_heading(text)]
-    printed = result.resume.certifications
-    if certifications_on:
-        assert len(printed) == 3 and len(result.certifications) <= 4
-        assert headings[-2:] == ["CERTIFICATIONS", "EDUCATION"]
-    else:
-        assert printed == [] and headings[-1] == "EDUCATION" and "CERTIFICATIONS" not in headings
+    assert result.resume.certifications == profile.certifications and result.certifications == []
+    assert headings[-2:] == ["CERTIFICATIONS", "EDUCATION"]
     assert "May 2015" in lines and "Aug 2011 – May 2015" not in lines
 
 
-def test_a_tick_on_a_new_run_prints_at_most_three(client):
-    """The Tailor page's ticks: a fourth one ticked is remembered, but the resume shows the first 3, and says so."""
+def test_a_tick_on_a_run_made_in_the_two_page_layout_prints_at_most_three(client):
+    """The ticks of a run made in layout 2: a fourth one ticked is remembered, but the resume shows the first 3, and
+    says so."""
     from .test_api import tailor as tailor_request
     from .test_certifications import upload
 
-    db = client.app.state.db
-    db.set_settings({"certifications_section": True})
-    run = tailor_request(client, profile_id=upload(client)["id"]).json()
+    run = made_before(client, tailor_request(client, profile_id=upload(client)["id"]).json()["run_id"])
     rows = run["certifications"]
     assert len(rows) == 4 and len(run["resume"]["certifications"]) == sum(row["have"] for row in rows) <= 3
     ticked = ticks(client, run["run_id"], [True] * 4).json()

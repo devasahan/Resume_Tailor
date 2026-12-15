@@ -47,7 +47,7 @@ from app.schemas import (
 
 from .conftest import SAMPLE_JD
 from .test_api import tailor as tailor_request
-from .test_certifications import ticks, upload
+from .test_certifications import made_before, ticks, upload
 from .test_render import _lines_by_page
 
 TODAY = date(2026, 11, 20)
@@ -390,8 +390,7 @@ def test_a_tick_and_an_untick_leave_no_stale_or_repeated_fit_notes(client):
     notes them once. A hand edit keeps the last tick's note: those bullets are still off the resume. Other notes
     stay, among them the note of the bullets the run's own fit removed when it was made (those stay off too)."""
     db = client.app.state.db
-    db.set_settings({"certifications_section": True})
-    run_id = tailor_request(client, profile_id=upload(client)["id"]).json()["run_id"]
+    run_id = made_before(client, tailor_request(client, profile_id=upload(client)["id"]).json()["run_id"])["run_id"]
     saved = db.get_run(run_id)
     made = fit_notes(saved.notes)  # its own fit's, if any: a draft as long as its plan loses one bullet by design
     have = [row.have for row in saved.certifications]
@@ -570,8 +569,7 @@ def test_a_tick_that_removes_nothing_and_a_hand_edit_keep_the_note_of_removed_bu
     """The note naming the bullets a run's fit removed when it was made stays while they are off the resume: after a
     certification tick that removes nothing and after a hand edit that changes nothing."""
     db = client.app.state.db
-    db.set_settings({"certifications_section": True})
-    run_id = tailor_request(client, profile_id=upload(client)["id"]).json()["run_id"]
+    run_id = made_before(client, tailor_request(client, profile_id=upload(client)["id"]).json()["run_id"])["run_id"]
     saved = db.get_run(run_id)
     made = "Removed 2 bullet(s) to fit one page: Northwind Labs: Rebuilt the partner order sync in Go with retries..."
     saved.notes = [*saved.notes, made, "Removed a repeated word: 'the the'."]  # as the fit wrote it when it was made

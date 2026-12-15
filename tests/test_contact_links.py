@@ -521,7 +521,7 @@ TAILOR_HARNESS = r"""
 const fs = require('fs');
 const page = fs.readFileSync(process.argv[2], 'utf8');
 const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'));
-const HIDDEN = ['#result', '#toggles', '#timing', '#certs', '#steps', '#links'];  // hidden when the page opens
+const HIDDEN = ['#result', '#toggles', '#timing', '#steps', '#links'];  // hidden when the page opens
 
 class Classes {
   constructor(names) { this.names = new Set(names); }

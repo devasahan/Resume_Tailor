@@ -1,11 +1,11 @@
-"""Certifications: the AI picks the 4 best for each job, and only the ones the person has are ever printed.
+"""Certifications: only the ones the person has are ever printed.
 
-A pick that is one of the person's own (read from their resume, or ticked "I have it" on the Tailor page) is
-printed under CERTIFICATIONS, before EDUCATION, 3 at most (after it, up to 4, in a run made before the two-page
-layout). Every other pick is only a suggestion on the Tailor page.
-Certification names never appear in the headline, summary, skills or bullets, so unticking really takes one off.
-All of this needs Settings > Certifications section on (it is off by default), so these tests switch it on;
-test_certification_switch.py covers the switch itself.
+Since layout 3 (Item 17) a new resume prints every certification the person saved that has not expired, under
+CERTIFICATIONS, before EDUCATION (tests/test_all_certifications.py covers the line). A run made before, with Settings >
+Certifications section on, had the AI pick the 4 best for its job: a pick that is one of the person's own (read from
+their resume, or ticked "I have it" on the Tailor page) is printed, 3 at most (after it, up to 4, in a run made before
+the two-page layout); every other pick is only a suggestion. Its "I have it" ticks still work (made_before builds such a
+run). Certification names never appear in the headline, summary, skills or bullets.
 """
 import asyncio
 import io
@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from app.llm.base import LLMClient
-from app.llm.fake_client import FakeClient
+from app.llm.fake_client import FakeClient, demo_certifications
 from app.parsing.heuristic import (
     _is_header,
     _parse_certifications,
@@ -36,6 +36,7 @@ from app.prompts import (
 from app.render.docx import resume_docx
 from app.render.pdf import render_resume_pdf
 from app.schemas import (
+    PRINTED_CERTIFICATIONS,
     Certification,
     CertificationChoice,
     CertificationPick,
@@ -63,26 +64,12 @@ def text_of(pdf: bytes) -> str:
     return "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
 
 
-@pytest.fixture
-def certified(profile) -> Profile:
+@pytest.fixture(name="certified")
+def certified_profile(profile) -> Profile:
     """The shared profile plus two certifications (the shared one stays without, so page tests do not move)."""
     copy = profile.model_copy(deep=True)
     copy.certifications = [AWS.model_copy(), CSM.model_copy()]
     return copy
-
-
-@pytest.fixture
-def db(db):
-    """The shared database with the Certifications section switched on (Settings; it is off by default)."""
-    db.set_settings({"certifications_section": True})
-    return db
-
-
-@pytest.fixture
-def client(client):
-    """The shared web app with the Certifications section switched on, like `db` above."""
-    client.app.state.db.set_settings({"certifications_section": True})
-    return client
 
 
 def pick(name, index=-1, issuer=""):
@@ -332,9 +319,9 @@ class Recording(LLMClient):
         return result
 
 
-def test_every_prompt_carries_the_persons_certifications(router, db, registry, certified):
-    """The first draft, the fix round and the shorter draft all see the numbered list (a missed one would lose the
-    person's own picks)."""
+def test_no_prompt_carries_the_persons_certifications(router, db, registry, certified):
+    """Every one of them is printed (layout 3), so the model never picks: the first draft, the fix round and the
+    shorter draft see no list. A name the draft writes in the text is still sent back to be taken out."""
     client = Recording(FakeClient(registry.get("demo-detailed")))
     router.overrides["demo-detailed"] = client
     result = asyncio.run(run_tailor(router, db, profile=certified, profile_id=None, jd=SAMPLE_JD,
@@ -342,9 +329,8 @@ def test_every_prompt_carries_the_persons_certifications(router, db, registry, c
     assert result.status == "ok"
     kinds = ["fix" if RETRY_MARKER in p else "shorter" if SHORTEN_NOTE in p else "first" for p in client.prompts]
     assert {"first", "fix", "shorter"} <= set(kinds), kinds
-    listed = ("<candidate_certifications>\n0: AWS Certified Solutions Architect – Professional | Amazon Web Services"
-              " | earned 2023\n1: Certified ScrumMaster (CSM) | Scrum Alliance | earned 2020\n</candidate_certifications>")
-    assert all(listed in prompt for prompt in client.prompts)
+    assert not any("<candidate_certifications>" in prompt or "Amazon Web Services" in prompt
+                   for prompt in client.prompts)
     fix = next(p for p in client.prompts if RETRY_MARKER in p)
     assert "These certification names appear in the headline, summary or bullets: 'Certified ScrumMaster'" in fix
 
@@ -352,17 +338,14 @@ def test_every_prompt_carries_the_persons_certifications(router, db, registry, c
 def test_a_demo_run_prints_only_the_persons_own(router, db, certified):
     result = asyncio.run(run_tailor(router, db, profile=certified, profile_id=None, jd=SAMPLE_JD,
                                     model_id="demo-concise"))
-    assert result.status == "ok" and len(result.certifications) == 4
-    assert [(r.name, r.have) for r in result.certifications] == [
-        (AWS.name, True), (CSM.name, True), ("Databricks Certified Data Engineer Professional", False),
-        ("Microsoft Certified: Azure Solutions Architect Expert", False)]
+    assert result.status == "ok" and result.certifications == []  # no rows to tick: every one of theirs is printed
     assert result.resume.certifications == [AWS, CSM] and result.resume.profile == certified
     text = text_of(render_resume_pdf(result.resume, result.style)[0])
     # before Education since the two-page layout (prompt v49)
     assert text.index("CERTIFICATIONS") < text.index("Scrum Alliance") < text.index("EDUCATION")
     assert "Databricks" not in text and "Azure Solutions Architect" not in text
     words = [p.text.strip() for p in Document(io.BytesIO(resume_docx(result.resume, result.style))).paragraphs]
-    assert words[words.index("CERTIFICATIONS") + 1] == f"{AWS.name} · Amazon Web Services\t2023"
+    assert words[words.index("CERTIFICATIONS") + 1] == f"{AWS.name} \u00b7 Amazon Web Services"  # no dates
 
 
 def test_no_certification_no_section(router, db, profile):
@@ -401,9 +384,26 @@ def test_the_prompts_list_the_persons_certifications_and_the_rule():
     assert "<candidate_certifications>\n(none)\n</candidate_certifications>" in tailor_user(SAMPLE_JD, [], "")
 
 
-# ------------------------------------------------------------------ the Tailor page ticks
+# ------------------------------------------------------------------ the Tailor page ticks of a run made before
 def upload(client, text=CERT_RESUME):
     return save_profile(client, text=text)
+
+
+def made_before(client, run_id: int) -> dict:
+    """The run as one made before layout 3 with Settings > Certifications section on saved it: the demo model's picks
+    for its job as rows (the person's own first, then suggestions), the first 3 the person has printed, in the two-page
+    layout (FitStyle.layout 2). Returns the run as the Tailor page gets it."""
+    db = client.app.state.db
+    run = db.get_run(run_id)
+    profile = run.resume.profile
+    picks = [CertificationPick(**chosen)
+             for chosen in demo_certifications(run.jd, [cert.model_dump() for cert in profile.certifications])]
+    run.resume.certifications, run.certifications = validate.resolve_certifications(profile, picks, None,
+                                                                                    PRINTED_CERTIFICATIONS)
+    run.posting_certifications = []
+    run.style = run.style.model_copy(update={"layout": 2})
+    db.update_run(run)
+    return client.get(f"/api/runs/{run_id}").json()
 
 
 def stored_certifications(client, resume_id):
@@ -418,7 +418,7 @@ def ticks(client, run_id, have):
 def test_ticking_prints_it_and_remembers_it_for_the_next_job(client):
     resume_id = upload(client)["id"]
     assert stored_certifications(client, resume_id) == [AWS.name, CSM.name]  # read from the uploaded resume
-    run = tailor(client, profile_id=resume_id).json()
+    run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     assert [(r["name"], r["have"]) for r in run["certifications"]] == [
         (AWS.name, True), (CSM.name, True), ("Databricks Certified Data Engineer Professional", False),
         ("Microsoft Certified: Azure Solutions Architect Expert", False)]
@@ -429,7 +429,7 @@ def test_ticking_prints_it_and_remembers_it_for_the_next_job(client):
     pdf = text_of(client.get(f"/api/runs/{run['run_id']}/resume.pdf").content)
     assert "Databricks Certified Data Engineer Professional" in pdf and "Azure Solutions" not in pdf
     assert stored_certifications(client, resume_id)[-1] == "Databricks Certified Data Engineer Professional"
-    nxt = tailor(client, profile_id=resume_id).json()
+    nxt = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     assert [r["name"] for r in nxt["certifications"] if r["have"]][:3] == [
         AWS.name, CSM.name, "Databricks Certified Data Engineer Professional"]  # remembered: ticked from the start
     # unticking takes it off this resume and off the base resume
@@ -443,8 +443,8 @@ def test_ticking_prints_it_and_remembers_it_for_the_next_job(client):
 
 def test_an_older_runs_rows_never_undo_a_newer_tick(client):
     resume_id = upload(client)["id"]
-    old = tailor(client, profile_id=resume_id).json()
-    new = tailor(client, profile_id=resume_id).json()
+    old = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
+    new = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     assert ticks(client, new["run_id"], [True, True, True, False]).status_code == 200  # Databricks, on the new run
     # on the old run Databricks still shows unticked; ticking Azure there must not drop Databricks
     assert ticks(client, old["run_id"], [True, True, False, True]).status_code == 200
@@ -455,7 +455,8 @@ def test_an_older_runs_rows_never_undo_a_newer_tick(client):
 
 def test_wrong_ticks_are_refused(client, user_client):
     resume_id = upload(client)["id"]
-    run = tailor(client, profile_id=resume_id).json()
+    assert ticks(client, tailor(client, profile_id=resume_id).json()["run_id"], []).status_code == 409  # a new run
+    run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     assert ticks(client, run["run_id"], [True]).status_code == 422
     assert ticks(client, run["run_id"], [True] * 5).status_code == 422
     assert ticks(user_client, run["run_id"], [True] * 4).status_code == 404  # someone else's resume
@@ -474,7 +475,9 @@ def test_wrong_ticks_are_refused(client, user_client):
 
 def test_a_user_sees_the_rows_but_never_the_model(client, user_client):
     upload(user_client)
-    run = tailor(user_client).json()
+    run_id = tailor(user_client).json()["run_id"]
+    made_before(client, run_id)
+    run = user_client.get(f"/api/runs/{run_id}").json()
     assert set(run["certifications"][0]) == {"name", "issuer", "year", "expires", "have", "url"}  # their own data
     assert "served_model" not in run and "cost_usd" not in run and "resume" not in run
     ticked = ticks(user_client, run["run_id"], [False, True, False, False])
@@ -486,7 +489,7 @@ def test_a_tick_keeps_a_cover_letter_written_meanwhile_and_says_when_bullets_wen
     from app import main
 
     resume_id = upload(client)["id"]
-    run = tailor(client, profile_id=resume_id).json()
+    run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     real_refit = main.refit
 
     async def letter_lands_meanwhile(resume, paper, *args):
@@ -505,7 +508,7 @@ def test_unticking_brings_back_the_bullets_a_tick_removed(client, monkeypatch):
     from app import main
 
     resume_id = upload(client)["id"]
-    run = tailor(client, profile_id=resume_id).json()
+    run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     whole = [len(e["bullets"]) for e in run["resume"]["experience"]]
     given, cut = [], []
     real_refit = main.refit
@@ -612,9 +615,8 @@ def test_pasted_certifications_are_printed_without_asking(client):
     assert len(saved.json()["resume"]["profile"]["certifications"]) == 7
     run = tailor(client, profile_id=resume_id).json()
     printed = [c["name"] for c in run["resume"]["certifications"]]
-    # the 3 a resume prints (prompt v49), all their own, with nothing to tick; the 4th row is a suggestion
-    assert len(printed) == 3 and [r["have"] for r in run["certifications"]] == [True, True, True, False]
-    assert set(printed) <= {c.name for c in read_certification_list(TABLE)}  # only the person's own
+    # every one of the 7 (none has expired), in the order pasted, with nothing to tick (Item 17)
+    assert printed == [c.name for c in read_certification_list(TABLE)] and run["certifications"] == []
     # pasting again replaces the list; an empty box clears it
     assert client.put(f"/api/resumes/{resume_id}/certifications", json={"text": "CKAD"}).json()[
         "resume"]["profile"]["certifications"] == [{"name": "CKAD", "issuer": "", "year": "", "expires": "", "url": ""}]
@@ -639,7 +641,7 @@ def test_a_save_from_an_old_page_never_undoes_a_newer_tick(client):
     resume_id = upload(client)["id"]
     shown = [{"name": AWS.name, "issuer": AWS.issuer, "year": AWS.year},
              {"name": CSM.name, "issuer": CSM.issuer, "year": CSM.year}]  # what the Profile page showed
-    run = tailor(client, profile_id=resume_id).json()
+    run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     assert ticks(client, run["run_id"], [True, True, True, False]).status_code == 200  # meanwhile, in a Tailor tab
     stale = client.put(f"/api/resumes/{resume_id}/certifications",
                        json={"text": f"{AWS.name}\n{CSM.name}", "loaded": shown})
