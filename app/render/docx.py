@@ -251,7 +251,10 @@ def _row(doc, left: list[Run], right: str, width: float, size: float, body: floa
     """The left text (in the runs' styles; a run with a link a hyperlink, as a certification's 'Verify') at `size`,
     the dates right-aligned on a tab stop in smaller gray type, and `rest` (a long job line's second part) on a line of
     its own under them. With a `link`, the text on the right is a word for it, an underlined hyperlink in that gray, as
-    on the PDF (Sheet.row): a certification's 'Credential'."""
+    on the PDF (Sheet.row): a certification's 'Credential'. A long left text then wraps in the room left of the word,
+    as on the PDF: a right indent of the word's width and the gap before it keeps that room free, and the word's tab
+    stop stays at the margin, past the indent (as a table of contents keeps its page numbers). Word puts the word
+    beside the text's last line (the PDF beside its first), never past the margin or glued to the text."""
     paragraph = doc.add_paragraph()
     paragraph.paragraph_format.keep_together = True
     paragraph.paragraph_format.tab_stops.add_tab_stop(Pt(width), WD_TAB_ALIGNMENT.RIGHT)
@@ -259,6 +262,7 @@ def _row(doc, left: list[Run], right: str, width: float, size: float, body: floa
         if run.text:
             (_add_link if run.link else _add_run)(paragraph, run, size)
     if right and link:
+        paragraph.paragraph_format.right_indent = Pt(text_width(right, REGULAR, DATE_SIZE * body) + DATE_GAP * body)
         _add_run(paragraph, Run("\t", color=MUTED), DATE_SIZE * body)
         _add_link(paragraph, Run(right, color=MUTED, link=link, underline=True), DATE_SIZE * body)
     elif right:

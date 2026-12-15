@@ -13,11 +13,14 @@ import asyncio
 import io
 import json
 import shutil
+import subprocess
 from datetime import date
+from pathlib import Path
 
 import pdfplumber
 import pytest
 from docx import Document
+from docx.enum.text import WD_TAB_ALIGNMENT
 from docx.oxml.ns import qn
 
 from app import config
@@ -254,9 +257,15 @@ def test_each_line_is_name_and_issuer_with_an_underlined_credential_link_on_the_
     ("Microsoft  AND  linkedin", "Microsoft"),
     ("Microsoft and LinkedIn Learning", "Microsoft"),
     ("LinkedIn & Tailspin Toys", "Tailspin Toys"),
+    ("Microsoft&LinkedIn", "Microsoft"),  # '&' with or without spaces around it
+    ("Microsoft &LinkedIn", "Microsoft"),
+    ("Microsoft& LinkedIn", "Microsoft"),
+    ("LinkedIn Learning&Microsoft", "Microsoft"),
+    ("Northwind & Contoso and LinkedIn", "Northwind & Contoso"),  # an '&' inside the other company's name stays
     ("LinkedIn", "LinkedIn"),
     ("The Linux Foundation", "The Linux Foundation"),
     ("Northwind and Contoso", "Northwind and Contoso"),  # no LinkedIn: as written
+    ("Contoso&Fabrikam", "Contoso&Fabrikam"),
     ("Contoso", "Contoso"),
     ("", ""),
 ])
@@ -309,6 +318,75 @@ def test_the_word_file_prints_the_same_lines_with_credential_as_a_hyperlink():
         assert gone not in texts, gone
 
 
+# a 'Name \u00b7 Issuer' longer than the room left of 'Credential', on Letter and A4: two lines on the PDF
+LONG_LINE = Certification(name="Contoso Certified Machine Learning and Generative AI Solutions Engineer",
+                          issuer="Contoso Academy of Data", url=LINK + "contoso-ml-engineer")
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_the_word_file_keeps_the_room_of_credential_free_as_the_pdf_does(paper):
+    """A long line wraps in the room left of 'Credential' in the Word file too, never into the word or past the
+    margin: the paragraph's right indent is the word's width and the gap before it (the room the PDF keeps, Sheet.row),
+    and the word's right tab stop stays at the margin, past the indent. The text is as before, so the file reads back
+    the same. A line with nothing on the right keeps the whole width."""
+    style = page_fit.design_style(paper)
+    body = style.font_pt
+    resume = written([LONG_LINE, NO_LINK])
+    assert len(section(render_resume_pdf(resume, style)[0])) == 3  # the long one on 2 lines on the PDF
+    data = resume_docx(resume, style)
+    margins = Document(io.BytesIO(data)).sections[0]
+    wrapped, plain = word_rows(data)
+    assert wrapped.text == f"{LONG_LINE.name} \u00b7 {LONG_LINE.issuer}\tCredential"
+    fmt = wrapped.paragraph_format
+    keep = (pdf_module.text_width("Credential", pdf_module.REGULAR, pdf_module.DATE_SIZE * body)
+            + pdf_module.DATE_GAP * body)
+    assert fmt.right_indent is not None and fmt.right_indent.pt == pytest.approx(keep, abs=0.05)
+    (stop,) = fmt.tab_stops
+    assert stop.alignment == WD_TAB_ALIGNMENT.RIGHT
+    width = margins.page_width.pt - margins.left_margin.pt - margins.right_margin.pt
+    assert stop.position.pt == pytest.approx(width, abs=0.1)  # at the margin (each part in whole twips)
+    assert plain.text == WORD_ROWS[3] and plain.paragraph_format.right_indent is None
+
+
+@pytest.mark.skipif(shutil.which("soffice") is None or shutil.which("fc-match") is None,
+                    reason="lays the Word file out with LibreOffice, in the Inter font")
+def test_a_word_processor_puts_credential_beside_the_wrapped_text_inside_the_margin(tmp_path):
+    """The Word file of a long line laid out by a word processor (LibreOffice), on Letter and A4: every letter stays
+    inside the right margin, and 'Credential' is a word of its own at the margin, on the line of the text's end. Before,
+    it was drawn glued to the text and past the margin on A4 ('...Academy of DataCredential'), and alone on a line of
+    its own on Letter."""
+    font = subprocess.run(["fc-match", "Inter"], capture_output=True, text=True, check=False).stdout
+    if not font.startswith("Inter"):
+        pytest.skip("the Inter font is not installed: the word processor would lay the file out in another font")
+    papers = {paper: page_fit.design_style(paper) for paper in ("Letter", "A4")}
+    for paper, style in papers.items():
+        (tmp_path / f"{paper}.docx").write_bytes(resume_docx(written([LONG_LINE]), style))
+    subprocess.run(["soffice", f"-env:UserInstallation={(tmp_path / 'profile').as_uri()}", "--headless",
+                    "--convert-to", "pdf", "--outdir", str(tmp_path),
+                    *(str(tmp_path / f"{paper}.docx") for paper in papers)],
+                   check=True, capture_output=True, timeout=300)
+    problems = []
+    for paper, style in papers.items():
+        with pdfplumber.open(tmp_path / f"{paper}.pdf") as document:
+            page = document.pages[0]
+            edge = page.width - style.margin_in * 72  # the right margin
+            past = max(char["x1"] for char in page.chars) - edge
+            words = page.extract_words()
+        if past > 1.0:
+            problems.append(f"{paper}: text {past:.1f} pt past the right margin")
+        found = [word["text"] for word in words if "Credential" in word["text"]]
+        if found != ["Credential"]:
+            problems.append(f"{paper}: {found}, not the word 'Credential' alone")
+            continue
+        (credential,) = (word for word in words if word["text"] == "Credential")
+        if abs(credential["x1"] - edge) > 1.0:
+            problems.append(f"{paper}: 'Credential' ends {credential['x1'] - edge:.1f} pt from the margin")
+        beside = [word for word in words if word is not credential and abs(word["bottom"] - credential["bottom"]) < 2]
+        if not beside or max(word["x1"] for word in beside) > credential["x0"] - 3:
+            problems.append(f"{paper}: 'Credential' is not beside the end of the text: {[w['text'] for w in beside]}")
+    assert not problems, "\n".join(problems)
+
+
 @pytest.mark.parametrize("kind", ["pdf", "docx"])
 def test_an_upload_of_a_new_resume_reads_credential_as_its_link(kind):
     """The Base-resume reader takes the address behind 'Credential', as behind 'Verify': a new resume uploaded again
@@ -320,6 +398,25 @@ def test_an_upload_of_a_new_resume_reads_credential_as_its_link(kind):
         (AZURE.name, "Microsoft", "", "", AZURE.url), (PROMPTING.name, "LinkedIn", "", "", PROMPTING.url),
         (CKAD.name, "The Linux Foundation", "", "", CKAD.url), (NO_LINK.name, "Contoso", "", "", ""),
         (UNSAFE.name, "Tailspin Toys", "", "", "")]
+
+
+@pytest.mark.parametrize("paper", ["Letter", "A4"])
+def test_the_word_file_of_a_long_line_reads_back_as_one_certification(paper):
+    """The Word file keeps a wrapped line in one paragraph, so an upload of it reads one certification, as saved."""
+    resume, style = written([LONG_LINE, NO_LINK]), page_fit.design_style(paper)
+    read = parse_resume_text(extract_text(resume_docx(resume, style), "resume.docx")).certifications
+    assert [(c.name, c.issuer, c.url) for c in read] == [(LONG_LINE.name, LONG_LINE.issuer, LONG_LINE.url),
+                                                         (NO_LINK.name, NO_LINK.issuer, "")]
+
+
+def test_the_readme_says_a_wrapped_pdf_line_may_read_as_two():
+    """The rules reader reads the PDF's text line by line, so the second line of a wrapped certification may read as
+    one more certification (it has no way to tell). The README's Known limits say so, and what to do."""
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert ("On a resume made here, a very long certification (its name and issuer) can take two lines on the PDF. If "
+            "you upload that PDF again with **Rules only**, the second line may be read as one more certification. So "
+            "check the **Certifications you have passed** box after the upload. The Word file is read correctly."
+            ) in readme
 
 
 # ------------------------------------------------------------------ no switch, and the model never picks
@@ -452,6 +549,21 @@ def test_the_tailor_page_shows_no_ticks_even_for_a_run_made_before(tmp_path):
     assert seen["old"] == seen["new"] == {"ticks": 0, "boxes": 0, "names": 0}
 
 
+# ------------------------------------------------------------------ the Profile page
+def test_a_stale_save_on_the_profile_page_names_only_another_tab(client):
+    """Two Profile tabs: the second one's save is refused, since the list changed after that tab was opened. The
+    message names only the other tab: the Tailor page has no ticks to look for any more."""
+    resume_id = save_profile(client)["id"]
+    url = f"/api/resumes/{resume_id}/certifications"
+    first = client.put(url, json={"text": f"{CKAD.name} | {CKAD.issuer} | 2024", "loaded": []})
+    assert first.status_code == 200, first.text
+    stale = client.put(url, json={"text": f"{NO_LINK.name} | {NO_LINK.issuer} | 2023", "loaded": []})
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "This list was changed in another tab. Reload this page and save again."
+    kept = client.get("/api/resumes").json()["resumes"][0]["profile"]["certifications"]
+    assert [cert["name"] for cert in kept] == [CKAD.name]  # the stale save changed nothing
+
+
 # ------------------------------------------------------------------ the page fit
 EIGHT = [Certification(name=f"Contoso Certified Cloud Engineer, level {i + 1}", issuer="Contoso", year="2024",
                        url=LINK + f"contoso-cloud-{i + 1}") for i in range(8)]
@@ -559,7 +671,9 @@ def test_a_run_saved_before_prints_exactly_what_it_printed(case):
     assert (sheet.pdf.page, drawing(sheet)) == (pages, digest)
     pdf = render_resume_pdf(resume, style)[0]
     assert section(pdf) == lines
-    assert [p.text for p in word_rows(resume_docx(resume, style))] == rows
+    word = word_rows(resume_docx(resume, style))
+    assert [p.text for p in word] == rows
+    assert all(p.paragraph_format.right_indent is None for p in word)  # the whole width, as before
     if layout == 2:  # its dates, its 'Verify', 3 at most
         assert len(lines) == 3 and "Verify" in " ".join(lines) and "Jan 2024 \u2013 Jan 2030" in " ".join(lines)
         assert "Credential" not in " ".join(lines)

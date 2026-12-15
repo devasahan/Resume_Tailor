@@ -184,7 +184,7 @@ class EditRequest(BaseModel):
 
 class CertificationList(BaseModel):
     text: str = Field(max_length=20000)  # one certification per line, as pasted on the Profile page
-    # The list the page showed when it was opened: if it changed since (a tick on the Tailor page), nothing is saved
+    # The list the page showed when it was opened: if it changed since (another tab), nothing is saved
     loaded: list[Certification] | None = Field(default=None, max_length=500)
 
 
@@ -1534,8 +1534,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         try:
             changed = db.change_profile(profile_id, user_id=user.id, change=replace)
         except StaleList:
-            raise HTTPException(409, "This list was changed in another tab (a tick on the Tailor page). Reload this "
-                                     "page and save again.") from None
+            raise HTTPException(409, "This list was changed in another tab. Reload this page and save again.") from None
         if changed is None:
             raise HTTPException(404, "Resume not found.")
         entry = db.profile_entry(profile_id, user_id=user.id)

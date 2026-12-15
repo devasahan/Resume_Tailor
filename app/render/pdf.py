@@ -1039,18 +1039,20 @@ def education_runs(edu: Education, layout: int = 0) -> list[Run]:
     return [Run(edu.school, weight=SEMIBOLD, color=INK)]
 
 
-# An issuer that joins LinkedIn (or LinkedIn Learning) and one other company with 'and' or '&', in either order
-_WITH_LINKEDIN = re.compile(r"(?P<before>.+?)\s+(?:and|&)\s+linkedin(?:\s+learning)?|linkedin(?:\s+learning)?\s+"
-                            r"(?:and|&)\s+(?P<after>.+)", re.IGNORECASE)
+# An issuer that joins LinkedIn (or LinkedIn Learning) and one other company with 'and' or '&', in either order: 'and'
+# only as a word of its own (the letters inside a name, as in 'Highland', never split it), '&' with or without spaces
+_WITH_LINKEDIN = re.compile(r"(?P<before>.+?)(?:\s+and\s+|\s*&\s*)linkedin(?:\s+learning)?|linkedin(?:\s+learning)?"
+                            r"(?:\s+and\s+|\s*&\s*)(?P<after>.+)", re.IGNORECASE)
 _LINKEDIN_LEARNING = re.compile(r"linkedin\s+learning", re.IGNORECASE)
 
 
 def printed_issuer(issuer: str) -> str:
     """The issuer as a certification's line prints it since layout 3: only the company that issues it, as the owner's
     own resume shows it. 'LinkedIn Learning' prints as 'LinkedIn'; an issuer that joins LinkedIn and one other company
-    ('Microsoft and LinkedIn', 'Microsoft & LinkedIn', 'LinkedIn and Microsoft') prints as that other company
-    ('Microsoft', the owner's choice), as written; every other issuer prints as written. Any letter case and extra
-    spaces. Only what is printed changes: the text saved on the Profile page, and in the run, stays as it is."""
+    ('Microsoft and LinkedIn', 'Microsoft & LinkedIn', 'Microsoft&LinkedIn', 'LinkedIn and Microsoft') prints as that
+    other company ('Microsoft', the owner's choice), as written; every other issuer prints as written. Any letter case
+    and extra spaces. Only what is printed changes: the text saved on the Profile page, and in the run, stays as it
+    is."""
     plain = " ".join(issuer.split())
     if _LINKEDIN_LEARNING.fullmatch(plain):
         return LINKEDIN_WORD

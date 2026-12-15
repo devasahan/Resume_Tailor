@@ -167,7 +167,8 @@ def test_the_profile_page_says_every_one_is_printed(client, user_client):
 def test_the_readme_says_what_the_pages_say():
     """README says what the Profile page says (Item 17): every certification saved that has not expired is printed on
     each new resume, before Education, with an underlined Credential; no switch in Settings, no ticks on the Tailor
-    page; a resume made before keeps its own section."""
+    page; a resume made before keeps exactly what it printed (none with the switch off, else up to 3, or up to 4 before
+    the two-page layout, with their dates, and 'Verify' only for a link), not 'the 3 (or 4)' for every one."""
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     assert ("Every certification saved here that has not expired is printed on each new resume, in this order, before "
             "Education. There is nothing to switch on and nothing to tick.") in readme  # step 1, the Profile page
@@ -178,9 +179,9 @@ def test_the_readme_says_what_the_pages_say():
             "where dates used to be.") in readme
     assert ("The issuer shows only the company: \"LinkedIn Learning\" shows as \"LinkedIn\", and \"Microsoft and "
             "LinkedIn\" as \"Microsoft\". Your saved text does not change.") in readme
-    assert ("A resume made before keeps its own section: its dates, its underlined **Verify**, and the 3 (or 4) it "
-            "printed.") in readme
-    for gone in ("Settings > Certifications section", "**Certifications section**", "I have it", "Only ticked ones"):
+    assert "A resume made before keeps exactly what it printed, with its dates and any underlined **Verify**." in readme
+    for gone in ("Settings > Certifications section", "**Certifications section**", "I have it", "Only ticked ones",
+                 "the 3 (or 4) it printed"):
         assert gone not in readme, gone
 
 
