@@ -15,6 +15,7 @@ import asyncio
 import io
 import math
 import re
+from pathlib import Path
 
 import pytest
 from pypdf import PdfReader
@@ -140,8 +141,9 @@ def test_the_measure_finds_each_text_that_ends_short(paper, jobs):
 
 @pytest.mark.parametrize("paper", PAPERS)
 def test_the_counts_say_how_many_words_to_add_or_cut(paper):
-    """Words to add bring the last line to about 90% of its width, and words to cut end the text one line sooner, both
-    from the text's own average word width; a one-line text has nothing to cut."""
+    """Words to add bring the last line to about 90% of its width, from the text's own average word width; words to
+    cut end the text one line sooner: as many as the last line is wide in that average word, and never fewer than the
+    words it holds. A one-line text has nothing to cut."""
     resume = hand_built()
     endings = {(e.company_index, e.index): e for e in rules.text_endings(resume, paper)}
     assert rules.FILL_AIM == 0.9
@@ -153,14 +155,27 @@ def test_the_counts_say_how_many_words_to_add_or_cut(paper):
         ending = endings[key]
         assert ending.lines == tuple(lines)
         assert ending.add == math.ceil((rules.FILL_AIM * width - last) / average)
-        assert ending.cut == (math.ceil(last / average) if len(lines) > 1 else 0)
+        assert ending.cut == (max(math.ceil(last / average), len(lines[-1].split())) if len(lines) > 1 else 0)
     assert endings[(0, 0)].add > 0 and endings[(0, 0)].cut > 0 and endings[(0, 2)].cut == 0
-    # words of the text's own average width: as many as the short second line is wide, and the words that fill it
+    # words of the text's own average width: at least as many as the short second line is wide, and the words that
+    # fill it
     two = endings[(0, 0)]
     lines, width, size = wrapped(SHORT_TWO, paper)
     average = text_width(SHORT_TWO, REGULAR, size) / len(SHORT_TWO.split())
-    assert (two.cut - 1) * average < text_width(lines[-1], REGULAR, size) <= two.cut * average
+    assert text_width(lines[-1], REGULAR, size) <= two.cut * average and two.cut >= len(lines[-1].split())
     assert (two.fill * width + two.add * average) / width >= rules.FILL_AIM
+
+
+@pytest.mark.parametrize("paper", PAPERS)
+def test_cutting_the_counted_words_ends_the_text_a_line_sooner(paper):
+    """Cutting the words the count gives from the end ends the text one line sooner: a last line of short words ('41 to
+    6 a week.') holds more words than its width in the text's average word, so on A4 cutting only those left '41 to'
+    alone on the summary's third line."""
+    for text, bullet in ((SHORT_SUMMARY, False), (SHORT_TWO, True), (FULL_TWO, True), (LONG_TWO, True)):
+        ending = rules.text_ending(text, paper, bullet)
+        assert len(ending.lines) > 1 and ending.cut >= len(ending.lines[-1].split())
+        after = rules.text_ending(" ".join(text.split()[:-ending.cut]), paper, bullet)
+        assert len(after.lines) == len(ending.lines) - 1, (paper, ending.cut, after.lines[-1])
 
 
 def pdf_lines(pdf: bytes) -> list[str]:
@@ -263,8 +278,103 @@ def test_the_rewrite_lines_name_each_kind_of_text():
         f"Northwind Labs bullet [2] ends its first line at {round(one.fill * 100)}% of the line: add about {one.add} "
         "words (more of the how or the result) so it fills the line.")
     assert tailor.short_ending_fix(summary, resume) == (
-        f"The summary ends its third line at {round(summary.fill * 100)}% of the line: add about {summary.add} words "
-        f"or cut about {summary.cut} so it ends on two lines, keeping its 3 sentences and 4 lines at most.")
+        f"The summary ends its third line at {round(summary.fill * 100)}% of the line: add about {summary.add} words, "
+        "keeping its 3 sentences and 4 lines at most.")
+
+
+@pytest.mark.parametrize("paper", PAPERS)
+def test_a_short_three_line_summary_is_never_told_to_end_on_two_lines(paper):
+    """A summary that ends its third line short has 2 lines and a part of a third: cut to two lines it would have about
+    35 words, under the SUMMARY rule's 45 and thin (validate.MIN_SUMMARY_WORDS). It is told to add words, which keeps it
+    within 60."""
+    resume = hand_built()
+    ending = next(e for e in rules.text_endings(resume, paper) if e.company_index is None)
+    assert len(ending.lines) == 3 and ending.fill < rules.FULL_LINE
+    line = tailor.short_ending_fix(ending, resume)
+    assert "two lines" not in line and "cut" not in line, line
+    assert f"add about {ending.add} words" in line
+    assert validate.word_count(SHORT_SUMMARY) + ending.add <= validate.SUMMARY_WORDS[1]
+
+
+# 60 words, the most the SUMMARY rule allows, on 4 lines with a short last line on both papers: four full lines would
+# need about 65 words
+LONG_SUMMARY = ("Senior Backend Engineer with 9+ years of experience building order, billing and refund APIs for "
+                "retail companies (PCI DSS). Built Go and PostgreSQL services on AWS in production, cutting checkout "
+                "errors from 52 to 9 a week and refund time from 6 days to 2. Rolled out contract tests to 14 partner "
+                "teams, ending manual release checks and late fixes.")
+TWO_LINE_SUMMARY = ("Senior Backend Engineer with 9+ years of experience building order APIs. Built Go services on "
+                    "AWS, cutting failed syncs from 41 to 6.")
+
+
+@pytest.mark.parametrize("paper", PAPERS)
+def test_the_summary_advice_keeps_it_within_its_words_on_three_full_lines(paper):
+    """The summary keeps its 45-60 words and ends on three full lines: a 60-word summary that ends its fourth line
+    short is told to cut words so it ends on three lines (never to add: more than 60 words would break the rule), and a
+    summary of two lines to end on three full lines (the words that fill its second line would leave it thin)."""
+    fewest, most = validate.SUMMARY_WORDS
+    long_one = hand_built(summary=LONG_SUMMARY)
+    ending = next(e for e in rules.text_endings(long_one, paper) if e.company_index is None)
+    assert validate.word_count(LONG_SUMMARY) == most and len(ending.lines) == 4 and ending.fill < rules.FULL_LINE
+    assert tailor.short_ending_fix(ending, long_one) == (
+        f"The summary ends its fourth line at {round(ending.fill * 100)}% of the line: cut about {ending.cut} so it "
+        "ends on three lines, keeping its 3 sentences and 4 lines at most.")
+    assert most - ending.cut >= fewest
+    short_one = hand_built(summary=TWO_LINE_SUMMARY)
+    ending = next(e for e in rules.text_endings(short_one, paper) if e.company_index is None)
+    assert len(ending.lines) == 2 and ending.fill < rules.FULL_LINE
+    assert tailor.short_ending_fix(ending, short_one) == (
+        f"The summary ends its second line at {round(ending.fill * 100)}% of the line: rewrite it so it ends on three "
+        "full lines, keeping its 3 sentences and 4 lines at most.")
+
+
+def test_a_promotion_at_the_same_employer_names_each_bullet_as_the_draft_numbers_it():
+    """Two entries at Northwind Labs (a promotion): the draft numbers each entry's bullets from 0 under its
+    company_index (draft_text), so the line names the entry by it; 'Northwind Labs bullet [0]' would also name the
+    other entry's full first bullet."""
+    resume = hand_built(2)
+    resume.profile.companies[1] = Company(name="Northwind Labs", start="Jun 2019", end="Feb 2022", mode="Remote")
+    resume.experience[0].bullets = [FULL_TWO]
+    resume.experience[1].bullets = [SHORT_ONE]
+    ending = next(e for e in rules.short_endings(resume, "Letter") if e.company_index is not None)
+    assert (ending.company_index, ending.index) == (1, 0)
+    assert f"company_index 1 (Northwind Labs): Engineer\n[0] {SHORT_ONE}" in tailor.draft_text(resume)
+    assert tailor.short_ending_fix(ending, resume).startswith(
+        "company_index 1 (Northwind Labs) bullet [0] ends its first line at "), tailor.short_ending_fix(ending, resume)
+
+
+def short_part(revision: str) -> tuple[str, str]:
+    """(the rewrite pass's line for the texts that end short, what follows it) in a revision prompt."""
+    part = revision.split("These texts end on a short last line, which looks unfinished: ", 1)[1]
+    head, _end, rest = part.partition("the must-have phrases it shows.")
+    return head, rest
+
+
+def test_plan_b_lines_for_short_endings_keep_to_the_original_bullets(router, registry, db):
+    """Plan B builds each job's bullets from its own original bullets: the line for texts that end short says to say
+    only what they support, as the weak-bullet and thin lines do. An older job whose own short bullets are kept as
+    written is named too (every printed bullet ends near the end of its line). Plan A's line has no such limit."""
+    from .test_plan_b import JD as PLAN_B_POST
+    from .test_plan_b import career
+
+    profile = career(6)
+
+    def own_words(data: dict) -> None:  # the older jobs keep the person's own bullets, as written
+        for exp in data["sections"]["experience"]:
+            if exp["company_index"] >= validate.PLAN_B_TAILORED_JOBS:
+                own = profile.companies[exp["company_index"]].bullets
+                exp["bullets"] = [own[n] if n < len(own) else bullet for n, bullet in enumerate(exp["bullets"])]
+
+    db.set_settings({"resume_time_limit_s": 0})
+    client = demo(router, registry, own_words)
+    result = asyncio.run(tailor.run_tailor(router, db, profile=profile, profile_id=None, jd=PLAN_B_POST,
+                                           model_id="demo-concise", save=False, plan="B"))
+    assert result.status == "ok" and "tailor_revision" in client.kinds(), result.error
+    head, rest = short_part(client.revision())
+    assert any(f"{name} bullet [" in head for name in ("Contoso", "Fabrikam", "Tailspin Toys")), head
+    assert rest.startswith(" Say only what that job's original bullets support."), rest[:200]
+    plan_a = demo(router, registry, short_draft(3, False))
+    assert run(router, registry).status == "ok" and "tailor_revision" in plan_a.kinds()
+    assert "original bullets" not in short_part(plan_a.revision())[1][:120]
 
 
 @pytest.mark.parametrize(("bullets", "summary"), [(0, True), (3, False)], ids=["the summary", "3 bullets"])
@@ -325,22 +435,83 @@ def test_the_version_is_v56_and_gates_the_new_rules():
 
 
 def targets(paper: str) -> dict[str, str]:
+    """The line targets the prompts give: each range's last line from FULL_LINE to LINE_TOP of a line, the summary on
+    three full lines."""
     bullet, summary = rules.line_chars(paper)
-    near = math.ceil(rules.FULL_LINE * bullet)
-    last = math.ceil(rules.FULL_LINE * summary)
-    return {"bullet": str(bullet), "one": f"{near}-{bullet}", "two": f"{bullet + near}-{2 * bullet}",
-            "summary": str(summary), "three": f"{2 * summary + last}-{3 * summary}",
-            "four": f"{3 * summary + last}-{4 * summary}"}
+    near, top = math.ceil(rules.FULL_LINE * bullet), math.floor(rules.LINE_TOP * bullet)
+    last, end = math.ceil(rules.FULL_LINE * summary), math.floor(rules.LINE_TOP * summary)
+    return {"bullet": str(bullet), "one": f"{near}-{top}", "two": f"{bullet + near}-{bullet + top}",
+            "summary": str(summary), "three": f"{2 * summary + last}-{2 * summary + end}"}
 
 
-def test_the_line_targets_come_from_measured_widths():
+def test_the_line_targets_come_from_the_lines_the_renderer_wraps():
+    """A line breaks between words, so it holds a little less than its width over the average letter: a line holds the
+    characters of a full line, with the space it breaks at, as the renderer wraps LINE_SAMPLE (its full lines'
+    average), and each range ends at LINE_TOP of a line."""
     letter, a4 = rules.line_chars("Letter"), rules.line_chars("A4")
     assert 90 <= letter[0] <= 115 and 90 <= letter[1] <= 120
     assert a4[0] < letter[0] and a4[1] < letter[1]  # A4 is narrower
     assert letter[0] < letter[1]  # a bullet's text starts after its marker
+    assert rules.LINE_TOP == 0.93
     sheet = pdf_module._resume_page(design_style("Letter"))
     average = text_width(rules.LINE_SAMPLE, REGULAR, sheet.size) / len(rules.LINE_SAMPLE)
-    assert letter == (int((sheet.width - sheet.text_x) / average), int(sheet.width / average))
+    for width, chars in ((sheet.width - sheet.text_x, letter[0]), (sheet.width, letter[1])):
+        full = ["".join(piece.text for piece in line)
+                for line in wrap_runs([Run(" ".join([rules.LINE_SAMPLE] * 6))], width, sheet.size)][:-1]
+        assert chars == round(sum(len(line) + 1 for line in full) / len(full))
+        assert chars < width / average
+
+
+# Bullets as long as the first v56 prompt's top of the one-line range (103 characters on Letter, 100 on A4): each
+# printed a second line holding one word
+TOP_TEXTS = (
+    "Implemented the order export jobs in Python and SQL, so finance closed each month without manual fixes.",
+    "Moved the media services to AWS with autoscaling, so weekend tournaments no longer slowed uploads.",
+    "Led a team of 4 engineers through the move to Kubernetes, cutting deploy time from 40 to 12 minutes.",
+    "Moved order events to Kafka on AWS, so refunds posted within 2 minutes instead of the next morning.",
+)
+
+
+def longest(text: str, most: int) -> str:
+    """The longest run of the text's words, said again as often as needed, that ends with a full stop within `most`
+    characters."""
+    words = " ".join([text.rstrip(".")] * 4).split()
+    count = max(n for n in range(1, len(words) + 1) if len(" ".join(words[:n])) < most)
+    return " ".join(words[:count]).rstrip(",") + "."
+
+
+@pytest.mark.parametrize("paper", PAPERS)
+def test_a_text_at_the_top_of_a_range_keeps_its_lines(paper):
+    """A text as long as a line's width over the average letter runs onto one more line ('... without manual' /
+    'fixes.'), so each range the prompt gives ends below what a wrapped line holds: usual bullets as long as the top of
+    the one-line range stay on one line, as long as the top of the two-line range on two, and summaries as long as the
+    top of their range on three."""
+    numbers = prompts.line_targets(paper)
+    for key, count, bullet, texts in (("bullet_one", 1, True, TOP_TEXTS), ("bullet_two", 2, True, TOP_TEXTS),
+                                      ("summary_three", 3, False, (SHORT_SUMMARY, PLATFORM_SUMMARY, LONG_SUMMARY))):
+        high = int(numbers[key].split("-")[1])
+        for text in texts:
+            top = longest(text, high)
+            assert high - 15 < len(top) <= high
+            assert len(rules.text_ending(top, paper, bullet).lines) == count, (paper, key, len(top), top)
+
+
+@pytest.mark.parametrize("paper", PAPERS)
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_summary_aims_for_three_full_lines_that_hold_its_words(paper, plan):
+    """Four full lines need about 65 usual words, over the 60 the SUMMARY rule allows: the prompts give the summary's
+    three full lines alone, whose characters hold 45-60 usual words (a word and its space as LINE_SAMPLE's), and no
+    four-line range."""
+    numbers = prompts.line_targets(paper)
+    assert set(numbers) == {"bullet_line", "bullet_one", "bullet_two", "summary_line", "summary_three"}
+    per_word = (len(rules.LINE_SAMPLE) + 1) / validate.word_count(rules.LINE_SAMPLE)
+    low, high = map(int, numbers["summary_three"].split("-"))
+    most = validate.SUMMARY_WORDS[1]
+    assert validate.MIN_SUMMARY_WORDS < low / per_word and high / per_word < most
+    line = int(numbers["summary_line"])
+    assert (3 * line + math.ceil(rules.FULL_LINE * line)) / per_word > most  # four full lines
+    summary = section(prompts.tailor_system("estimate", plan=plan, paper=paper), "SUMMARY")
+    assert "(four lines)" not in summary and "(three lines)" not in summary
 
 
 @pytest.mark.parametrize("paper", PAPERS)
@@ -356,9 +527,8 @@ def test_the_bullets_and_summary_rules_give_the_line_targets(paper, plan, metric
         "full, never a few words alone on it. It is built as: strong verb + WHAT, specifically") in bullet_rule(text)
     summary = section(text, "SUMMARY")
     assert (f"A summary line holds about {numbers['summary']} characters with spaces on this resume's paper: keep the "
-            f"3 sentences and 4 lines at most, about {numbers['three']} characters (three lines) or {numbers['four']} "
-            "(four lines), so the last line is nearly full (at least about 70% of a line), never a few words alone on "
-            "it.") in summary
+            f"3 sentences on three full lines, about {numbers['three']} characters, so the last line is nearly full "
+            "(at least about 70% of a line), never a few words alone on it.") in summary
     assert "does not fill one or two full lines (its last line at least about 70% full)" in text  # step 4
     assert "15-22" not in text and "15 or over 22" not in text and "{{" not in text
     assert "lengths differ within the range" not in text
@@ -374,9 +544,8 @@ def test_the_fix_round_gives_the_same_line_targets(paper, plan):
                                problems="P", plan_mode=plan, paper=paper)
     assert ("each bullet fills one full line or two full lines, never three (a bullet line holds about "
             f"{numbers['bullet']} characters with spaces: about {numbers['one']} characters, or {numbers['two']}), and "
-            "the summary keeps its 3 sentences and 4 lines at most with its last line nearly full (a summary line "
-            f"holds about {numbers['summary']} characters: about {numbers['three']} characters, or "
-            f"{numbers['four']});") in text
+            "the summary keeps its 3 sentences on three full lines, its last line nearly full (a summary line holds "
+            f"about {numbers['summary']} characters: about {numbers['three']} characters in all);") in text
     assert ("- specialties: the complete new list (6 short areas, the most important first), or [] to keep the "
             "draft's.") in text
     assert "(4 short areas)" not in text and "15-22" not in text and "{{" not in text
@@ -435,6 +604,41 @@ def test_the_summary_gives_the_years_in_the_titles_field(plan):
         "only when that field started later in the career, that job did the field's work from its start and every "
         "later job did too, and the figure is at least the years the job post asks for; otherwise state no years in "
         "that field.")
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_a_field_held_since_the_first_job_still_says_now_before_a_newer_area(plan):
+    """A career in AI since its first job and a post for LLM agents: the field did not start later, so the 'Years
+    since' line gives no figure for it, but the post's narrower area did (LLM work only from 2023): "now" introduces
+    that area, so '12+ years of experience building LLM agents' never claims 12 years of LLM work. The fix round says
+    so where it points to the SUMMARY rule, and the README in plain words."""
+    first = next(line for line in section(prompts.tailor_system("estimate", plan=plan), "SUMMARY").splitlines()
+                 if line.startswith("(1) "))
+    phrase = ('when the field started at the first job but the JD\'s narrower area started later (LLM work only from '
+              '2023), "now" introduces that area after the phrase in the same way ("12+ years of experience building '
+              'production AI systems, now building LLM agents"), so the total years never read as years in it;')
+    assert phrase in first
+    assert (first.index("a figure the line does not give is never written;") < first.index(phrase)
+            < first.index("then the settings that match the JD"))
+    analysis = JDAnalysis(target_role="Senior AI Engineer", seniority="Senior", domain="Fintech",
+                          must_have_skills=["LLM agents"], nice_to_have_skills=[], keywords=["LLM agents"])
+    revision = prompts.revise_user(AI_POST, ai_profile().companies, "", "", analysis=analysis, plan=[], draft="D",
+                                   problems="P", plan_mode=plan)
+    assert ("with the years in the title's field only as the SUMMARY rule allows, and \"now\" before newer work such "
+            "as LLM agents, so the total years never read as years in it;") in revision
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert 'When your field goes back to your first job, "now" still names newer work, such as LLM agents.' in readme
+
+
+def test_the_readme_says_what_the_rewrite_pass_does_with_short_endings():
+    """1 or 2 bullets that end short ask for no rewrite pass on their own, and keep the time limit with other polish
+    (test_one_short_bullet_alone_asks_for_no_rewrite): the README never says the pass fixes every short ending."""
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert "the rewrite pass fixes any that end with a short last line" not in readme
+    assert ("Each bullet fills one full line or two full lines, and the last line of the summary is nearly full: the "
+            "app measures them as the PDF prints them, and the rewrite pass names each one that ends with a short last "
+            "line. It always runs when the summary or 3 or more bullets end short. 1 or 2 short bullets are named only "
+            "along with other fixes.") in readme
 
 
 # ------------------------------------------------------------------ 2. the line under the name is filled
@@ -543,6 +747,60 @@ def test_the_width_rule_still_leaves_off_the_last_ones_that_do_not_fit(paper):
     assert shown.startswith("Senior AI Platform Engineer | Retrieval and Ranking Systems | ")
 
 
+# Terms a post's analysis may list that are no area: the people the engineer works with and the practices step 1 adds
+# to the must-haves, a soft must-have, a phrase every post uses, a spoken language, a degree or the way of work
+NOT_AREAS = ["QA", "stakeholders", "customers", "PMs", "security teams", "clinicians", "documentation",
+             "technical tradeoffs", "production systems", "software development", "best practices", "German",
+             "English", "bachelor's degree", "remote", "on-call", "hiring"]
+
+
+@pytest.mark.parametrize("term", NOT_AREAS)
+def test_the_fill_never_puts_people_practices_or_soft_skills_on_the_line(term):
+    """The summary and a bullet show every must-have (ATS WORDING), the people and practices step 1 adds among them
+    ('QA', 'stakeholders', 'documentation'), and a soft one ('technical tradeoffs'): none of these is a skill area, a
+    platform or the job's own industry (SPECIALTIES), so none fills the line under the name."""
+    resume = platform_resume([])
+    resume.experience[0].bullets[1] = ("Moved the feature store onto PostgreSQL with gRPC endpoints, covering "
+                                       f"{term}, so model serving stayed under 80 ms.")
+    resume.summary += f" Worked across {term} for the platform."
+    analysis = POST.model_copy(update={"must_have_skills": [term], "keywords": []})
+    assert rules.fill_specialties(resume, analysis, CERTIFICATION, "", None, domain=POST.domain) == []
+    assert resume.specialties == []
+
+
+@pytest.mark.parametrize(("term", "written", "printed"), [
+    ("postgresql", "postgresql", "PostgreSQL"), ("typescript", "typescript", "TypeScript"),
+    ("node.js", "node.js", "Node.js"), ("python", "Python", "Python"), ("kubernetes", "Kubernetes", "Kubernetes"),
+    ("pytest", "pytest", "pytest")])
+def test_a_tool_the_post_writes_in_small_letters_fills_as_the_bullets_print_it(term, written, printed):
+    """A post that writes its tools in small letters ('postgresql, typescript, node.js'): the analysis keeps its
+    spelling (step 1), the bullets print each one's own name (official_names, or as the model writes it: 'Python'), and
+    the line under the name prints it the same way; a tool its maker writes in small letters stays so ('pytest')."""
+    resume = platform_resume([])
+    resume.experience[0].bullets[0] = (f"Built the {written} services behind the support assistant, cutting answer "
+                                       "times from 9 to 4 seconds.")
+    analysis = POST.model_copy(update={"must_have_skills": [term], "keywords": []})
+    post = f"Senior AI Platform Engineer. Must have: {term}."
+    rules.official_names(resume, analysis, post)
+    assert f"Built the {printed} services" in resume.experience[0].bullets[0]
+    rules.fill_specialties(resume, analysis, CERTIFICATION, "", None, domain=POST.domain, post=post)
+    assert resume.specialties == [printed]
+
+
+@pytest.mark.parametrize("term", ["Pinecone", "Fivetran", "Dagster", "Weaviate"])
+def test_a_tool_only_the_summary_names_never_fills_the_line(term):
+    """A tool the app does not know by name, written as its maker writes it ('Pinecone'), fills the line only when a
+    bullet shows it, as a tool the app knows does (SPECIALTIES: never a tool no bullet shows)."""
+    analysis = POST.model_copy(update={"must_have_skills": [term], "keywords": []})
+    resume = platform_resume([])
+    resume.summary += f" Moved the search index to {term}."
+    rules.fill_specialties(resume, analysis, CERTIFICATION, "", None, domain=POST.domain)
+    assert resume.specialties == []
+    resume.experience[0].bullets[1] = f"Moved the search index to {term}, so model serving stayed under 80 ms."
+    rules.fill_specialties(resume, analysis, CERTIFICATION, "", None, domain=POST.domain)
+    assert resume.specialties == [term]
+
+
 KEEP_ALL = {"headline": "", "specialties": [], "summary": "", "titles": [], "bullets": [], "skill_changes": []}
 
 
@@ -562,17 +820,53 @@ def test_a_run_fills_the_line_and_notes_what_it_added(router, registry, db):
 
 
 # ------------------------------------------------------------------ the demo writes full lines
+@pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
 @pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
 @pytest.mark.parametrize("paper", PAPERS)
 @pytest.mark.parametrize("plan", ["A", "B"])
 def test_a_demo_runs_bullets_and_summary_all_end_at_least_70_percent_full(router, registry, db, plan, paper,
-                                                                          metrics):
+                                                                          metrics, model):
+    """Both demo models, both plans and both metrics modes, on both papers: the detailed demo's long bullets too, the
+    ones its summary quotes among them."""
     db.set_settings({"paper_size": paper, "metrics_mode": metrics})
-    result = run(router, registry, plan=plan)
+    result = run(router, registry, model=model, plan=plan)
     assert result.status == "ok", result.error
     endings = rules.text_endings(result.resume, paper, result.style)
     assert [(e.company_index, e.index, round(e.fill, 2)) for e in endings if e.fill < rules.FULL_LINE] == []
     assert all(len(e.lines) <= rules.MAX_BULLET_LINES for e in endings[1:]) and len(endings[0].lines) <= 4
+
+
+# Words that say who a change served or where it ran ('for every team', 'across production environments')
+WHO_OR_WHERE = re.compile(r"\b(?:for|across|every|teams?|customers?|users?|support|operations|finance|analytics"
+                          r"|products?|platforms?|environments?|company|desk|shift)\b", re.IGNORECASE)
+
+
+def test_the_demos_line_filling_words_say_when_never_who_or_where():
+    """The demo fills a short last line with a few words about when the change came or how long it held ('once the
+    change shipped', 'since then'), never with who it served or where it ran: in Plan B that is work the person's own
+    bullets do not give, and the SUMMARY rule leaves such a vague tail out. No figure either."""
+    assert fake_client.FULL_TAILS and not [tail for tail in fake_client.FULL_TAILS if WHO_OR_WHERE.search(tail)]
+    assert not [tail for tail in fake_client.FULL_TAILS if re.search(r"\d", tail)]
+
+
+def test_a_plan_b_demo_run_adds_no_scope_its_own_bullets_do_not_give(router, registry, db):
+    """6 jobs in Plan B, under 'No figures': each older job's bullet that keeps the person's own words keeps them as
+    written, and what fills its line after them says no one it served and nowhere it ran."""
+    from .test_stronger_summary import DATA_POST
+    from .test_stronger_summary import taylor as six_jobs
+
+    db.set_settings({"metrics_mode": "hints_only"})
+    profile = six_jobs(6)
+    result = asyncio.run(tailor.run_tailor(router, db, profile=profile, profile_id=None, jd=DATA_POST,
+                                           model_id="demo-concise", save=False, plan="B"))
+    assert result.status == "ok", result.error
+    kept = []
+    for exp in result.resume.experience[validate.PLAN_B_TAILORED_JOBS:]:
+        for own in profile.companies[exp.company_index].bullets:
+            words = own.rstrip(".")
+            kept += [bullet[len(words):] for bullet in exp.bullets if bullet.startswith(words)]
+    assert len(kept) >= 3
+    assert not [added for added in kept if WHO_OR_WHERE.search(added)], kept
 
 
 @pytest.mark.parametrize("plan", ["A", "B"])
@@ -667,6 +961,47 @@ def test_the_rules_field_years_opening_passes_the_apps_checks():
     years = rf"'{field[:-6]}'|'{total[:-6]}'"  # the bullets' figures are estimates here: the years are the facts'
     assert not [flag for flag in flags if flag.level == "verify" and re.search(years, flag.reason)]
     assert [flag.level for flag in flags if flag.level == "info"] == ["info"]  # the field figure, to confirm
+    assert validate.figure_style_problems(resume, f"\n{known}") == []
+
+
+# A career in AI from its first job: the field did not start later, but an LLM-agents post's narrower area did
+ALL_AI_JOBS = [("Northwind Labs", "Senior AI Engineer", "Mar 2023", "Present"),
+               ("Bluefin Commerce", "Senior Machine Learning Engineer", "Jun 2019", "Feb 2023"),
+               ("Contoso", "Machine Learning Engineer", "Jun 2014", "May 2019")]
+
+
+def test_the_rules_now_opening_for_a_field_held_since_the_first_job_passes_the_apps_checks():
+    """The prompt's case for a career in AI from its first job: the total years, what the candidate builds, then "now"
+    and the newer area. The checks read it as they read any opening, and mark no years."""
+    profile = Profile(name="Taylor Quinn", contact=Contact(email="taylor@example.com", phone="(555) 010-2030"),
+                      companies=[Company(name=name, job_title=title, start=start, end=end, mode="Remote")
+                                 for name, title, start, end in ALL_AI_JOBS],
+                      education=[Education(school="Tailspin University", degree="B.S.", end="2014")])
+    known = facts.candidate_facts(profile)
+    total = facts.years_phrase(facts.experience_months(profile.companies))
+    summary = (f"Senior AI Engineer with {total} of experience building production AI systems, now building LLM agents "
+               "for fintech companies. Built LLM agents and RAG search in Python with LangGraph on AWS, cutting answer "
+               "times from 9 to 4 seconds. Moved the retrieval index to PostgreSQL for 14 product teams.")
+    analysis = JDAnalysis(target_role="Senior AI Engineer", general_role="AI Engineer", seniority="Senior",
+                          domain="Fintech", must_have_skills=["Python", "LangGraph", "PostgreSQL", "AWS", "RAG"],
+                          nice_to_have_skills=[], keywords=["Python", "LangGraph", "PostgreSQL", "AWS", "RAG"])
+    bullets = [[("Built LLM agents and RAG search in Python with LangGraph on AWS, cutting answer times from 9 to 4 "
+                 "seconds for the support team.")],
+               ["Moved the retrieval index to PostgreSQL for 14 product teams, so every answer cited its source page."],
+               ["Trained the fraud models in Python, cutting chargebacks from 1.4% to 0.8% across 312 stores."]]
+    resume = Resume(profile=profile, headline="Senior AI Engineer", summary=summary,
+                    skills=[SkillGroup(category="Languages", skills=["Python", "SQL"])],
+                    experience=[ResumeExperience(company_index=i, job_title=title, bullets=own)
+                                for i, ((_name, title, _start, _end), own) in enumerate(zip(ALL_AI_JOBS, bullets))])
+    assert 45 <= validate.word_count(summary) <= 60
+    assert rules.summary_strength(resume, analysis) is None and rules.summary_skill_list(resume) == []
+    for fix in (validate.same_title, lambda r: validate.same_headline(r, r.headline), rules.summary_tense):
+        fixed = resume.model_copy(deep=True)
+        fix(fixed)
+        assert fixed.summary == summary
+    flags = [flag for flag in validate.claim_flags(resume, AI_POST, f"\n{known}", plan="B")
+             if flag.section == "summary"]
+    assert not [flag for flag in flags if re.search(rf"'{total[:-6]}'|years", flag.reason)], flags
     assert validate.figure_style_problems(resume, f"\n{known}") == []
 
 

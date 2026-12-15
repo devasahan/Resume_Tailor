@@ -393,22 +393,31 @@ _LINES = ("no line", "one line", "two lines", "three lines", "four lines", "five
 
 def short_ending_fix(ending: rules.Ending, resume: Resume) -> str:
     """The rewrite pass's line for a text that ends short (rules.short_endings, prompt v56): the bullet as the draft
-    numbers it ('Northwind Labs bullet [3]') or the summary, the line it ends on and how full that line is, and about
-    how many words to add (for a bullet, more of the how or the result) or to cut so it ends one line sooner ('...
-    ends its second line at 35% of the line: add about 6 words (more of the how or the result) or cut about 4 so it
-    ends on one line.'); the summary keeps its 3 sentences and 4 lines at most."""
+    numbers it ('Northwind Labs bullet [3]'; 'company_index 1 (Northwind Labs) bullet [0]' for an employer listed twice,
+    a promotion) or the summary, the line it ends on and how full that line is, and about how many words to add (for a
+    bullet, more of the how or the result) or to cut so it ends one line sooner ('... ends its second line at 35% of
+    the line: add about 6 words (more of the how or the result) or cut about 4 so it ends on one line.'). The summary
+    keeps its 3 sentences, 4 lines at most and its 45-60 words (validate.SUMMARY_WORDS) on its three full lines
+    (rules.SUMMARY_FULL_LINES): it is told to add words only from its third line on and within 60 words, and to cut
+    only from a fourth line down to three and to 45 words at least; else to end on three full lines."""
     count = len(ending.lines)
-    where = ("The summary" if ending.company_index is None
-             else f"{resume.profile.companies[ending.company_index].name} bullet [{ending.index}]")
     line = _ORDINALS[count - 1] if 0 < count <= len(_ORDINALS) else f"{count}th"
     sooner = _LINES[count - 1] if count <= len(_LINES) else f"{count - 1} lines"
-    text = f"{where} ends its {line} line at {round(ending.fill * 100)}% of the line: add about {ending.add} words"
+    gap = f"ends its {line} line at {round(ending.fill * 100)}% of the line:"
     if ending.company_index is None:
-        cut = f" or cut about {ending.cut} so it ends on {sooner}" if count > 1 else ""
-        return f"{text}{cut}, keeping its 3 sentences and {rules.MAX_SUMMARY_LINES} lines at most."
+        words, (fewest, most) = validate.word_count(resume.summary), validate.SUMMARY_WORDS
+        full = rules.SUMMARY_FULL_LINES
+        asks = ([f"add about {ending.add} words"] if count >= full and words + ending.add <= most else []) + (
+            [f"cut about {ending.cut} so it ends on {sooner}"] if count > full and words - ending.cut >= fewest else [])
+        ask = " or ".join(asks) or f"rewrite it so it ends on {_LINES[full].split()[0]} full lines"
+        return f"The summary {gap} {ask}, keeping its 3 sentences and {rules.MAX_SUMMARY_LINES} lines at most."
+    names = [company.name for company in resume.profile.companies]
+    name = names[ending.company_index]
+    where = f"company_index {ending.company_index} ({name})" if names.count(name) > 1 else name  # as the draft says
+    text = f"{where} bullet [{ending.index}] {gap} add about {ending.add} words (more of the how or the result)"
     if count > 1:
-        return f"{text} (more of the how or the result) or cut about {ending.cut} so it ends on {sooner}."
-    return f"{text} (more of the how or the result) so it fills the line."
+        return f"{text} or cut about {ending.cut} so it ends on {sooner}."
+    return f"{text} so it fills the line."
 
 
 def summary_strength_fix(named: list[str], more: list[str], no_figure: bool) -> str:
@@ -1208,7 +1217,8 @@ async def run_tailor(
             # texts that end on a short last line (prompt v56), measured as the PDF prints them at the run's style: one
             # line each; one over its lines is named by reviewer_feedback instead (3-line bullets, a long summary). The
             # summary, or 3 or more bullets, ask for the pass (required); 1 or 2 bullets are polish, named only along
-            # with other fixes, as one 3-line bullet is
+            # with other fixes, as one 3-line bullet is. Every printed bullet counts, an older Plan B job's too; in
+            # Plan B the words a bullet takes are only what that job's original bullets support, as for a weak bullet
             endings = [ending for ending in rules.short_endings(value[1], paper, run_style)
                        if len(ending.lines) <= (rules.MAX_BULLET_LINES if ending.company_index is not None
                                                 else rules.MAX_SUMMARY_LINES)
@@ -1221,7 +1231,8 @@ async def run_tailor(
                     "These texts end on a short last line, which looks unfinished: "
                     + " ".join(short_ending_fix(ending, value[1]) for ending in endings) + " Rewrite each one so it "
                     "ends near the end of its line (BULLETS and SUMMARY rules), keeping what it says, its figures and "
-                    "the must-have phrases it shows.")
+                    "the must-have phrases it shows."
+                    + (" Say only what that job's original bullets support." if plan_b and short_bullets else ""))
             if path and not path_strong and feedback:  # along with a fix round asked anyway
                 feedback.append(path_fix)
             if not feedback:

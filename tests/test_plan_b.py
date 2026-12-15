@@ -456,15 +456,16 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # in an interview: tests/test_first_try.py); then with prompt v56, the only change since: the top of the resume backs
 # the title and no text ends on a short last line (step 4's checks of both, 6 short areas in SPECIALTIES, the
 # summary's parts backing the title and the years in the title's field in SUMMARY, and the characters a line holds on
-# the run's paper in BULLETS, SUMMARY and the fix round's rules line, which also asks for 6 areas:
-# tests/test_full_lines.py). The user prompt is unchanged.
+# the run's paper in BULLETS, SUMMARY and the fix round's rules line, which also asks for 6 areas; "now" before a
+# newer area when the title's field held from the first job, and the summary on three full lines, each range ending
+# below what a wrapped line holds: tests/test_full_lines.py). The user prompt is unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "3e65ea07cb45b6ff", ("estimate", "us", False): "e0c3da1ea6181897",
-    ("estimate", "eu", True): "dd287e1a5b7c2540", ("estimate", "eu", False): "2bb2e4348ba394a3",
-    ("hints_only", "us", True): "6a83672b28464c26", ("hints_only", "us", False): "6ebedcfd953e21ba",
-    ("hints_only", "eu", True): "0893bc0a9722e9c1", ("hints_only", "eu", False): "cc07a04048c3b743",
+    ("estimate", "us", True): "d986e7b522217ce6", ("estimate", "us", False): "f8bb34fd6e22ef9d",
+    ("estimate", "eu", True): "a4d6aeff5e0fe7cd", ("estimate", "eu", False): "36caad12895a55e2",
+    ("hints_only", "us", True): "e80f03e15e5201c2", ("hints_only", "us", False): "a3b94bd006561bf5",
+    ("hints_only", "eu", True): "fe4ad6c2a3163089", ("hints_only", "eu", False): "7efdedd671c51e7a",
 }
-PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "529862b64a636d3b"
+PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "860b6dae606ff3ac"
 SAMPLE_JOBS = [
     Company(name="Northwind Labs", job_title="Senior Data Engineer", start="Mar 2022", end="Present", mode="Remote",
             bullets=["Built streaming pipelines in Python."], projects="Order tracking app: rebuilt its API"),

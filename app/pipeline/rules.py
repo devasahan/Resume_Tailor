@@ -15,7 +15,8 @@
     soft skill, a certification or a special posting title's specialty ('Voice' for a 'Voice AI Engineer' post: the
     bullets hold it), and since prompt v54 never an industry the job is not in ('Healthcare' for a sports-video post);
     fill_specialties: since prompt v56, with fewer than 4 left, the line takes the post's must-haves, then its
-    keywords, that the summary or a bullet shows and that pass the same checks ('Agentic AI', 'RAG')
+    keywords, that the summary or a bullet shows and that pass the same checks ('Agentic AI', 'RAG'), never the people
+    or the practices the post names ('QA', 'documentation'), and a tool only when a bullet shows it
   * add_ai_coding_tools: every AI coding tool the bullets or the summary name is in the skills, right after the other
     one its row lists (prompt v54: 'Claude Code' after 'Copilot')
   * shape_skills: at most 3 rows of one line each as the PDF draws them, 27 items at most (prompt v43), the Languages
@@ -56,6 +57,7 @@ from .page_fit import design_style
 from .spelling import us_text, us_word
 from .validate import (
     _CREDENTIAL_SUFFIX,
+    _PEOPLE_OR_DOCS,
     _QUALITY_WORDS,
     AMBIGUOUS_CREDENTIALS,
     COMMON_YEAR,
@@ -1518,12 +1520,41 @@ def _tool_term(term: str) -> bool:
     return term.casefold() in _TOOL_NAMES or languages.only_language(term) or any(map(named, term.split()))
 
 
+def _proper_name(term: str) -> bool:
+    """The post's term is one word written as a name, with a capital first and not all in capitals ('Pinecone',
+    'Dagster'): a tool the app may not know by name, so the fill takes it only when a bullet shows it. Never an
+    industry ('Healthcare')."""
+    return len(term.split()) == 1 and term[:1].isupper() and not term.isupper() and _industry(term) is None
+
+
+def _as_printed(term: str, text: str) -> str | None:
+    """The term as `text` prints it, whole and in any letter case ('PostgreSQL' for the post's 'postgresql'), or
+    None."""
+    found = re.search(rf"(?<![\w.]){re.escape(term)}(?![\w+#])", text, re.IGNORECASE)
+    return found.group(0) if found else None
+
+
+# What a post's analysis may list that is no area of the line under the name, though the summary or a bullet shows it
+# (prompt v56: the fill takes skill areas, platforms and tools): the people the engineer works with and the practices
+# step 1 adds to the must-haves ('QA', 'stakeholders', 'customers', 'security teams', 'documentation': with
+# validate._PEOPLE_OR_DOCS and _PEOPLE_ITEM), a soft must-have or a phrase any post uses ('technical tradeoffs', 'best
+# practices'), a spoken language, a degree, and the way or the terms of the work ('remote', 'on-call', 'equity')
+_NOT_AN_AREA = re.compile(
+    r"(?:^|\s)(?:customers|clients|users|teams?|pms|clinicians|patients|people)$"
+    r"|^(?:english|german|french|spanish|italian|portuguese|dutch|polish|japanese|mandarin|chinese|korean|hindi"
+    r"|arabic)$|\bdegree\b|\bbachelor'?s?\b|\bmaster's\b|\bph\.?d\b|\bcitizenship\b"
+    r"|^(?:remote|hybrid|on-?site|on[\s-]?call|hiring|equity)$"
+    r"|^(?:technical\s+)?trade-?offs$|^software\s+development$|^best\s+practices$|^production\s+systems$",
+    re.IGNORECASE)
+
+
 def _capitalized(term: str) -> str:
     """A post's term as the line under the name prints it: each word in small letters takes a capital ('agentic AI' ->
     'Agentic AI', 'data platform' -> 'Data Platform', 'end-to-end testing' -> 'End-to-End Testing'), but a small word
     after the first ('and', 'of'); acronyms and names written with capitals stay as written ('RAG', 'PostgreSQL',
-    'gRPC'), and so does a tool its maker writes in small letters ('pytest', 'dbt')."""
-    if term.casefold() in _TOOL_NAMES:  # as the post writes it (official_names wrote the text the same way)
+    'gRPC'), and so does a tool's name the app knows, such as one its maker writes in small letters ('pytest', 'dbt'):
+    the fill prints a tool as the bullets print it (_as_printed) when it finds it there whole."""
+    if term.casefold() in _TOOL_NAMES:  # a tool's name, as the post writes it
         return term
 
     def word(part: str, first: bool) -> str:
@@ -1543,8 +1574,11 @@ def fill_specialties(resume: Resume, analysis: JDAnalysis | None, names: list[st
     passing every check clean_specialties applies (_specialty_checks: never a title or a level, a quality or soft skill,
     a whole field, a certification, an industry the job is not in, the special title's specialty, over 4 words or 32
     characters), never a repeat in any letter case or form ('Data Platform' after 'Data Platforms'), never an
-    employer's name (the hiring company's or one of the person's), and a tool, a platform or a language only when a
-    bullet shows it (_tool_term). Each is written with capitals (_capitalized).
+    employer's name (the hiring company's or one of the person's), never what is no area (_NOT_AN_AREA: the people
+    and the practices the post names, 'QA', 'stakeholders', 'documentation', a soft must-have, a spoken language, a
+    degree or the way of work), and a tool, a platform or a language (_tool_term), or a word written as a name
+    (_proper_name: 'Pinecone'), only when a bullet shows it. A tool is written as the bullets print it ('PostgreSQL' for
+    the post's 'postgresql': _as_printed), any other term with capitals (_capitalized).
     The title line still leaves off the last ones that do not fit on its one line (pdf.title_line). Changes the resume;
     returns a note naming what was added (the admin's, as the notes of what was left out), or none: a full line, an
     older run or no analysis."""
@@ -1562,13 +1596,15 @@ def fill_specialties(resume: Resume, analysis: JDAnalysis | None, names: list[st
         if len(resume.specialties) + len(added) >= MAX_SPECIALTIES:
             break
         line = [*resume.specialties, *added]
+        tool = _tool_term(term) or _proper_name(term)
         if (not term or reason_for(term, seen) is not None or term.casefold() in employers
+                or _NOT_AN_AREA.search(term) or _PEOPLE_ITEM.search(term) or _PEOPLE_OR_DOCS.search(term)
                 or any(mentions(item, term) and mentions(term, item) for item in line)
-                or (_tool_term(term) and not _specialty_shown(bullets, term))):
+                or (tool and not _specialty_shown(bullets, term))):
             seen.add(term.casefold())
             continue
         seen.add(term.casefold())
-        added.append(_capitalized(term))
+        added.append((_as_printed(term, bullets) if tool else None) or _capitalized(term))
     if not added:
         return []
     resume.specialties = [*resume.specialties, *added]
@@ -1646,9 +1682,13 @@ def long_text(resume: Resume, paper: str = "Letter", style: FitStyle | None = No
 # ---------------------------------------------------------------------- full last lines (prompt v56)
 # The owner's rule since prompt v56: every bullet ends near the end of its line, one full line or two full lines, and
 # the summary's last line is nearly full. A last line that fills less than FULL_LINE of its line's width ends short;
-# the words to add bring it to about FILL_AIM
+# the words to add bring it to about FILL_AIM. The prompt's ranges end at LINE_TOP of a line: a line breaks between
+# words, so a text that would fill its last line to the end may run onto one more (prompts.line_targets). The summary
+# aims at SUMMARY_FULL_LINES full lines, about 45-50 usual words, within its 45-60: four full lines would need about 65
 FULL_LINE = 0.7
 FILL_AIM = 0.9
+LINE_TOP = 0.93
+SUMMARY_FULL_LINES = 3
 
 
 @dataclass(frozen=True)
@@ -1656,8 +1696,9 @@ class Ending:
     """How a text ends as the PDF prints it (text_endings): the summary (`company_index` and `index` None) or a bullet,
     named as the draft numbers it (its job's company_index, and its number in the job from 0). `lines` are its
     wrapped lines, `fill` how much of its line's width the last one fills (0..1), `add` the words to add to bring that
-    line to about FILL_AIM (0 when it is there already) and `cut` the words to cut so it ends one line sooner (0 for a
-    text of one line), both from the text's own average word width."""
+    line to about FILL_AIM (0 when it is there already), from the text's own average word width, and `cut` the words
+    to cut so it ends one line sooner (0 for a text of one line): as many as its last line is wide in that average
+    word, and never fewer than the words it holds (a last line of short words, '41 to 6 a week.', holds more)."""
     company_index: int | None
     index: int | None
     lines: tuple[str, ...]
@@ -1676,7 +1717,7 @@ def _ending(wrapped: list, text: str, width: float, size: float, company_index: 
     words = len(text.split())
     average = text_width(text, REGULAR, size) / words if words else 0.0  # a word and its space
     add = max(0, math.ceil((FILL_AIM * width - last) / average)) if average else 0
-    cut = math.ceil(last / average) if average and len(lines) > 1 else 0
+    cut = max(math.ceil(last / average), len(lines[-1].split())) if average and len(lines) > 1 else 0
     return Ending(company_index, index, lines, last / width if width > 0 else 1.0, add, cut)
 
 
@@ -1725,8 +1766,8 @@ def short_endings(resume: Resume, paper: str = "Letter", style: FitStyle | None 
     return [ending for ending in text_endings(resume, paper, style) if ending.fill < FULL_LINE]
 
 
-# A resume's usual text (a bullet with figures, a summary's opening), whose average character width at the design's
-# sizes gives the characters a line holds (line_chars): what the prompt tells the model (prompt v56)
+# A resume's usual text (a bullet with figures, a summary's opening), whose full lines as the renderer wraps it at the
+# design's sizes give the characters a line holds (line_chars): what the prompt tells the model (prompt v56)
 LINE_SAMPLE = ("Rebuilt the order sync service behind the partner REST API in Go with idempotent retries, cutting "
                "failed syncs from 41 to 6 a week for 4.6K merchants. Senior Data Engineer with 9+ years of experience "
                "building data platforms for healthcare companies (HIPAA).")
@@ -1734,12 +1775,19 @@ LINE_SAMPLE = ("Rebuilt the order sync service behind the partner REST API in Go
 
 def line_chars(paper: str = "Letter", style: FitStyle | None = None) -> tuple[int, int]:
     """(a bullet line's characters, a summary line's characters), spaces included, at the design's own sizes for `paper`
-    (or `style`): each line's width over LINE_SAMPLE's average character width, as the renderer measures it."""
-    from ..render.pdf import REGULAR, _resume_page, text_width
+    (or `style`): the characters of a full line, with the space it breaks at, as the renderer wraps LINE_SAMPLE said 6
+    times over (the average of its full lines). A line breaks between words, so it holds a little less than its width
+    over the average character's."""
+    from ..render.pdf import Run, _resume_page, wrap_runs
 
     sheet = _resume_page(style or design_style(paper))
-    average = text_width(LINE_SAMPLE, REGULAR, sheet.size) / len(LINE_SAMPLE)
-    return int((sheet.width - sheet.text_x) / average), int(sheet.width / average)
+    sample = [Run(" ".join([LINE_SAMPLE] * 6))]
+
+    def held(width: float) -> int:
+        full = wrap_runs(sample, width, sheet.size)[:-1]  # the last line is not full
+        return round(sum(len("".join(piece.text for piece in line)) + 1 for line in full) / len(full))
+
+    return held(sheet.width - sheet.text_x), held(sheet.width)
 
 
 _SO_ENDING = re.compile(r",?\s+so\s+(?:that\s+)?(?!(?:far|much|many|few|long|well)\b)[a-z]", re.IGNORECASE)

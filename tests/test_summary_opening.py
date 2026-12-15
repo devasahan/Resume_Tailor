@@ -76,9 +76,11 @@ NEW_RULE_1 = [
      "did every later job, and the figure is at least the years the JD asks for"),
     ('when the field started later but no figure fits (it began partway through a job, or the figure is under the '
      'years the JD asks for), "now" goes before that phrase ("10+ years of experience, now building LLM agents"), so '
-     "the total years never read as years in that field; a figure the line does not give is never written; then the "
-     "settings that match the JD and the job's own industry, when the candidate worked in them (never another "
-     "industry)"),
+     "the total years never read as years in that field; a figure the line does not give is never written; "),
+    # ... and when the field held from the first job but the post's narrower area started later, "now" too (prompt
+    # v56: tests/test_full_lines.py), before the industries
+    ('so the total years never read as years in it; then the settings that match the JD and the job\'s own industry, '
+     "when the candidate worked in them (never another industry)"),
 ]
 
 
@@ -106,9 +108,9 @@ def test_the_prompt_is_v54_and_sentence_1_always_says_what_the_candidate_builds(
              "the years in that field go before that phrase", "then the settings that match the JD"]
     assert [first.index(part) for part in order] == sorted(first.index(part) for part in order)
     assert first.endswith("if the facts say the years are unknown, do not state a number of years;")
-    # v52's 184, the study's draft 286, the "now" case for a later start, and v56's years in the title's field with its
-    # narrower area (406)
-    assert len(first.split()) < 420
+    # v52's 184, the study's draft 286, the "now" case for a later start, v56's years in the title's field with its
+    # narrower area (406), and "now" for a narrower area when the field held from the first job (459)
+    assert len(first.split()) < 470
     # step 4 checks it, in each plan's own words
     for text, check in ((plan_a, "Check that the headline is the current job's title word for word"),
                         (plan_b, "Check that the headline is the post's role (see HEADLINE)")):

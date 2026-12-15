@@ -163,17 +163,20 @@ def _spelling_rule(spelling: str) -> str:
 
 def line_targets(paper: str = "Letter") -> dict[str, str]:
     """The characters a line holds on the run's paper at the design's sizes, as the prompts give them (prompt v56: the
-    BULLETS and SUMMARY rules, and the fix round): a bullet line's and a summary line's (rules.line_chars, from measured
-    text widths), and the characters of a bullet of one full line or two and of a summary of three or four, its last
-    line at least rules.FULL_LINE of a line ('73-103' on Letter)."""
+    BULLETS and SUMMARY rules, and the fix round): a bullet line's and a summary line's (rules.line_chars, from the
+    lines the renderer wraps), and the characters of a bullet of one full line or two and of a summary of three full
+    lines (rules.SUMMARY_FULL_LINES: four would need more than its 60 words), its last line from rules.FULL_LINE to
+    rules.LINE_TOP of a line ('71-93' on Letter): a line breaks between words, so a text that fills its last line to
+    the end may run onto one more."""
     # late: the rules read the renderer, and the pipeline reads this module
-    from ..pipeline.rules import FULL_LINE, line_chars
+    from ..pipeline.rules import FULL_LINE, LINE_TOP, SUMMARY_FULL_LINES, line_chars
 
     bullet, summary = line_chars(paper)
-    near, last = math.ceil(FULL_LINE * bullet), math.ceil(FULL_LINE * summary)
-    return {"bullet_line": str(bullet), "bullet_one": f"{near}-{bullet}", "bullet_two": f"{bullet + near}-{2 * bullet}",
-            "summary_line": str(summary), "summary_three": f"{2 * summary + last}-{3 * summary}",
-            "summary_four": f"{3 * summary + last}-{4 * summary}"}
+    near, top = math.ceil(FULL_LINE * bullet), math.floor(LINE_TOP * bullet)
+    last, end = math.ceil(FULL_LINE * summary), math.floor(LINE_TOP * summary)
+    before = (SUMMARY_FULL_LINES - 1) * summary  # the summary's lines before its last one
+    return {"bullet_line": str(bullet), "bullet_one": f"{near}-{top}", "bullet_two": f"{bullet + near}-{bullet + top}",
+            "summary_line": str(summary), "summary_three": f"{before + last}-{before + end}"}
 
 
 def tailor_system(metrics_mode: str = "estimate", spelling: str = "us", certifications_section: bool = True,
