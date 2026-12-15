@@ -1219,7 +1219,11 @@ SUMMARY_AIM = "{}-{}".format(*SUMMARY_WORDS)
 MIN_SUMMARY_WORDS = 40  # fewer words: a thin summary (thin_text_problems, ats_lint)
 # Runs made with prompts v38-v44 (the one-page rule): 2-3 sentences of 30-40 words in 3 lines at most, thin under 25
 SUMMARY_WORDS_V38, MIN_SUMMARY_WORDS_V38 = (30, 40), 25
-MIN_BULLET_WORDS = 15
+MIN_BULLET_WORDS = 15  # fewer: a thin bullet, in a run made before prompt v56 (min_bullet_words)
+# Since prompt v56 a bullet fills one full line or two (rules.short_endings measures it): a line holds about 15 words at
+# the design's sizes, so a full one-line bullet may have 11 or 12; fewer than 10 is a thin bullet. Two full lines hold
+# about 26-32 words, and up to 40 short ones: more is a long bullet (ats_lint; rules.long_text measures 3 lines)
+MIN_LINE_BULLET_WORDS, MAX_LINE_BULLET_WORDS = 10, 40
 WEAK_OPENERS = (
     "responsible for", "worked on", "helped", "assisted", "participated in", "involved in", "utilized", "utilised",
     "build and maintain", "built and maintained",
@@ -1238,18 +1242,27 @@ def tailored_jobs(resume: Resume, plan: str = "A") -> list[ResumeExperience]:
     return resume.experience[:PLAN_B_TAILORED_JOBS] if plan == "B" else resume.experience
 
 
-def thin_text_problems(resume: Resume, plan: str = "A") -> list[str]:
-    """Signs of a weak draft: a short summary, two or more thin bullets, bullets that open like a duty list. In Plan B
-    (`plan`) only the most recent jobs' bullets count (tailored_jobs)."""
+def min_bullet_words(prompt_version: str | None = None) -> int:
+    """The fewest words a bullet of a run made with `prompt_version` has before it is thin (None: a new run): 10 since
+    prompt v56, whose full one-line bullet may have 11 or 12 (MIN_LINE_BULLET_WORDS), 15 before it (MIN_BULLET_WORDS,
+    the 15-22 words rule)."""
+    return MIN_LINE_BULLET_WORDS if full_lines(prompt_version) else MIN_BULLET_WORDS
+
+
+def thin_text_problems(resume: Resume, plan: str = "A", prompt_version: str | None = None) -> list[str]:
+    """Signs of a weak draft: a short summary, two or more thin bullets (under min_bullet_words of the run's prompt,
+    `prompt_version`; None: a new run), bullets that open like a duty list. In Plan B (`plan`) only the most recent
+    jobs' bullets count (tailored_jobs)."""
     problems: list[str] = []
     words = word_count(resume.summary)
     if words < MIN_SUMMARY_WORDS:
         problems.append(f"the summary has only {words} words")
     bullets = [b for exp in tailored_jobs(resume, plan) for b in exp.bullets]
-    thin = [b for b in bullets if word_count(b) < MIN_BULLET_WORDS]
+    fewest = min_bullet_words(prompt_version)
+    thin = [b for b in bullets if word_count(b) < fewest]
     if len(thin) >= 2:
         problems.append(
-            f"{len(thin)} bullets are under {MIN_BULLET_WORDS} words (" + "; ".join(f"'{b}'" for b in thin[:3]) + ")"
+            f"{len(thin)} bullets are under {fewest} words (" + "; ".join(f"'{b}'" for b in thin[:3]) + ")"
         )
     weak = [b for b in bullets if _WEAK_OPENER.match(b)]
     if weak:
@@ -2262,6 +2275,11 @@ JOB_MATCH = 54
 # first_bullet_problems in Plan B too, few_figure_bullets), and the person's own figures never count toward the limit,
 # in either mode; a run made before keeps its own rules and notes
 RECENT_FIRST = 55
+# prompt v56 (the owner's choices, item 17 part 3): every bullet fills one full line or two full lines and the summary's
+# last line is nearly full (rules.short_endings, measured as the PDF prints it, in place of the 15-22 words rule:
+# min_bullet_words, ats_lint), and the line under the name is filled from the post's terms when fewer than 4 areas pass
+# (rules.fill_specialties); a run made before keeps its own rules, notes and warnings
+FULL_LINES = 56
 
 
 def made_since(prompt_version: str | None, version: int) -> bool:
@@ -2272,6 +2290,12 @@ def made_since(prompt_version: str | None, version: int) -> bool:
         return True
     number = re.fullmatch(r"v(\d{1,6})", prompt_version.strip())
     return number is not None and int(number.group(1)) >= version
+
+
+def full_lines(prompt_version: str | None) -> bool:
+    """Whether a run was made with prompt v56 or later (see made_since), whose bullets fill one full line or two and
+    whose summary ends on a nearly full line; a run made before keeps the 15-22 words rule."""
+    return made_since(prompt_version, FULL_LINES)
 
 
 def full_skill_rows(prompt_version: str | None) -> bool:
@@ -2307,9 +2331,10 @@ def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = 
     """Format and length warnings, by the limits of the prompt the run was made with (`prompt_version`; None: the
     current one): the one-page rules (prompt v38), with about 24 skills in 3 full rows since prompt v43 and 12-18
     before it, and a summary of 45-60 words in at most 4 lines since prompt v45 and of 30-40 words in 2-3 lines before
-    it (summary_aim; over 60 words is long for both), or, for a run saved before them (`page_target` 0, prompt v36),
-    that prompt's own, so its notes stay as they were. Plan B (`plan`) keeps the person's own titles: no note on how
-    they grow."""
+    it (summary_aim; over 60 words is long for both), and bullets of one or two full lines since prompt v56 (10-40
+    words: min_bullet_words, MAX_LINE_BULLET_WORDS) and of 15-22 words before it (15-26), or, for a run saved before
+    them (`page_target` 0, prompt v36), that prompt's own, so its notes stay as they were. Plan B (`plan`) keeps the
+    person's own titles: no note on how they grow."""
     old = page_target == 0
     if old:
         short, long, aim, lines = 55, 95, "60-85", ""
@@ -2323,7 +2348,13 @@ def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = 
         fewest, most, skills_aim = 18, 27, "about 24 in 3 full rows"
     else:
         fewest, most, skills_aim = 8, 24, "12-18 in at most 3 rows"
-    longest, bullet_aim = (36, "") if old else (26, " (aim for 15-22)")
+    if old:
+        longest, bullet_aim = 36, ""
+    elif full_lines(prompt_version):
+        longest, bullet_aim = MAX_LINE_BULLET_WORDS, " (aim for one or two full lines)"
+    else:
+        longest, bullet_aim = 26, " (aim for 15-22)"
+    fewest_words = MIN_BULLET_WORDS if old else min_bullet_words(prompt_version)
     warnings: list[str] = []
     if word_count(resume.headline) > 14:
         warnings.append(f"Headline is long ({word_count(resume.headline)} words).")
@@ -2354,7 +2385,7 @@ def ats_lint(resume: Resume, page_target: int = 1, prompt_version: str | None = 
             if word_count(bullet) > longest:
                 warnings.append(f"{company}: a bullet is {word_count(bullet)} words long{bullet_aim}.")
                 break
-            if word_count(bullet) < MIN_BULLET_WORDS:
+            if word_count(bullet) < fewest_words:
                 warnings.append(
                     f"{company}: a bullet has only {word_count(bullet)} words; say how it was done and what changed."
                 )

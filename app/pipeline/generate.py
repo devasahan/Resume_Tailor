@@ -100,7 +100,8 @@ class Ask(Generic[T]):
     parse: Callable[[dict], T]
     context: dict | None = None
     # a follow-up that runs even past the deadline, bounded by the model's own longest wait: it removes a certification
-    # claim, or adds a missing must-have, the post's language or its keywords (tailor.run_tailor, prompt v55)
+    # claim, or adds a missing must-have, the post's language or its keywords (tailor.run_tailor, prompt v55), or fills
+    # a summary, or 3 or more bullets, that end on a short last line (prompt v56)
     required: bool = False
 
 

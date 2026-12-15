@@ -12,7 +12,7 @@ from pypdf import PdfReader
 
 from app.llm.base import LLMClient
 from app.llm.fake_client import FakeClient
-from app.pipeline import languages, validate
+from app.pipeline import languages, tailor, validate
 from app.pipeline.tailor import run_tailor
 from app.prompts import PROMPT_VERSION, tailor_system
 from app.schemas import (
@@ -896,7 +896,11 @@ class KeepsDeveloper(LLMClient):
     ("Machine Learning / AI Developer", "Senior Machine Learning / AI Developer",
      "Senior Machine Learning / AI Engineer"),
 ])
-def test_a_model_that_keeps_ai_developer_still_ends_with_engineer(router, db, registry, general, current, usual):
+def test_a_model_that_keeps_ai_developer_still_ends_with_engineer(router, db, registry, monkeypatch, general, current,
+                                                                  usual):
+    # a run made before prompt v56: the longer title takes the room the demo's summary leaves on its last line since
+    # then (tests/test_full_lines.py), and this test is about the title alone
+    monkeypatch.setattr(tailor, "PROMPT_VERSION", "v55")
     router.overrides["demo-concise"] = KeepsDeveloper(FakeClient(registry.get("demo-concise")), general, current)
     result = asyncio.run(run_tailor(router, db, profile=five_jobs(), profile_id=None, jd=AI_DEV_POST,
                                     model_id="demo-concise", save=False))
@@ -965,7 +969,7 @@ def test_the_prompt_names_the_usual_noun_of_each_field():
     assert "whatever noun the posting uses" not in text
     assert '"Backend Engineer" for "Payments Backend Engineer", "AI Engineer" for "Senior AI Developer");' in text
     assert '(for a "Senior Voice AI Engineer" or a "Senior AI Developer" post: "Senior AI Engineer")' in text
-    assert PROMPT_VERSION == "v55"
+    assert PROMPT_VERSION == "v56"
 
 
 @pytest.mark.parametrize("target,general,usual", [

@@ -338,21 +338,17 @@ def test_the_share_counts_only_figures_beyond_the_rule():
 
 
 FIVE_JOBS = [  # each first bullet with its size and result, the current job 2 more figures, every other job its first
-    # only (prompt v55); the current job names the post's most wanted language (Python), as the prompt asks since v39
-    [("Designed the Airflow ETL platform behind claims analytics, loading 1.7TB of daily events into Snowflake for "
-      "38 analysts."),
-     "Mentored 14 data engineers through code reviews on Spark jobs, cutting review rounds from 16 to 9 per release.",
-     ("Built dbt models in SQL with Python data quality tests, catching 17 broken loads a quarter before the morning "
-      "reports.")],
-    [("Built the Python ingestion service for 4.6K store feeds on AWS Lambda, cutting failed loads from 87 to 31 a "
-      "month."),
-     "Moved legacy SQL Server reports to Snowflake with tested models, so analysts stopped running manual exports."],
-    ["Rebuilt the Spark batch jobs for 23 regional offices on AWS EMR, bringing the nightly run from 6.4 to 2.9 hours.",
-     "Added CI/CD for the data pipelines with Jenkins and Docker, catching broken transforms before each release."],
-    [("Wrote the Python and SQL ETL jobs for the marketing mart on PostgreSQL, joining 3.2M campaign rows a night for "
-      "analysts.")],
-    [("Automated the weekly finance extracts in Python and SQL for 41 store managers, ending a 2-day manual "
-      "spreadsheet merge.")],
+    # only (prompt v55); the current job names the post's most wanted language (Python), as the prompt asks since v39;
+    # each one full line on Letter (prompt v56: tests/test_full_lines.py)
+    ["Designed the Airflow ETL platform for claims, loading 1.7TB of events into Snowflake for 38 analysts.",
+     "Mentored 14 data engineers in reviews of Spark jobs, cutting review rounds from 16 to 9 per release.",
+     "Built dbt models in SQL with Python data quality tests, catching 17 broken loads a quarter before reports."],
+    ["Built Python ingestion for 4.6K store feeds on AWS Lambda, cutting failed loads from 87 to 31 a month.",
+     "Moved legacy SQL Server reports to Snowflake with tested models, so analysts stopped exports."],
+    ["Rebuilt the Spark batch jobs for 23 offices on AWS EMR, bringing the nightly run from 6.4 to 2.9 hours.",
+     "Added CI/CD for the data pipelines with Jenkins and Docker, catching broken transforms before release."],
+    ["Wrote the Python and SQL ETL jobs for the marketing mart on PostgreSQL, joining 3.2M rows a night."],
+    ["Automated weekly finance extracts in Python and SQL for 41 managers, ending a 2-day manual merge."],
 ]
 FIVE_TITLES = ["Senior Data Engineer", "Data Engineer III", "Data Engineer II", "Data Engineer", "Junior Data Engineer"]
 
@@ -463,10 +459,16 @@ def after_the_demos_first_sentence(*sentences: str):
     return change
 
 
+# the third sentence of a 4-line summary whose last line is nearly full (prompt v56: tests/test_full_lines.py)
+FULL_SENTENCE_3 = ("Also designed the warehouse schema and the migrations behind its billing and finance reports for "
+                   "its analysts and outside auditors.")
+
+
 def test_a_four_line_summary_costs_no_rewrite_and_warns_only_a_saved_run(router, db, registry, profile):
     """Four lines are the most a summary takes since prompt v45: a run gets no rewrite and no warning for them; the
     same text in a run made before (v44, three lines at most) keeps the warning of its time."""
-    client, result = tailored(router, db, registry, profile, after_the_demos_first_sentence(SENTENCE_2, SENTENCE_3))
+    client, result = tailored(router, db, registry, profile,
+                              after_the_demos_first_sentence(SENTENCE_2, FULL_SENTENCE_3))
     assert rules.text_lines(result.resume)[0] == 4 and rules.long_text(result.resume)[1] == 0
     assert result.retries == 0 and client.fix_round() == ""
     assert not any(w.startswith("The summary takes") for w in result.ats_warnings)
@@ -721,14 +723,19 @@ WEAK_OPENINGS = [
 
 
 def test_a_tense_note_stays_while_the_rewrite_leaves_its_job_alone(router, db, registry, profile):
+    own: list[str] = []
+
     def slip_and_weak(sections):
         jobs = sections["experience"]
-        jobs[0]["bullets"][3] = PRESENT_SLIP
+        # the demo's own bullet (since prompt v56 with the words that fill its line), written in the present
+        own.append(jobs[0]["bullets"][3])
+        jobs[0]["bullets"][3] = "Build" + own[0].removeprefix("Built")
         jobs[1]["bullets"][1], jobs[2]["bullets"][1] = WEAK_OPENINGS
 
     client, result = tailored(router, db, registry, profile, slip_and_weak)
+    assert own[0].startswith("Built" + PRESENT_SLIP.removeprefix("Build").rstrip("."))
     assert result.retries == 1 and "open with a weak verb" in client.fix_round()
-    assert "Built" + PRESENT_SLIP.removeprefix("Build") in result.resume.experience[0].bullets  # the rewrite kept it
+    assert own[0] in result.resume.experience[0].bullets  # the rewrite kept it
     assert [n for n in result.notes if "bullet(s) in the" in n] == [
         "Northwind Labs: wrote 1 bullet(s) in the past tense, as every job is written."]
 

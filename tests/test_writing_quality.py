@@ -122,7 +122,8 @@ def test_prompt_states_the_bullet_count_per_employer():
 def test_rules_ask_for_specific_bullets_and_a_full_summary():
     text = tailor_system("estimate")
     assert "write exactly the number of bullets given for each employer" in text
-    assert "15-22 words" in text and "WHAT, specifically" in text and "HOW" in text and "RESULT" in text
+    assert "fills one full line or two full lines" in text and "WHAT, specifically" in text and "HOW" in text \
+        and "RESULT" in text  # one or two full lines since prompt v56 (tests/test_full_lines.py), not 15-22 words
     assert "one page" in text and "about 450 words" in text and "TECH STACK" not in text
     assert "a must-have listed only in SKILLS does not count" in text and "tech line" not in text
     assert "21-27 in total" in text and "Do NOT invent client or product names, certifications" in text
@@ -133,7 +134,7 @@ def test_rules_ask_for_specific_bullets_and_a_full_summary():
 
 def test_shorten_note_no_longer_asks_for_thin_text():
     assert "18 words" not in SHORTEN_NOTE and "under 60 words" not in SHORTEN_NOTE
-    assert "15-22 words" in SHORTEN_NOTE and "45-60 words" in SHORTEN_NOTE and "same quality" in SHORTEN_NOTE
+    assert "one or two full lines" in SHORTEN_NOTE and "45-60 words" in SHORTEN_NOTE and "same quality" in SHORTEN_NOTE
 
 
 # ------------------------------------------------------------------ thin-text check
@@ -144,11 +145,13 @@ def test_thin_text_problems(profile):
         "Build and maintain Go services and REST APIs powering customer-facing product features.",
         "Deliver React and TypeScript features from backend implementation through frontend release.",
     ]
-    problems = validate.thin_text_problems(validate.build_resume(profile, out))
+    # a run made before prompt v56: 15 words at least (since v56 a full one-line bullet may have fewer:
+    # tests/test_full_lines.py)
+    problems = validate.thin_text_problems(validate.build_resume(profile, out), prompt_version="v55")
     assert any("summary has only" in p for p in problems)
     assert any("bullets are under 15 words" in p and "Deliver React" in p for p in problems)
     assert any("duty list" in p and "Build and maintain" in p for p in problems)
-    warnings = validate.ats_lint(validate.build_resume(profile, out))
+    warnings = validate.ats_lint(validate.build_resume(profile, out), prompt_version="v55")
     assert any("Summary is short" in w for w in warnings) and any("only 12 words" in w for w in warnings)
 
 
@@ -226,7 +229,8 @@ class Buzzy(LLMClient):
         if kwargs["schema_name"] == "tailor_output":
             bullets = result.data["sections"]["experience"][0]["bullets"]  # not the first: it carries the figures
             bullets[1] = ("Leveraged Python and SQL to build a seamless reporting flow for the product teams, so "
-                          "managers saw current numbers every morning")
+                          "managers saw current numbers every morning instead of waiting a week for the exports from "
+                          "finance and sales")  # two full lines (prompt v56): nothing else asks for a rewrite
             if self.words == 1:
                 bullets[1] = bullets[1].replace("a seamless", "a simple")
         return result

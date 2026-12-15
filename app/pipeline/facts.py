@@ -220,13 +220,15 @@ def since_years(companies: list[Company], today: date | None = None) -> list[tup
 # own only as the years it names ('6+ years' in the summary or the letter, validate.listed_years), never as a bullet's
 # '6', and the summary that gives one is marked for the person to confirm; any other is marked as an estimate. Since
 # prompt v53 the summary always says what the candidate builds, so the line no longer asks for the total years alone:
-# when no figure fits, the summary states no years in the area. The readers take only the line's head and its items,
-# whatever it says after them, so a run saved with the line of v52 is read the same way.
+# when no figure fits, the summary states no years in the area. Since prompt v56 the figure is the years in the field
+# of the headline's title (AI, Data), even when the post's narrower area (LLM agents) started later. The readers take
+# only the line's head and its items, whatever it says after them, so a run saved with an older line is read the same
+# way.
 SINCE_HEAD = "Years since a job started, counting that job and every later one"
-SINCE_USE = ("Use one only as the years in the job post's main area, exactly as written, and only when that area "
-             "started later in the career, that job did that area's work from its start and every later job did too, "
-             "and the figure is at least the years the job post asks for in that area; otherwise state no years in "
-             "that area.")
+SINCE_USE = ("Use one only as the years in the field of the headline's title (such as AI or Data), exactly as written, "
+             "and only when that field started later in the career, that job did the field's work from its start and "
+             "every later job did too, and the figure is at least the years the job post asks for; otherwise state no "
+             "years in that field.")
 
 
 def _plain(text: str) -> str:
