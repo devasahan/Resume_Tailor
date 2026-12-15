@@ -176,7 +176,7 @@ function resumeNote() {
     el('a', { href: '/profile', text: 'Manage resumes' }));
 }
 
-// The admin's tick boxes (for now): one for each link the chosen resume has saved (Profile page), as the files print
+// The tick boxes (every account's): one for each link the chosen resume has saved (Profile page), as the files print
 // it. Only ticked links are printed on the resume and its cover letter; the choice goes with the request (chosenLinks),
 // so to change it after tailoring, tailor again. The boxes remember the last choice in this browser, per account: a
 // link unticked stays unticked for its address, so a link newly saved starts ticked, as every link does the first time.
@@ -194,7 +194,7 @@ function untickedLinks() {
 }
 // `kept`: ticks to keep as they are on screen, by linkKey, when the same resume's boxes are drawn again
 function showLinks(kept = new Map()) {
-  const r = ME.admin ? resumes.find(x => x.id === chosenId()) : null;
+  const r = resumes.find(x => x.id === chosenId());
   const contact = (r && r.profile.contact) || {};
   const off = new Set(untickedLinks());
   const rows = LINKS.filter(([kind]) => (contact[kind] || '').trim()).map(([kind, name]) => {
@@ -217,12 +217,18 @@ function rememberLinks() {  // the boxes unticked now, then the others remembere
     .slice(0, MAX_UNTICKED)));
 }
 // The links the next resume prints, as the request names them ('linkedin', 'github', 'website'): the ticked ones, or
-// null when there are no boxes (another account, or a resume with no saved link): then every saved link is printed
+// null when there are no boxes (a resume with no saved link): then every saved link is printed
 function chosenLinks() {
   const boxes = $$('#link-rows input');
   return boxes.length ? boxes.filter(box => box.checked).map(box => box.dataset.link) : null;
 }
 const sameLinks = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// The links resume `id` has saved now, named and ordered as its boxes are ([] when none, or no such resume)
+function savedLinks(id) {
+  const r = resumes.find(x => x.id === id);
+  const contact = (r && r.profile.contact) || {};
+  return LINKS.map(([kind]) => kind).filter(kind => (contact[kind] || '').trim());
+}
 
 // Just before a new resume is made (a letter for the resume already made keeps that resume's links): the chosen
 // resume's links as saved now. The server prints only the links the request names, so one saved in another tab since
@@ -232,7 +238,6 @@ const sameLinks = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? nu
 // are read, so a double click makes one resume. A resume deleted meanwhile: true, and the server says so.
 const LINKS_CHANGED = 'Your links changed in another tab. Check the Your links boxes, then press the button again.';
 async function linksStillShown() {
-  if (!ME.admin) return true;
   const boxes = () => $$('#link-rows input');
   const ticks = new Map(boxes().map(box => [box.dataset.key, box.checked]));  // as on screen when it was pressed
   let latest;
@@ -290,18 +295,23 @@ function showCheck(run) {
 // The page's address names the run on screen ('/tailor?run=7'), and its history entry keeps the preview shown and
 // what the run was made from (the job, the base resume, the style, the company and the links ticked; the plan is the
 // run's own), so the result comes back as it was after a reload or Back (restoreShown). Chrome opens a web link
-// clicked in the preview (LinkedIn, GitHub, the website) in this tab, and the page then loads afresh.
+// clicked in the preview (LinkedIn, GitHub, the website) in this tab, and the page then loads afresh. `linkBoxes`
+// marks an entry kept by a page that has the link boxes for every account: in it, no links (null) means that the
+// resume had no saved link.
 function keepShown(view) {
   const { run, jd, profileId, spelling: style, company, links } = current;
-  history.replaceState({ run: run.run_id, view, jd, profileId, spelling: style, company, links }, '',
+  history.replaceState({ run: run.run_id, view, jd, profileId, spelling: style, company, links, linkBoxes: true }, '',
     `/tailor?run=${run.run_id}`);
 }
 
 // The run the address names, shown again as it was. The boxes may hold another job by now (or nothing): `current`
 // takes what the run was made from, kept in the history entry, so Add or Rewrite cover letter writes only a letter
 // for the same job, as before the page was left. With the address alone (typed or kept elsewhere) that is not known,
-// and a press of either makes the resume again from the boxes. A run that is gone or failed, or that this account may
-// not read, drops the address; with no answer from the server it stays, for a reload to try again.
+// and a press of either makes the resume again from the boxes. Before every account had the link boxes, the page
+// kept no links (null) for the runs of every account but the admin: such a run printed every link its resume had
+// saved, so its entry (one without `linkBoxes`) is taken as made with the links that resume has saved now, and the
+// letter is still for the resume on screen while all of them are ticked. A run that is gone or failed, or that this
+// account may not read, drops the address; with no answer from the server it stays, for a reload to try again.
 async function restoreShown() {
   const id = Number(new URLSearchParams(location.search).get('run'));
   if (!Number.isInteger(id) || id <= 0) return;
@@ -312,8 +322,9 @@ async function restoreShown() {
   const kept = history.state && history.state.run === id ? history.state : {};
   chooseSpelling(run.spelling === 'eu' ? 'eu' : 'us');
   choosePlan(run.plan === 'B' ? 'B' : 'A');
+  const every = kept.linkBoxes || ME.admin ? [] : savedLinks(kept.profileId);  // the admin's page had the boxes then
   current = { run, jd: kept.jd ?? null, profileId: kept.profileId ?? null, spelling, company: kept.company ?? null,
-    links: kept.links ?? null, plan: run.plan === 'B' ? 'B' : 'A' };
+    links: kept.links ?? (every.length ? every : null), plan: run.plan === 'B' ? 'B' : 'A' };
   showResult(run, kept.view === 'resume' ? 'resume' : 'cover');
 }
 

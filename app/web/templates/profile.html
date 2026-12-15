@@ -148,15 +148,14 @@ function contactBox(r, line, showChecks) {
     el('div', { class: 'row actions' }, save, status));
 }
 
-// The person's links as new resumes and cover letters print them, each a link (the admin's only, for now): LinkedIn,
-// GitHub and the website. What the upload read is filled in; each can be typed, changed or cleared. The Tailor page
-// has a tick box for each saved link, so a resume prints only the ones it needs.
+// The person's links as new resumes and cover letters print them, each a link (every account): LinkedIn, GitHub and
+// the website. What the upload read is filled in; each can be typed, changed or cleared. The Tailor page has a tick
+// box for each saved link, so a resume prints only the ones it needs.
 const LINK_FIELDS = [['linkedin', 'LinkedIn', 'linkedin.com/in/your-name'],
   ['github', 'GitHub', 'github.com/your-name'], ['website', 'Website', 'your-name.dev']];
 const MAX_LINK_CHARS = 300;  // as app/main.py; checked on Save (no maxlength), so a long paste is never cut off unseen
 const linksOf = c => Object.fromEntries(LINK_FIELDS.map(([key]) => [key, (c && c[key]) || '']));
 function linksBox(r, line) {
-  if (!ME.admin) return null;
   let loaded = linksOf(r.profile.contact);  // as shown: the save is refused if any changed since (another tab saved)
   const inputs = Object.fromEntries(LINK_FIELDS.map(([key, name, example]) => {
     const input = el('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off',
