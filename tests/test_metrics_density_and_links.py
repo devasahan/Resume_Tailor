@@ -85,7 +85,8 @@ def test_density_limits_per_role_and_overall(profile):
 def test_prompt_asks_for_fewer_figures():
     text = tailor_system("estimate")
     # prompt v55: the most recent job 2 or 3 bullets with figures, every other job exactly 1, its first
-    assert "The most recent job has 2 or 3 bullets with figures: its first bullet gives two figures" in text
+    assert ('The most recent job (the one marked "Present (current role)" in <employers>, else the most recent) has '
+            "2 or 3 bullets with figures: its first bullet gives two figures") in text
     assert "and 1 or 2 more of its bullets give one figure each" in text
     assert "Every other job has exactly 1 bullet with figures, its first, with its size and its result." in text
     assert "every other job has at most one more figure bullet" not in text

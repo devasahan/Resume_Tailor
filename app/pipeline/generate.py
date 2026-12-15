@@ -263,15 +263,17 @@ async def generate_validated(
     busy_give_up: float | None = None,
     pending_cost: float = 0.0,
 ) -> Outcome[T]:
-    """Try each model in turn. Per model: up to 2 attempts, the second one told what was wrong.
+    """Try each model in turn. Per model: up to 2 attempts at the draft, the second one told what was wrong, then
+    the follow-up `refine` asks for, if any.
 
     `parse` turns the raw dict into the final object and raises ValueError when it is not usable.
     Provider errors, refusals and truncation skip straight to the next model (no same-model retry).
-    `refine` may return a follow-up request for a VALID first answer (style, not correctness), with its own
-    prompt, schema and parser (a small "fix only this" answer instead of a full rewrite). It is asked once (a "busy"
-    answer is asked again, see below), and if that second answer fails the first one is kept.
+    `refine` may return a follow-up request for a VALID draft (style, not correctness): the first answer, or the
+    second when the first was unusable, which then gets the follow-up all the same. It has its own prompt, schema and
+    parser (a small "fix only this" answer instead of a full rewrite), is asked once (a "busy" answer is asked again,
+    see below), and if its answer fails the draft is kept.
     `deadline` (a time.perf_counter() value) limits only that follow-up: it is not started when it would not finish
-    in time (see follow_up_seconds), and it is stopped at the deadline; the first answer is kept either way. A
+    in time (see follow_up_seconds), and it is stopped at the deadline; the draft is kept either way. A
     follow-up marked `required` ignores the deadline.
     `switch_after` (seconds) stops waiting for a model's answer when another model follows it in the round, and
     `last_after` for the last model: that bounds a hanging request. A model that answers "busy" (ProviderError.busy:
@@ -323,7 +325,7 @@ async def generate_validated(
             asked[model_id] = asked.get(model_id, 0) + 1
             busy[model_id] = None
             ask = first
-            kept: tuple | None = None  # (value, served_model) of a valid first answer under refinement
+            kept: tuple | None = None  # (value, served_model) of a valid draft under refinement
             time_left: float | None = None  # how long the follow-up may take
             first_call = 0.0  # seconds the first answer took
             follow_up_pauses = iter(BUSY_ROUND_PAUSES)  # before a busy follow-up is asked again
@@ -347,15 +349,15 @@ async def generate_validated(
                     ran = time.perf_counter() - started
                     sent = record_sent(out, router, model_id, system, ask.user)  # the provider got the whole prompt
                     add_call(out, model_id, ask.schema_name, ran, sent, "stopped" if kept is not None else "no answer")
-                    if kept is not None and time_left is not None:  # past the deadline: the first answer is kept
+                    if kept is not None and time_left is not None:  # past the deadline: the draft is kept
                         log.info("%s %s attempt %d stopped at the time limit after %.1fs", model_id, ask.schema_name,
                                  attempt, ran)
                         key = (model_id, ask.schema_name)
                         _FOLLOW_UP_SECONDS[key] = max(_FOLLOW_UP_SECONDS.get(key, 0.0), ran)  # it needed at least this
                         out.follow_up = "stopped"
                         break
-                    if kept is not None:  # no answer within the model's longest wait: the first answer is kept
-                        log.info("%s %s attempt %d: no answer within %.0fs, the first answer is kept", model_id,
+                    if kept is not None:  # no answer within the model's longest wait: the draft is kept
+                        log.info("%s %s attempt %d: no answer within %.0fs, the draft is kept", model_id,
                                  ask.schema_name, attempt, ran)
                         break
                     out.errors.append(f"{model_id}: did not answer within {limit:.0f} seconds")
@@ -408,11 +410,11 @@ async def generate_validated(
                                     if time_left < needed:  # the pause ended late (the event loop stood still)
                                         log.info("%s %s follow-up not asked again: %.1fs left of the time limit, it "
                                                  "needs about %.1fs", model_id, ask.schema_name, time_left, needed)
-                                        out.follow_up = "stopped"  # the first answer is kept, nothing more is sent
+                                        out.follow_up = "stopped"  # the draft is kept, nothing more is sent
                                         break
                                 attempt -= 1  # the same follow-up again: still the second attempt
                                 continue
-                            log.info("%s %s follow-up still busy: the first answer is kept", model_id,
+                            log.info("%s %s follow-up still busy: the draft is kept", model_id,
                                      ask.schema_name)
                     break
                 took = time.perf_counter() - started
@@ -437,7 +439,7 @@ async def generate_validated(
                         continue
                     break
                 add_call(out, model_id, ask.schema_name, took, result.usage, "ok")
-                if attempt == 1 and refine is not None:
+                if kept is None and refine is not None:  # a valid draft, on the model's first try or its second
                     follow_up = refine(value)
                     if follow_up is not None and not follow_up.required and deadline is not None:
                         time_left = deadline - time.perf_counter()
@@ -456,10 +458,11 @@ async def generate_validated(
                     if follow_up is not None:
                         kept, ask = (value, result.served_model), follow_up
                         out.retries += 1
+                        attempt = min(attempt, 1)  # the follow-up gets its own try, after a draft asked again too
                         continue
                 out.value, out.served_model, out.final_model_id = value, result.served_model, model_id
                 return out
-            if kept is not None:  # the refinement failed: the first answer was valid, so use it
+            if kept is not None:  # the refinement failed: the draft was valid, so use it
                 out.value, out.served_model = kept
                 out.final_model_id = model_id
                 return out

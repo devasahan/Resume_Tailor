@@ -160,8 +160,9 @@ def recent_job_words(resume: Resume) -> str:
 
 def coverage_feedback(resume: Resume, analysis: JDAnalysis) -> str | None:
     """Rewrite instructions when must-have JD terms are not shown in the summary or a bullet, else None. Each goes in
-    the most recent company's bullets first (prompt v55: recent_job_words), or in the summary for a broad area, and at
-    an older job only when that job's own work used it."""
+    the most recent company's bullets first (prompt v55: recent_job_words) when that job's dates allow it (a tool only
+    from the year it was in common use: the job may have ended before it was), or in the summary for a broad area or
+    for one no job's dates allow, and at an older job only when that job's own work used it."""
     absent, listed_only = validate.unshown_must_haves(resume, analysis)
     if len(absent) + len(listed_only) < MIN_UNCOVERED_FOR_RETRY:
         return None
@@ -173,8 +174,9 @@ def coverage_feedback(resume: Resume, analysis: JDAnalysis) -> str | None:
         parts.append("These are only listed (in the skills, headline, titles or certifications) but not shown in the "
                      "summary or a bullet: " + ", ".join(f'"{t}"' for t in listed_only) + ".")
     return " ".join(parts) + (
-        f" Put each one in word for word, in one existing bullet of {recent_job_words(resume)}, as part of the work "
-        "that bullet describes, or in the summary for a broad area; at an older job only when that job's own work "
+        f" Put each one in word for word, in one existing bullet of {recent_job_words(resume)}, when its dates allow "
+        "it (a tool only from the year it was in common use), as part of the work that bullet describes, or in the "
+        "summary for a broad area or for one no job's dates allow; at an older job only when that job's own work "
         "used it (a soft skill such as \"stakeholder management\" goes in the summary or in a bullet about that "
         "work, never as a closing \"with stakeholders\" phrase), replacing weaker words so each bullet stays 15-22 "
         "words and the summary "

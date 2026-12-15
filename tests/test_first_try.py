@@ -4,11 +4,12 @@ skipped the rewrite pass that adds them).
 
 (a) "Write it in, no marks": a required skill the resume and notes never show is written in as a small, careful
 mention, and the Check before you send box no longer lists what was added. (b) "Tailor more with the most recent
-company": the job's skills and keywords the work does not show yet go in the most recent company's bullets. (c) In
-estimate mode the most recent job has 2 or 3 bullets with figures and every other job exactly 1 (its first); the
-person's own figures are always kept, even beyond these counts. (d) "Don't want to tailor again": the rewrite pass that
-adds a missing must-have, the post's language or its keywords always runs. Every person, employer and figure here is
-invented."""
+company": the job's skills and keywords the work does not show yet go in the most recent company's bullets, when its
+dates allow them. (c) In estimate mode the most recent job (the one held now, else the first) has 2 or 3 bullets with
+figures and every other job exactly 1 (its first); the person's own figures come first, exactly as given, and never
+count against these limits. (d) "Don't want to tailor again": the rewrite pass that adds a missing must-have, the
+post's language or its keywords always runs, also on a draft the model gave when asked again. Every person, employer
+and figure here is invented."""
 import shutil
 from pathlib import Path
 
@@ -41,6 +42,8 @@ from .test_job_match import (
 )
 from .test_keyword_match import BIG_POST
 from .test_link_choice import TAILOR_PAGE, node_run
+from .test_plan_b import JD as DATA_POST
+from .test_plan_b import career
 
 ROOT = Path(__file__).parent.parent
 SKIPPED = "rewrite pass was skipped"
@@ -110,14 +113,15 @@ def test_the_most_recent_company_comes_first(metrics, plan):
     text = prompts.tailor_system(metrics, plan=plan)
     ats = bullet_rule(text, "ATS WORDING")
     assert ('must be shown: place it in the most recent company\'s bullets (the job marked "Present (current role)" '
-            "in <employers>, else the most recent), or in the summary for a broad area, and at an older job only when "
-            "that job's own work used it; when it is a stretch for that role, make a modest claim inside the sentence "
-            '("with", "using", "alongside") about work it describes, rather than leaving it out') in ats
+            "in <employers>, else the most recent) when that job's dates allow it (a tool only from the year it was "
+            "in common use), or in the summary for a broad area or for one no job's dates allow, and at an older job "
+            "only when that job's own work used it; when it is a stretch for that role, make a modest claim inside the "
+            'sentence ("with", "using", "alongside") about work it describes, rather than leaving it out') in ats
     assert ("work each one in where the candidate's work plausibly used it, the most recent company's bullets first (a "
             "tool or method in the bullet about that work or in its SKILLS row, at an older job only when that job's "
             "own work used it), a broader area in the summary") in ats
-    assert ("cover the JD's must-have skills in the most recent company's bullets first (an older job only for its "
-            "own work), with a modest claim rather than leaving them out") in text
+    assert ("cover the JD's must-have skills in the most recent company's bullets first, within that job's dates (an "
+            "older job only for its own work), with a modest claim rather than leaving them out") in text
     for old in ("usually the most recent role", "most plausible employer", "where it is most plausible",
                 "the app marks"):
         assert old not in text, old
@@ -130,22 +134,25 @@ def test_the_most_recent_company_comes_first(metrics, plan):
 def test_the_metrics_rule_counts_figures_per_job(plan):
     text = prompts.tailor_system("estimate", plan=plan)
     for phrase in (
-        ("The most recent job has 2 or 3 bullets with figures: its first bullet gives two figures, its size and its "
-         'result (for example, instead of "Built backend services using Java, MySQL and AWS": "Built the matchmaking '
-         'service for 83K concurrent players in Java on AWS, cutting queue-to-lobby time from 41 to 32 seconds"), and '
-         "1 or 2 more of its bullets give one figure each (its scale, such as users or runs per day, the tests it runs "
-         "and the regressions they caught, or a cost saved)."),
+        ('The most recent job (the one marked "Present (current role)" in <employers>, else the most recent) has 2 or '
+         "3 bullets with figures: its first bullet gives two figures, its size and its result (for example, instead of "
+         '"Built backend services using Java, MySQL and AWS": "Built the matchmaking service for 83K concurrent '
+         'players in Java on AWS, cutting queue-to-lobby time from 41 to 32 seconds"), and 1 or 2 more of its bullets '
+         "give one figure each (its scale, such as users or runs per day, the tests it runs and the regressions they "
+         "caught, or a cost saved)."),
         "Every other job has exactly 1 bullet with figures, its first, with its size and its result.",
         ("The candidate's own figures (from the hints, the project notes and the original bullets, when given) come "
-         "first, exactly as given, and every one is kept, even beyond these counts: add estimates only where a job "
-         "has fewer."),
+         "first, exactly as given: a job's first bullet gives that project's own figures when it has them, else "
+         "estimates, and every own figure in a bullet the resume keeps stays, even beyond these counts (when a job has "
+         "room for fewer projects than it has, prefer one that gives the candidate's own figure). Other bullets get "
+         "estimates only where a job has fewer bullets with figures than these counts."),
         "never use numbers ending in 0 or 5",  # the style rules stay
         ("Each estimate must be one the candidate could speak to in an interview, so keep them believable rather "
          "than impressive."),
     ):
         assert phrase in text, phrase
     for old in ("asked to confirm or replace it", "at most one more figure bullet", "up to 2 more of its bullets",
-                "Every job's first bullet gives two figures"):
+                "Every job's first bullet gives two figures", "and every one is kept, even beyond these counts"):
         assert old not in text, old
     # 'No figures' never invents one: its rule is as it was
     hints_only = prompts.tailor_system("hints_only", plan=plan)
@@ -154,19 +161,46 @@ def test_the_metrics_rule_counts_figures_per_job(plan):
 
 def test_plan_b_tailors_the_most_recent_job_and_marks_nothing():
     text = prompts.tailor_system("estimate", plan="B")
-    assert ("The most recent job shows the JD's core responsibilities and must-have skills, and every JD skill, tool "
-            "or keyword the work does not show yet, inside its own projects; jobs 2 and 3 show the JD's skills only "
-            "where their own work used them; older jobs show what their own bullets already show.") in text
+    assert ("The most recent job shows the JD's core responsibilities and must-have skills, and each JD skill, tool or "
+            "keyword the work does not show yet that one of its own projects could have used, inside that project; "
+            "jobs 2 and 3 show the JD's skills only where their own work used them; older jobs show what their own "
+            "bullets already show.") in text
     assert ("- Tools: a JD skill, tool or keyword the work does not show yet goes in the most recent job, inside one "
             "of its own projects where that work could have used it, never as a new project; jobs 2 and 3 name a JD "
             "tool, platform or method only for their own work, also when its original bullet does not name it; older "
             "jobs keep their projects, lightly reworded.") in text
     assert ("Every job follows the METRICS rule's counts, older jobs too: its own figures come first (those of its "
-            "original bullets and notes, and the hints), exactly as written, and every one is kept; where they give "
-            "fewer than the count, a bullet whose original gives no figure follows the METRICS rule.") in text
+            "original bullets and notes, and the hints), exactly as written, and every one in a bullet the resume "
+            "keeps is kept; where they give fewer than the count, or none in its first bullet, a bullet whose original "
+            "gives no figure follows the METRICS rule.") in text
     assert "(the app marks" not in text and "for the candidate to check" not in text
     assert "In the three most recent jobs, a bullet whose original gives no figure" not in text
     assert "Older jobs keep the same projects, lightly reworded" in text  # unchanged
+
+
+@pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
+def test_plan_b_adds_to_the_most_recent_job_only_what_its_projects_could_have_used(metrics):
+    """The career plan, filled first, asks the most recent job for each missing term one of its own projects could have
+    used, as the Tools line does: never every term of the post, which its 1-6 bullets could not hold honestly."""
+    text = prompts.tailor_system(metrics, plan="B")
+    focus = bullet_rule(text, "`focus`")
+    assert ("and each JD skill, tool or keyword the work does not show yet that one of its own projects could have "
+            "used, inside that project;") in focus
+    assert "every JD skill, tool or keyword" not in focus
+    assert "where that work could have used it" in bullet_rule(text, "Tools")
+
+
+@pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_career_plan_puts_the_must_haves_in_the_most_recent_role_first(metrics, plan):
+    """Step 2 plans where each must-have goes, before any bullet is written: the most recent role first, as the ATS
+    WORDING rule places it, never spread over the two most recent roles."""
+    text = prompts.tailor_system(metrics, plan=plan)
+    start = text.index("2. Plan the career before writing")
+    step = text[start:text.index("\n", start)]
+    assert ("so that every must-have skill is shown at least once, mostly in the most recent role (an older role only "
+            "for its own work), and nothing is said twice.") in step
+    assert "two most recent roles" not in step
 
 
 # ------------------------------------------------------------------ (d) the rewrite that adds what the post requires
@@ -237,6 +271,46 @@ def test_a_draft_with_only_polish_problems_keeps_the_time_limit(router, registry
     assert validate.missing_language(result.resume, result.analysis, HEALTH_POST) is None
 
 
+class AskedAgain(Counted):
+    """Counted, whose first draft is unusable (it leaves out every employer's entry), so the model is asked again; the
+    draft it gives then is the one the run keeps."""
+
+    def __init__(self, inner, draft=None):
+        super().__init__(inner, draft)
+        self.drafts = 0
+
+    async def generate_structured(self, **kwargs):
+        result = await super().generate_structured(**kwargs)
+        if kwargs["schema_name"] == "tailor_output":
+            self.drafts += 1
+            if self.drafts == 1:
+                result.data["sections"]["experience"] = []
+        return result
+
+
+@pytest.mark.parametrize("limit", [10, 0], ids=["short limit", "no limit"])
+def test_a_draft_that_came_on_the_second_try_gets_the_required_rewrite(router, registry, db, monkeypatch, limit):
+    """The model's first answer was unusable, and the draft it gave when asked again leaves a must-have out: the rewrite
+    that writes it in runs on that draft too, past the time limit and with none."""
+    monkeypatch.setattr(generate, "MIN_FOLLOW_UP_SECONDS", 60.0)
+    db.set_settings({"resume_time_limit_s": limit})
+    client = AskedAgain(FakeClient(registry.get("demo-concise")), replaced("Spark", "batch", skills=True))
+    router.overrides["demo-concise"] = client
+    result = run(router, registry)
+    assert result.status == "ok" and client.kinds() == ["tailor_output", "tailor_output", "tailor_revision"]
+    assert '"Spark"' in client.revision() and not any(SKIPPED in note for note in result.notes)
+    assert validate.unshown_must_haves(result.resume, result.analysis) == ([], [])
+
+
+def test_a_draft_that_came_on_the_second_try_with_only_polish_problems_keeps_the_time_limit(router, registry,
+                                                                                             short_limit):
+    client = AskedAgain(FakeClient(registry.get("demo-concise")), rounded)
+    router.overrides["demo-concise"] = client
+    result = run(router, registry)
+    assert result.status == "ok" and client.kinds() == ["tailor_output", "tailor_output"]
+    assert any(SKIPPED in note for note in result.notes)  # the pass was asked for, and the limit left it out
+
+
 def test_the_few_figures_line_is_in_the_rewrite(router, registry, db):
     db.set_settings({"resume_time_limit_s": 0})  # no limit: the rewrite runs
     client = demo(router, registry, few_figures)
@@ -294,9 +368,10 @@ def test_the_rewrite_puts_a_missing_must_have_in_the_most_recent_company_first()
                          ["Wrote the batch loads in SQL."], ["Built the sales dashboards."]])
     text = tailor.coverage_feedback(resume, ANALYSIS)
     assert text is not None and '"Airflow", "dbt"' in text
-    assert ("Put each one in word for word, in one existing bullet of Northwind Labs, the most recent job, as part of "
-            "the work that bullet describes, or in the summary for a broad area; at an older job only when that job's "
-            "own work used it") in text
+    assert ("Put each one in word for word, in one existing bullet of Northwind Labs, the most recent job, when its "
+            "dates allow it (a tool only from the year it was in common use), as part of the work that bullet "
+            "describes, or in the summary for a broad area or for one no job's dates allow; at an older job only when "
+            "that job's own work used it") in text
     assert "usually the most recent role" not in text and "employer where it fits best" not in text
 
 
@@ -308,6 +383,45 @@ def test_the_rewrite_puts_a_missing_keyword_in_the_most_recent_company_first():
     assert ("Work in each one that the candidate's work plausibly used, once, where it fits naturally: a tool or "
             "method in a bullet of Northwind Labs, the most recent job, about the work that used it (at an older job "
             "only when that job's own work used it), or in its skills row in place of a less related item") in text
+
+
+AI_ANALYSIS = JDAnalysis(target_role="Senior AI Engineer", general_role="AI Engineer", seniority="Senior",
+                         domain="SaaS", must_have_skills=["Python", "LLM", "agentic development"],
+                         nice_to_have_skills=[], keywords=["Python", "LLM", "agentic development"])
+
+
+def test_the_most_recent_company_first_keeps_the_era_rule():
+    """A person between jobs: the most recent job ended in Dec 2022, before LLMs (2023) and agentic development (2025)
+    were in common use. The rewrite that adds a missing must-have runs past the time limit since v55 and names that
+    job, so it keeps the era rule: a must-have goes in that job's bullets only when its dates allow it, else in the
+    summary; written into the job as told before, it was a tool that job could not have used."""
+    profile = Profile(name="Taylor Quinn", companies=[
+        Company(name="Northwind Labs", start="Mar 2019", end="Dec 2022", mode="Remote"),
+        Company(name="Contoso", start="Jan 2016", end="Feb 2019", mode="Remote")])
+    resume = Resume(
+        profile=profile, headline="Senior AI Engineer",
+        summary="Senior AI Engineer with 6+ years of experience building model training pipelines in Python.",
+        skills=[SkillGroup(category="Languages", skills=["Python", "SQL"])],
+        experience=[ResumeExperience(company_index=0, job_title="Senior Machine Learning Engineer", bullets=[
+            "Built model training pipelines in Python for 38 internal teams, cutting failed runs from 101 to 83."]),
+            ResumeExperience(company_index=1, job_title="Machine Learning Engineer", bullets=[
+                "Trained churn models in Python on the order data."])])
+    text = tailor.coverage_feedback(resume, AI_ANALYSIS)
+    assert text is not None and '"LLM", "agentic development"' in text
+    assert ("in one existing bullet of Northwind Labs, the most recent job, when its dates allow it (a tool only from "
+            "the year it was in common use), as part of the work that bullet describes, or in the summary for a broad "
+            "area or for one no job's dates allow;") in text
+    resume.experience[0].bullets[0] = ("Built LLM evaluation and model training pipelines in Python for 38 internal "
+                                       "teams, cutting failed runs from 101 to 83.")
+    assert validate.era_problems(resume) == [
+        "Northwind Labs (Mar 2019 - Dec 2022) mentions LLM, which only became common in 2023."]
+    # the prompt places a must-have the same way, in both plans
+    for plan in ("A", "B"):
+        system = prompts.tailor_system("estimate", plan=plan)
+        assert ("place it in the most recent company's bullets (the job marked \"Present (current role)\" in "
+                "<employers>, else the most recent) when that job's dates allow it (a tool only from the year it was "
+                "in common use), or in the summary for a broad area or for one no job's dates allow,") in system
+        assert "the most recent company's bullets first, within that job's dates" in system
 
 
 def test_a_figure_that_ends_a_line_of_the_persons_own_is_theirs():
@@ -408,6 +522,91 @@ def test_a_demo_run_has_2_or_3_figure_bullets_at_the_most_recent_job_and_1_at_ev
     assert validate.few_figure_bullets(result.resume) is None
 
 
+CONTRACT_FIRST = [  # a contract that ended this autumn is listed first, before the job held now
+    ("Bluefin Commerce", "Data Engineer (Contract)", "Mar 2026", "Oct 2026", [
+        "Built the order sync jobs in Python for the store team.", "Moved the store reports to Snowflake.",
+        "Rebuilt the nightly exports so finance closed sooner."]),
+    ("Northwind Labs", "Senior Data Engineer", "Jan 2021", "Present", [
+        "Built streaming pipelines in Python for the finance team.", "Moved the clinic reports to Snowflake.",
+        "Rebuilt the nightly billing jobs so finance closed the books sooner."]),
+    ("Contoso", "Data Analyst", "Jun 2017", "Dec 2020", [
+        "Built weekly sales dashboards for the regional managers.", "Cleaned the sales data in SQL every week."]),
+]
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_job_held_now_is_the_most_recent_job_for_the_figures(router, registry, db, plan):
+    """The METRICS rule, the demo and the checks read 'the most recent job' as one job: the one held now (marked
+    'Present (current role)' in <employers>, validate.current_job), also when a contract that ended is listed before
+    it. A demo run passes its own checks, and its rewrite never asks one job to cut figures and another to add
+    some."""
+    db.set_settings({"resume_time_limit_s": 0})  # no limit: a rewrite asked for runs
+    client = demo(router, registry)
+    result = run(router, registry, profile=quinn(CONTRACT_FIRST), plan=plan)
+    assert result.status == "ok" and result.metrics_mode == "estimate"
+    counts = {result.resume.profile.companies[exp.company_index].name: sum(map(validate.has_figure, exp.bullets))
+              for exp in result.resume.experience}
+    assert counts["Northwind Labs"] in (2, 3) and counts["Bluefin Commerce"] == counts["Contoso"] == 1, counts
+    assert validate.metric_density_problems(result.resume) == []
+    assert validate.few_figure_bullets(result.resume) is None
+    assert not [warning for warning in result.ats_warnings if warning.startswith("Many bullets carry figures")]
+    asked = " ".join(user for kind, user in client.calls if kind == "tailor_revision")
+    assert "Too many bullets carry numbers" not in asked and "the most recent job, has" not in asked
+
+
+LATER_FIGURES = [  # the person's own figures, each in a later bullet of an older job
+    NO_FIGURE_JOBS[0],
+    ("Bluefin Commerce", "Data Engineer", "Jun 2019", "Feb 2022", [
+        "Wrote the first batch loads from the order database into the warehouse.",
+        "Added data quality checks that caught 37 broken loads before the morning reports."]),
+    ("Contoso", "Data Analyst", "Jul 2016", "May 2019", [
+        "Built weekly sales dashboards for the regional managers.",
+        "Cleaned the sales data for 274 stores in SQL every week."]),
+    ("Fabrikam", "Junior Analyst", "Jan 2014", "Jun 2016", [
+        "Prepared monthly inventory reports for the stores.", "Checked 4,812 invoices a month against orders."]),
+]
+
+
+def test_a_job_with_room_for_fewer_projects_keeps_the_persons_own_figure(router, registry):
+    """Fabrikam's own second bullet gives a figure ('4,812 invoices'), and the page has room for 1 of its 2 projects:
+    the demo keeps that one, as written, rather than inventing a size and a result for the other (prompt v55: a job
+    with room for fewer projects prefers one that gives the person's own figure)."""
+    result = run(router, registry, profile=quinn(LATER_FIGURES), plan="B")
+    assert result.status == "ok" and result.metrics_mode == "estimate"
+    fabrikam = next(exp for exp in result.resume.experience if exp.company_index == 3)
+    assert fabrikam.bullets == ["Checked 4,812 invoices a month against orders."]
+
+
+def test_every_job_opens_with_a_figure_when_its_own_is_in_a_later_bullet(router, registry):
+    """Older jobs whose own figure is in a later bullet still open with a figure (prompt v55: every job's first bullet
+    gives its size and its result, that project's own figures first), and every figure of the person's own is kept."""
+    result = run(router, registry, profile=quinn(LATER_FIGURES), plan="B")
+    assert result.status == "ok"
+    assert validate.first_bullet_problems(result.resume, "B") == []
+    assert not [warning for warning in result.ats_warnings
+                if warning.startswith("These jobs do not open with a measured result")]
+    text = " ".join(bullet for exp in result.resume.experience for bullet in exp.bullets)
+    assert "37 broken loads" in text and "274 stores" in text and "4,812 invoices" in text
+    own = validate.project_notes(result.resume.profile, "B")
+    assert validate.metric_density_problems(result.resume, own) == []
+
+
+def test_the_rewrite_never_asks_to_cut_the_persons_own_figures(router, registry, db):
+    """Plan B in estimate mode: Bluefin Commerce's own bullets each give a figure ('for 300 stores', 'by 40%'), which
+    the demo keeps, so every one of its bullets carries a figure of the person's own. The rewrite pass, asked for other
+    polish, never tells the model to cut them: in a run the person's own figures never count toward the density, in
+    either mode (prompt v55; tailor.run_tailor's own_figures)."""
+    db.set_settings({"resume_time_limit_s": 0})  # no limit: the rewrite runs
+    client = demo(router, registry)
+    result = run(router, registry, jd=DATA_POST, profile=career(6), plan="B")
+    assert result.status == "ok" and result.metrics_mode == "estimate"
+    bluefin = next(exp for exp in result.resume.experience
+                   if result.resume.profile.companies[exp.company_index].name == "Bluefin Commerce")
+    assert len(bluefin.bullets) >= 2 and all(validate.has_figure(bullet) for bullet in bluefin.bullets)
+    asked = client.revision().split(prompts.RETRY_MARKER)[1].split("Revise the previous draft")[0]
+    assert asked.strip() and "Too many bullets carry numbers" not in asked
+
+
 # ------------------------------------------------------------------ (a) no marks
 def test_the_box_lists_only_what_the_job_asks_for(router, registry):
     result = run(router, registry, jd=POST)
@@ -460,7 +659,7 @@ def test_the_readme_and_settings_say_it_plainly():
         "The app does not mark it.",
         "Your most recent job gets 2 or 3 bullets with numbers.",
         "Each other job gets 1: its first bullet, with its size and its result.",
-        "Your own numbers come first and are always kept, even beyond these counts.",
+        "Your own numbers are used first and never changed.",
         ("A rewrite that adds a missing required skill, the post's language or the post's keywords (under 80%) "
          "always runs too, so such a resume takes a little longer."),
     ):
@@ -472,6 +671,7 @@ def test_the_readme_and_settings_say_it_plainly():
         "Second, what the AI added to match the job",
         "at the most plausible employer",
         "every other job in at most 1 more",
+        "Your own numbers come first and are always kept, even beyond these counts.",
     ):
         assert old not in readme, old
     settings = (ROOT / "app/web/templates/settings.html").read_text(encoding="utf-8")
@@ -479,3 +679,32 @@ def test_the_readme_and_settings_say_it_plainly():
     assert ("a rewrite that adds a missing required skill, the post's language or the post's keywords (under 80%) "
             "always runs, so such a resume takes a little longer") in " ".join(
                 settings[start:settings.index("</p>", start)].split())
+
+
+def test_the_readme_and_settings_promise_no_marks():
+    """Since v55 no page shows a person a mark: the README and the Settings page ask them, in plain words, to check the
+    numbers, skills, headline and titles the AI adds, and never say the app flags those for them."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for phrase in (
+        "It cannot know your real history: read every number and every skill it adds before you send it.",
+        "- numbers in bullets: realistic estimates for you to check (default), or only the numbers you give",
+        "- **Metrics are estimates until you check them.**",
+        "- **Related skills come second.**",
+        "Check them, and keep only what you really have.",
+        "When it is not your own current title, check it before you send. The cover letter names your own title.",
+        "Every title stays a suggestion: use a title you can honestly claim.",
+    ):
+        assert phrase in readme, phrase
+    for old in (
+        "the app flags every number and every inferred skill for you to confirm",
+        "realistic estimates flagged for you to confirm",
+        "Metrics are estimates until you confirm them.",
+        "Related skills are marked.",
+        "Each added one is flagged",
+        "when it is not your own current title, it is marked for you to check",
+        'flagged "Use a title you can honestly claim."',
+    ):
+        assert old not in readme, old
+    settings = (ROOT / "app/web/templates/settings.html").read_text(encoding="utf-8")
+    assert '<option value="estimate">Add realistic estimates (check each one before you send)</option>' in settings
+    assert "flagged for you to confirm" not in settings

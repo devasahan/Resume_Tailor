@@ -147,9 +147,11 @@ def test_plan_b_says_a_figure_stays_at_its_own_job():
 
     system = tailor_system(plan="B")
     assert "a figure from one job's original bullets is never another job's" in system
-    # prompt v55: every job follows the METRICS rule's counts, its own figures first and every one kept
+    # prompt v55: every job follows the METRICS rule's counts, its own figures first and every one in a bullet the
+    # resume keeps kept
     assert ("Every job follows the METRICS rule's counts, older jobs too: its own figures come first (those of its "
-            "original bullets and notes, and the hints), exactly as written, and every one is kept") in system
+            "original bullets and notes, and the hints), exactly as written, and every one in a bullet the resume "
+            "keeps is kept") in system
     assert "Older jobs use only the figures of their own original bullets" not in system
 
 
