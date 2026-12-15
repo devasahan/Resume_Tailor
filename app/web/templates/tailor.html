@@ -184,7 +184,7 @@ function resumeNote() {
     el('a', { href: '/profile', text: 'Manage resumes' }));
 }
 
-// The admin's tick boxes (for now): one for each link the chosen resume has saved (Profile page), as the files print
+// The tick boxes (every account's): one for each link the chosen resume has saved (Profile page), as the files print
 // it. Only ticked links are printed on the resume and its cover letter; the choice goes with the request (chosenLinks),
 // so to change it after tailoring, tailor again. The boxes remember the last choice in this browser, per account: a
 // link unticked stays unticked for its address, so a link newly saved starts ticked, as every link does the first time.
@@ -202,7 +202,7 @@ function untickedLinks() {
 }
 // `kept`: ticks to keep as they are on screen, by linkKey, when the same resume's boxes are drawn again
 function showLinks(kept = new Map()) {
-  const r = ME.admin ? resumes.find(x => x.id === chosenId()) : null;
+  const r = resumes.find(x => x.id === chosenId());
   const contact = (r && r.profile.contact) || {};
   const off = new Set(untickedLinks());
   const rows = LINKS.filter(([kind]) => (contact[kind] || '').trim()).map(([kind, name]) => {
@@ -225,7 +225,7 @@ function rememberLinks() {  // the boxes unticked now, then the others remembere
     .slice(0, MAX_UNTICKED)));
 }
 // The links the next resume prints, as the request names them ('linkedin', 'github', 'website'): the ticked ones, or
-// null when there are no boxes (another account, or a resume with no saved link): then every saved link is printed
+// null when there are no boxes (a resume with no saved link): then every saved link is printed
 function chosenLinks() {
   const boxes = $$('#link-rows input');
   return boxes.length ? boxes.filter(box => box.checked).map(box => box.dataset.link) : null;
@@ -240,7 +240,6 @@ const sameLinks = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? nu
 // are read, so a double click makes one resume. A resume deleted meanwhile: true, and the server says so.
 const LINKS_CHANGED = 'Your links changed in another tab. Check the Your links boxes, then press the button again.';
 async function linksStillShown() {
-  if (!ME.admin) return true;
   const boxes = () => $$('#link-rows input');
   const ticks = new Map(boxes().map(box => [box.dataset.key, box.checked]));  // as on screen when it was pressed
   let latest;

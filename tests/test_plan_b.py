@@ -631,14 +631,17 @@ def test_the_tailor_pages_switch(tmp_path):
                                   "chips": [], "calls": [["/api/resumes", None]]}
     assert ready_run["plan b"]["on"] == ["B"] and ready_run["plan b"]["pressed"] == "true"
     assert ready_run["plan b"]["hint"] == hint_b
-    # Plan B is sent with the job, and the result says so
-    assert ready_run["made"]["calls"] == [["/api/tailor", {**JOB, "profile_id": 5, "plan": "B"}]]
+    # Plan B is sent with the job, and the result says so; before a new resume the page reads the saved links again,
+    # for every account (the Tailor page's link ticks)
+    assert ready_run["made"]["calls"] == [["/api/resumes", None],
+                                          ["/api/tailor", {**JOB, "profile_id": 5, "plan": "B"}]]
     assert "Plan B" in ready_run["made"]["chips"]
     # Add or Rewrite cover letter keeps the resume made with the same plan, and makes it again for the other one
     assert ready_run["letter again"]["calls"] == [
         ["/api/runs/7/cover-letter", {"job_link": "https://jobs.example.com/data-engineer"}]]
     assert ready_run["plan a"]["hint"] == hint_a
-    assert ready_run["other plan"]["calls"] == [["/api/tailor", {**JOB, "profile_id": 5}]]  # Plan A: as before
+    assert ready_run["other plan"]["calls"] == [["/api/resumes", None],
+                                                ["/api/tailor", {**JOB, "profile_id": 5}]]  # Plan A: as before
     assert "Plan B" not in ready_run["other plan"]["chips"]
     # a resume uploaded before titles and bullets were kept: Plan B greyed, with the note; pressing it does nothing
     for step in ("old resume", "old pressed"):
@@ -646,7 +649,7 @@ def test_the_tailor_pages_switch(tmp_path):
         assert ready_run[step]["hint"] == PLAN_B_NOTE and ready_run[step]["title"] == PLAN_B_NOTE
     old_first = seen["old first"]
     assert old_first["start"]["greyed"] is True and old_first["start"]["hint"] == PLAN_B_NOTE
-    assert old_first["made"]["calls"] == [["/api/tailor", {**JOB, "profile_id": 6}]]
+    assert old_first["made"]["calls"] == [["/api/resumes", None], ["/api/tailor", {**JOB, "profile_id": 6}]]
     # a run shown again after a reload: its own plan
     restored = seen["restored"]["start"]
     assert restored["on"] == ["B"] and "Plan B" in restored["chips"]

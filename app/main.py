@@ -135,7 +135,7 @@ FILL_FAILED = "The AI could not look for the rest this time."
 FILL_SLOW = "The AI took too long to look for the rest."
 
 # The contact's links: the Profile page's Links box edits them and the Tailor page's tick boxes choose which ones a
-# resume prints (the admin's only, for now), by these names, in the order they are printed
+# resume prints (every account's, on its own resumes), by these names, in the order they are printed
 LINK_KINDS = ("linkedin", "github", "website")
 LINK_NAMES = {"linkedin": "LinkedIn", "github": "GitHub", "website": "Website"}
 MAX_LINK_CHARS = 300  # one link typed in the Links box (the page checks the same), or after a certification
@@ -165,8 +165,8 @@ class TailorRequest(BaseModel):
     # resume whose titles and bullets were kept: plan_b_ready). The page sends it only for Plan B.
     plan: Literal["A", "B"] = "A"
     job_link: str = Field(default="", max_length=2 * 2000)  # the job post's address (checked_job_link); optional here
-    # The admin's tick boxes (for now): the saved links the resume and its letter print, the others are left off
-    # (chosen_links). None, and anything another account sends: every saved link, as before.
+    # The Tailor page's tick boxes (every account's): the saved links the resume and its letter print, the others are
+    # left off (chosen_links). None: every saved link, as before.
     links: list[Literal["linkedin", "github", "website"]] | None = Field(default=None, max_length=len(LINK_KINDS))
 
 
@@ -669,7 +669,7 @@ def carry_education(profile: Profile, earlier: list[Profile]) -> list[str]:
     return list(dict.fromkeys(kept))
 
 
-KEPT_LINKS = "Links kept from your earlier upload: "  # an upload note (the Links box is the admin's only, for now)
+KEPT_LINKS = "Links kept from your earlier upload: "  # an upload note, for every account
 
 
 def carry_links(profile: Profile, earlier: list[Profile]) -> list[str]:
@@ -726,9 +726,9 @@ def resume_entry(entry: dict, registry: Registry, admin: bool) -> dict:
     method = entry["method"]
     profile: Profile = entry["profile"]
     expired = [cert.name for cert in profile.certifications if is_expired(cert.expires)]
-    if not admin:  # of the upload notes, only which project notes were kept: the others name the models
+    if not admin:  # of the upload notes, only what was kept and the Jobs box check: the others name the models
         kept = [note for note in entry["notes"]
-                if note.startswith((KEPT_NOTES, KEPT_JOBS, KEPT_CONTACT)) or note.endswith(JOBS_BOX_CHECK)]
+                if note.startswith((KEPT_NOTES, KEPT_JOBS, KEPT_CONTACT, KEPT_LINKS)) or note.endswith(JOBS_BOX_CHECK)]
         return {
             "id": entry["id"], "created_at": entry["created_at"], "filename": entry["filename"], "method": "",
             "read_with": "", "profile": profile.model_dump(), "warnings": kept + profile_warnings(profile),
@@ -1485,7 +1485,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         jobs = carry_jobs(profile, earlier, replaced)
         profile.education = profile.education[:MAX_EDUCATION]  # as many as the Education box saves
         carry_education(profile, earlier)
-        links = carry_links(profile, earlier) if user.is_admin else []  # the Links box is the admin's only, for now
+        links = carry_links(profile, earlier)  # the Links box is every account's
         contact = carry_contact(profile, earlier)  # the Contact box is every account's
         if kept:
             notes.append(KEPT_NOTES + ", ".join(kept) + ".")
@@ -1661,11 +1661,11 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         return {"resume": resume_entry(entry, registry, user.is_admin)}
 
     @app.put("/api/resumes/{profile_id}/links")
-    def api_resume_links(profile_id: int, body: LinkList, user: Annotated[auth.User, Depends(admin_user)]):
-        """The Profile page's Links box, the admin's only for now (other accounts get 403): LinkedIn, GitHub and the
-        website, typed, changed or cleared. Each is empty or an address of its site that the files can link
-        (checked_link), kept trimmed as typed. Every new resume and cover letter prints them, and the Tailor page's
-        tick boxes choose which."""
+    def api_resume_links(profile_id: int, body: LinkList, user: Annotated[auth.User, Depends(current_user)]):
+        """The Profile page's Links box, for every account's own resumes: LinkedIn, GitHub and the website, typed,
+        changed or cleared. Each is empty or an address of its site that the files can link (checked_link), kept
+        trimmed as typed. Every new resume and cover letter prints them, and the Tailor page's tick boxes choose
+        which."""
         links = {kind: checked_link(kind, getattr(body, kind)) for kind in LINK_KINDS}
 
         def replace(profile: Profile) -> None:
@@ -1781,7 +1781,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             profile_id, profile = found
         if body.plan == "B" and not plan_b_ready(profile):  # an upload made before the titles and bullets were kept
             raise PlainError(409, PLAN_B_NOTE)
-        if body.links is not None and user.is_admin:  # the admin's tick boxes, for now: the rest are left off
+        if body.links is not None:  # the Tailor page's tick boxes, every account's: the rest are left off
             profile = chosen_links(profile, body.links)
         with router.keep_settings():  # one reading of the Settings, for these checks and the run they start
             compare = body.compare and user.is_admin  # users never pick a model: the admin's Settings decide

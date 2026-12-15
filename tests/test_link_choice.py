@@ -1,8 +1,7 @@
-"""Links, the admin's only for now: LinkedIn, GitHub and the website, typed on the Profile page's Links box, and tick
-boxes on the Tailor page that choose which of them a resume and its cover letter print. GitHub has a field of its own,
-so a portfolio is kept and printed beside it; a resume uploaded again keeps the typed links. Every other account works
-as before: no box, no tick boxes, and every link its upload read is printed. Every person, address and company here is
-invented."""
+"""Links, for every account: LinkedIn, GitHub and the website, typed on the Profile page's Links box, and tick boxes on
+the Tailor page that choose which of them a resume and its cover letter print. GitHub has a field of its own, so a
+portfolio is kept and printed beside it; a resume uploaded again keeps the typed links. Each account changes and
+chooses the links of its own resumes only. Every person, address and company here is invented."""
 import io
 import json
 import shutil
@@ -10,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from app import main
@@ -23,6 +23,7 @@ from app.render.docx import cover_docx, resume_docx
 from app.render.pdf import contact_line, render_cover_pdf, render_resume_pdf, web_link
 from app.schemas import Company, Contact, CoverLetter, FitStyle, Profile, TailorResult
 
+from .conftest import USER_PASSWORD, add_user, log_in
 from .test_api import save_profile
 from .test_api import tailor as tailor_request
 from .test_contact_links import contact_paragraph, page_links
@@ -185,7 +186,7 @@ def test_a_run_saved_before_prints_exactly_the_text_it_did(profile):
         assert [target for target, _rect in page_links(pdf)] == [MAIL, f"https://www.{LINKEDIN}", f"https://{GITHUB}"]
 
 
-# ------------------------------------------------------------------ the Profile page's Links box (the admin's only)
+# ------------------------------------------------------------------ the Profile page's Links box (every account's)
 def links_body(entry: dict, **typed) -> dict:
     """The Save links body: the three boxes as the page shows them (what was saved), these ones typed, and the three
     as the page loaded them."""
@@ -194,40 +195,52 @@ def links_body(entry: dict, **typed) -> dict:
     return {**loaded, **typed, "loaded": loaded}
 
 
-def test_the_links_box_saves_the_three_links_trimmed_as_typed(client):
-    entry = upload(client)
+@pytest.mark.parametrize("account", ["admin", "user"])
+def test_the_links_box_saves_the_three_links_trimmed_as_typed(client, user_client, account):
+    browser = client if account == "admin" else user_client
+    entry = upload(browser)
     assert links_of(entry["profile"]["contact"]) == (LINKEDIN, GITHUB, WEBSITE)  # what the upload read
     url = f"/api/resumes/{entry['id']}/links"
     body = links_body(entry, linkedin=f"  https://www.{LINKEDIN}/ ", github=" gitlab.com/tquinn", website="")
-    response = client.put(url, json=body)
+    response = browser.put(url, json=body)
     assert response.status_code == 200, response.text
     saved = response.json()["resume"]
     assert links_of(saved["profile"]["contact"]) == (f"https://www.{LINKEDIN}/", "gitlab.com/tquinn", "")
-    assert stored_links(client, entry["id"]) == (f"https://www.{LINKEDIN}/", "gitlab.com/tquinn", "")
+    assert stored_links(browser, entry["id"]) == (f"https://www.{LINKEDIN}/", "gitlab.com/tquinn", "")
     assert saved["profile"]["contact"]["email"] == "taylor@example.com"  # the rest of the contact stays
     # cleared and typed again
-    again = client.put(url, json=links_body(saved, linkedin="", github="", website=f"https://{WEBSITE}/cv?lang=en"))
+    again = browser.put(url, json=links_body(saved, linkedin="", github="", website=f"https://{WEBSITE}/cv?lang=en"))
     assert again.status_code == 200, again.text
-    assert stored_links(client, entry["id"]) == ("", "", f"https://{WEBSITE}/cv?lang=en")
+    assert stored_links(browser, entry["id"]) == ("", "", f"https://{WEBSITE}/cv?lang=en")
 
 
-def test_a_stale_tab_another_accounts_resume_and_another_account_are_refused(client, user_client):
-    entry = upload(client)
+@pytest.mark.parametrize("account", ["admin", "user"])
+def test_a_stale_tab_another_accounts_resume_and_another_site_are_refused(client, user_client, account):
+    """Each account changes the links of its own resumes only: another account's resume (the admin's too) is 'not
+    found' and stays as it was. A tab opened before a save is refused, and so is a save sent by another website."""
+    add_user(client, "second@example.com")
+    second_user = log_in(TestClient(client.app), "second@example.com", USER_PASSWORD)
+    browser = client if account == "admin" else user_client
+    others = [user_client if account == "admin" else client, second_user]  # the other two accounts
+    entry = upload(browser)
     url = f"/api/resumes/{entry['id']}/links"
     first, second = links_body(entry, github="gitlab.com/tquinn"), links_body(entry, website="")
-    assert client.put(url, json=first).status_code == 200
-    stale = client.put(url, json=second)  # opened before the first save
+    assert browser.put(url, json=first).status_code == 200
+    stale = browser.put(url, json=second)  # opened before the first save
     assert stale.status_code == 409 and stale.json()["detail"] == (
         "The links of this resume were changed in another tab. Reload this page and save again.")
-    assert stored_links(client, entry["id"]) == (LINKEDIN, "gitlab.com/tquinn", WEBSITE)
-    mine = upload(user_client)
-    assert client.put(f"/api/resumes/{mine['id']}/links", json=links_body(mine, github="")).status_code == 404
-    assert client.put("/api/resumes/99999/links", json=first).status_code == 404
-    refused = user_client.put(f"/api/resumes/{mine['id']}/links", json=links_body(mine, github=""))
-    assert refused.status_code == 403 and refused.json()["detail"] == "Only the admin can do that."
-    assert stored_links(user_client, mine["id"]) == (LINKEDIN, GITHUB, WEBSITE)
-    other_site = client.put(url, json=first, headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})
-    assert other_site.status_code == 403
+    assert stored_links(browser, entry["id"]) == (LINKEDIN, "gitlab.com/tquinn", WEBSITE)
+    for other in others:
+        theirs = upload(other)
+        refused = browser.put(f"/api/resumes/{theirs['id']}/links", json=links_body(theirs, github=""))
+        assert refused.status_code == 404 and refused.json()["detail"] == "Resume not found."
+        assert stored_links(other, theirs["id"]) == (LINKEDIN, GITHUB, WEBSITE)
+    assert browser.put("/api/resumes/99999/links", json=first).status_code == 404
+    latest = next(r for r in browser.get("/api/resumes").json()["resumes"] if r["id"] == entry["id"])
+    other_site = browser.put(url, json=links_body(latest, github=""),
+                             headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})
+    assert other_site.status_code == 403 and other_site.json()["detail"] == "Cross-site request refused."
+    assert stored_links(browser, entry["id"]) == (LINKEDIN, "gitlab.com/tquinn", WEBSITE)
 
 
 LINKEDIN_RULE = "The LinkedIn box needs your LinkedIn address, like linkedin.com/in/your-name."
@@ -253,13 +266,15 @@ NOT_GITHUB = ("The Website box is for another site of yours, like a portfolio: p
     ("website", "taylorquinn\u200b.dev", WEBSITE_RULE), ("website", "//evil.example/x", WEBSITE_RULE),
     ("website", f"{WEBSITE}/" + "x" * 300, "The Website box has 316 characters: a link can have up to 300."),
 ])
-def test_only_a_safe_link_on_its_own_site_is_saved(client, kind, value, message):
+@pytest.mark.parametrize("account", ["admin", "user"])
+def test_only_a_safe_link_on_its_own_site_is_saved(client, user_client, account, kind, value, message):
     """Each is empty or a web address a browser can open from the files, on its box's site: refused with a plain
-    message, and nothing is saved."""
-    entry = upload(client)
-    response = client.put(f"/api/resumes/{entry['id']}/links", json=links_body(entry, **{kind: value}))
+    message, and nothing is saved. The same checks and messages for every account."""
+    browser = client if account == "admin" else user_client
+    entry = upload(browser)
+    response = browser.put(f"/api/resumes/{entry['id']}/links", json=links_body(entry, **{kind: value}))
     assert response.status_code == 422 and response.json()["detail"] == message
-    assert stored_links(client, entry["id"]) == (LINKEDIN, GITHUB, WEBSITE)
+    assert stored_links(browser, entry["id"]) == (LINKEDIN, GITHUB, WEBSITE)
 
 
 @pytest.mark.parametrize("kind,value", [
@@ -306,23 +321,33 @@ def test_a_cleared_link_stays_cleared_and_another_persons_resume_gets_none():
     assert main.carry_links(other, [newest, oldest]) == [] and links_of(other.contact) == ("", "", "")
 
 
-def test_an_admin_upload_keeps_the_typed_links_and_says_so(client):
-    entry = upload(client)
+@pytest.mark.parametrize("account", ["admin", "user"])
+def test_every_accounts_new_upload_keeps_the_typed_links_and_says_so(client, user_client, account):
+    browser = client if account == "admin" else user_client
+    entry = upload(browser)
     url = f"/api/resumes/{entry['id']}/links"
     body = links_body(entry, github="gitlab.com/tquinn", website=f"https://{WEBSITE}/cv")
-    assert client.put(url, json=body).status_code == 200
-    again = upload(client, text=NO_LINKS.replace("Austin, TX |", f"Austin, TX | {LINKEDIN}/ |"), name="again.docx")
+    assert browser.put(url, json=body).status_code == 200
+    again = upload(browser, text=NO_LINKS.replace("Austin, TX |", f"Austin, TX | {LINKEDIN}/ |"), name="again.docx")
     assert again["id"] != entry["id"]
     assert links_of(again["profile"]["contact"]) == (f"{LINKEDIN}/", "gitlab.com/tquinn", f"https://{WEBSITE}/cv")
-    assert "Links kept from your earlier upload: GitHub, Website." in again["warnings"]
+    note = "Links kept from your earlier upload: GitHub, Website."
+    assert note in again["warnings"]
+    listed = next(r for r in browser.get("/api/resumes").json()["resumes"] if r["id"] == again["id"])
+    assert note in listed["warnings"]  # the card says so each time it is drawn
 
 
-def test_another_accounts_upload_has_the_files_links_only(user_client):
-    """No Links box, so nothing typed to keep: a new upload has what its file says, as before."""
-    upload(user_client)
+def test_a_users_new_upload_keeps_the_links_of_their_own_earlier_upload_only(client, user_client):
+    """As the admin's, a user's new upload keeps the links of their newest earlier upload of the same person that its
+    file leaves out, and the card says so. Another account's upload of the same person never gives one."""
+    upload(client)  # the admin's, with every link
+    first = upload(user_client, text=NO_LINKS)
+    assert links_of(first["profile"]["contact"]) == ("", "", "")
+    assert not any(warning.startswith("Links kept") for warning in first["warnings"])
+    upload(user_client, name="links.docx")  # the user's own, with every link
     again = upload(user_client, text=NO_LINKS, name="again.docx")
-    assert links_of(again["profile"]["contact"]) == ("", "", "")
-    assert not any(warning.startswith("Links kept") for warning in again["warnings"])
+    assert links_of(again["profile"]["contact"]) == (LINKEDIN, GITHUB, WEBSITE)
+    assert "Links kept from your earlier upload: LinkedIn, GitHub, Website." in again["warnings"]
 
 
 # ------------------------------------------------------------------ the Tailor page's choice
@@ -341,9 +366,9 @@ def printed(client, run_id: int) -> dict[str, list[str]]:
     (["linkedin", "github", "website"], ["linkedin", "github", "website"]), (None, ["linkedin", "github", "website"]),
 ], ids=["GitHub only", "none", "two", "all", "no choice sent"])
 def test_only_the_ticked_links_are_printed(client, monkeypatch, links, kept):
-    """The admin's ticks: the run is made from a copy of the resume without the unticked links, so the page plan, the
-    resume, its letter and their files (PDF and Word, clickable) all leave them off; the saved resume keeps them. No
-    choice sent (the API, scripts): every saved link, as before."""
+    """The ticks (here the admin's): the run is made from a copy of the resume without the unticked links, so the page
+    plan, the resume, its letter and their files (PDF and Word, clickable) all leave them off; the saved resume keeps
+    them. No choice sent (the API, scripts): every saved link, as before."""
     planned = []
     real_plan = tailor_module.plan_pages
     monkeypatch.setattr(tailor_module, "plan_pages",
@@ -371,20 +396,40 @@ def test_only_the_ticked_links_are_printed(client, monkeypatch, links, kept):
         targets)
 
 
-def test_another_accounts_choice_is_ignored_and_every_link_printed(client, user_client):
-    upload(user_client)
-    response = tailor_request(user_client, links=["github"], cover_letter=True, company_name="Fabrikam")
+@pytest.mark.parametrize("links,kept", [
+    (["github"], ["github"]), ([], []), (["website", "linkedin"], ["linkedin", "website"]),
+    (None, ["linkedin", "github", "website"]),
+], ids=["GitHub only", "none", "two", "no choice sent"])
+def test_a_users_ticks_choose_the_links_printed_as_the_admins_do(client, user_client, links, kept):
+    """A user's ticks work as the admin's: the run is made from a copy of the resume without the unticked links, so
+    the resume and its letter leave them off, in the PDF and the Word file (users download the PDFs; the admin can
+    open the Word files), and so does a letter written again. The saved resume keeps them. No choice sent: every
+    saved link. What a user is sent stays as it was."""
+    entry = upload(user_client)
+    extra = {} if links is None else {"links": links}
+    response = tailor_request(user_client, profile_id=entry["id"], cover_letter=True, company_name="Fabrikam", **extra)
     assert response.status_code == 200, response.text
     run = response.json()
     assert set(run) == {"run_id", "status", "error", "pages", "fits", "coverage", "cover_letter", "created_at",
                         "spelling", "plan", "certifications", "check"}  # nothing new in what a user is sent but the
     # plan and the Check before you send lists (prompt v54)
-    every = [MAIL, *OPENS.values()]
+    targets = [MAIL] + [OPENS[kind] for kind in KINDS if kind in kept]
     for name in ("resume", "cover"):
         pdf = user_client.get(f"/api/runs/{run['run_id']}/{name}.pdf").content
-        assert [target for target, _rect in page_links(pdf)] == every, name
-    assert links_of(client.get(f"/api/runs/{run['run_id']}").json()["resume"]["profile"]["contact"]) == (
-        LINKEDIN, GITHUB, WEBSITE)
+        assert [target for target, _rect in page_links(pdf)] == targets, name
+    assert printed(client, run["run_id"]) == dict.fromkeys(("resume.pdf", "cover.pdf", "resume.docx", "cover.docx"),
+                                                            targets)
+    shown = [WORDS[kind] for kind in KINDS if kind in kept]
+    assert contact_text(user_client.get(f"/api/runs/{run['run_id']}/resume.pdf").content) == " \u00b7 ".join(
+        [PLACE_PHONE_MAIL, *shown])
+    expected = tuple(dict(zip(KINDS, (LINKEDIN, GITHUB, WEBSITE)))[kind] if kind in kept else "" for kind in KINDS)
+    assert links_of(client.get(f"/api/runs/{run['run_id']}").json()["resume"]["profile"]["contact"]) == expected
+    assert stored_links(user_client, entry["id"]) == (LINKEDIN, GITHUB, WEBSITE)  # the saved resume is never changed
+    # a letter written again later is the run's: the same links
+    rewritten = user_client.post(f"/api/runs/{run['run_id']}/cover-letter", json={})
+    assert rewritten.status_code == 200, rewritten.text
+    cover = user_client.get(f"/api/runs/{run['run_id']}/cover.pdf").content
+    assert [target for target, _rect in page_links(cover)] == targets
 
 
 def test_a_choice_names_only_the_three_links(client):
@@ -566,40 +611,44 @@ LONG_ADDRESS = f"https://{WEBSITE}/projects/" + "data-pipelines-for-northwind-la
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="runs the Profile page's own script with Node.js")
-def test_the_profile_page_has_the_links_box_for_the_admin_only(tmp_path):
+def test_the_profile_page_has_the_links_box_for_every_account(tmp_path):
     typed = {"0": f"  https://www.{LINKEDIN} ", "1": "gitlab.com/tquinn", "2": ""}
     answer = {"resume": entry_of(7, {**SAVED, "linkedin": f"https://www.{LINKEDIN}", "github": "gitlab.com/tquinn",
                                      "website": ""})}
-    cases = {
-        "user": {"admin": False, "resumes": [entry_of(7, SAVED)]},
-        "admin": {"admin": True, "resumes": [entry_of(7, SAVED)], "answers": {"/api/resumes/7/links": answer},
-                  "steps": [{"name": "saved", "resume": 7, "type": typed, "save": True}]},
-        "too long": {"admin": True, "resumes": [entry_of(7, SAVED)], "steps": [
+    asked = {
+        "box": {"resumes": [entry_of(7, SAVED)], "answers": {"/api/resumes/7/links": answer},
+                "steps": [{"name": "saved", "resume": 7, "type": typed, "save": True}]},
+        "too long": {"resumes": [entry_of(7, SAVED)], "steps": [
             {"name": "refused", "resume": 7, "type": {"1": "github.com/" + "x" * 300}, "save": True}]},
-        "pasted": {"admin": True, "resumes": [entry_of(7, SAVED)], "steps": [
+        "pasted": {"resumes": [entry_of(7, SAVED)], "steps": [
             {"name": "refused", "resume": 7, "type": {"2": LONG_ADDRESS}, "save": True}]},
-        "stale": {"admin": True, "resumes": [entry_of(7, SAVED)], "answers": {
+        "stale": {"resumes": [entry_of(7, SAVED)], "answers": {
             "/api/resumes/7/links": {"error": "The links of this resume were changed in another tab."}},
                   "steps": [{"name": "refused", "resume": 7, "type": {"2": ""}, "save": True}]},
-        "redrawn": {"admin": True, "resumes": [entry_of(7, SAVED)],
+        "redrawn": {"resumes": [entry_of(7, SAVED)],
                     "steps": [{"name": "again", "resume": 7, "type": {"1": "gitlab.com/tquinn"}, "open": True,
                                "load": True}]},
-        "no links yet": {"admin": True, "resumes": [entry_of(7, {**SAVED, "linkedin": "", "github": "", "website": "",
-                                                                 "email": "", "phone": "", "location": ""})]},
+        "no links yet": {"resumes": [entry_of(7, {**SAVED, "linkedin": "", "github": "", "website": "", "email": "",
+                                                  "phone": "", "location": ""})]},
     }
+    cases = {**{name: {**case, "admin": False} for name, case in asked.items()},  # another account than the admin
+             **{f"{name}, admin": {**case, "admin": True} for name, case in asked.items()}}
     seen = node_run(tmp_path, PROFILE_HARNESS, PROFILE_PAGE, cases)
 
-    # another account: the card as before, with every link the upload read; no box
-    assert seen["user"]["start"] == {"contact": {"text": CARD_LINE, "hidden": False}, "box": None}
-    assert seen["user"]["calls"] == ["GET /api/resumes"]
-    # the admin: the box holds what was saved; no maxlength, which would cut a long paste unseen (checked on Save)
-    start = seen["admin"]["start"]
+    # every account has the box, for its own resumes: the admin's page shows and sends what a user's does (it only
+    # asks more when it opens: which reader reads the files); a user's page asks nothing more than its resumes
+    assert seen["box"]["calls"] == ["GET /api/resumes"]
+    assert seen["box, admin"]["calls"] == ["GET /api/resumes", "GET /api/settings", "GET /api/models"]
+    for name in asked:
+        assert {**seen[f"{name}, admin"], "calls": None} == {**seen[name], "calls": None}, name
+    # the box holds what was saved; no maxlength, which would cut a long paste unseen (checked on Save)
+    start = seen["box"]["start"]
     assert start["contact"] == {"text": CARD_LINE, "hidden": False}
     assert start["box"]["summary"] == "Links (3 of 3)" and start["box"]["labels"] == ["LinkedIn", "GitHub", "Website"]
     assert start["box"]["inputs"] == [[LINKEDIN, "linkedin.com/in/your-name", None],
                                       [GITHUB, "github.com/your-name", None], [WEBSITE, "your-name.dev", None]]
     # Save sends each box trimmed and all three as loaded; the box and the card's contact line then show what was saved
-    saved = seen["admin"]["saved"]
+    saved = seen["box"]["saved"]
     assert saved["calls"] == [["PUT", "/api/resumes/7/links", {
         "linkedin": f"https://www.{LINKEDIN}", "github": "gitlab.com/tquinn", "website": "",
         "loaded": {"linkedin": LINKEDIN, "github": GITHUB, "website": WEBSITE}}]]
@@ -723,14 +772,20 @@ LINK_JOB = {"jd": LINK_JD, "profile_id": 5, "spelling": "us", "company_name": "F
             "job_link": "https://jobs.example.com/data-engineer", "cover_letter": True}
 
 
+def but_the_settings_asked(out: dict) -> dict:
+    """What a Tailor page run showed and sent, but what the page asked for when it opened: the admin's page also asks
+    which models will run (/api/settings and /api/models)."""
+    return {**out, "start": {**out["start"], "calls": None}}
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="runs the Tailor page's own script with Node.js")
-def test_the_tailor_page_ticks_the_chosen_resumes_links_for_the_admin_only(tmp_path):
+def test_the_tailor_page_ticks_the_chosen_resumes_links_for_every_account(tmp_path):
     every = entry_of(5, {**SAVED, "linkedin": f"https://www.{LINKEDIN}/"})
     newer = entry_of(6, {**SAVED, "linkedin": "", "github": "github.com/taylorquinn-labs", "website": ""})
     none = entry_of(8, {**SAVED, "linkedin": "", "github": "", "website": ""})
     remembered = json.dumps([f"github {GITHUB}", "website portfolio.example"])  # unticked before
-    cases = {
-        "admin": {"admin": True, "resumes": [every, newer], "steps": [
+    asked = {
+        "ticks": {"resumes": [every, newer], "steps": [
             {"name": "website off", "tick": ["website", False]},
             {"name": "made", "create": [True]},
             {"name": "letter again", "create": [True, True]},
@@ -738,42 +793,45 @@ def test_the_tailor_page_ticks_the_chosen_resumes_links_for_the_admin_only(tmp_p
             {"name": "other links", "create": [True, True]},
             {"name": "other resume", "choose": 6},
         ]},
-        "remembered": {"admin": True, "resumes": [every, newer], "store": {"untickedLinks": remembered}, "steps": [
+        "remembered": {"resumes": [every, newer], "store": {"untickedLinks": remembered}, "steps": [
             {"name": "other resume", "choose": 6},
         ]},
-        "no saved links": {"admin": True, "resumes": [none], "steps": [{"name": "made", "create": [True]}]},
-        "user": {"admin": False, "resumes": [every], "steps": [
-            {"name": "made", "create": [True]},
-            {"name": "letter again", "create": [True, True]},
-        ]},
+        "no saved links": {"resumes": [none], "steps": [{"name": "made", "create": [True]}]},
     }
+    cases = {**{name: {**case, "admin": False} for name, case in asked.items()},  # another account than the admin
+             **{f"{name}, admin": {**case, "admin": True} for name, case in asked.items()}}
     seen = node_run(tmp_path, TAILOR_HARNESS, TAILOR_PAGE, cases)
     shown = [["LinkedIn", LINKEDIN, True, False], ["GitHub", GITHUB, True, False], ["Website", WEBSITE, True, False]]
 
+    # every account has the boxes: the admin's page ticks, remembers and sends what a user's does (it only asks more
+    # when it opens: which models will run)
+    assert seen["ticks, admin"]["start"]["calls"] == ["/api/resumes", "/api/settings", "/api/models"]
+    for name in asked:
+        assert but_the_settings_asked(seen[f"{name}, admin"]) == but_the_settings_asked(seen[name]), name
     # the first time every saved link is ticked, as the files print it; opening the page asks nothing new
-    admin = seen["admin"]
-    assert admin["start"] == {"shown": True, "boxes": shown, "unticked": None, "messages": [],
-                              "calls": ["/api/resumes", "/api/settings", "/api/models"]}
+    ticks = seen["ticks"]
+    assert ticks["start"] == {"shown": True, "boxes": shown, "unticked": None, "messages": [],
+                              "calls": ["/api/resumes"]}
     # an untick is remembered (per account) by its address
-    assert admin["website off"]["unticked"] == [f"website {WEBSITE}"]
-    assert admin["website off"]["boxes"][2] == ["Website", WEBSITE, False, False]
+    assert ticks["website off"]["unticked"] == [f"website {WEBSITE}"]
+    assert ticks["website off"]["boxes"][2] == ["Website", WEBSITE, False, False]
     # the request names the ticked links, after the saved links are read again (the buttons waiting meanwhile); the
     # boxes wait while it runs; the run and the page's address keep them
-    made = admin["made"]
+    made = ticks["made"]
     assert made["calls"] == [["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github"]}]]
     assert made["busyReading"] is True and made["buttonsOn"]
     assert made["busyBoxes"] == [True, True, True] and made["boxes"][0][3] is False and made["messages"] == []
     assert made["current"] == {"run": 7, "links": ["linkedin", "github"]}
     assert made["state"]["links"] == ["linkedin", "github"]
     # Add or Rewrite cover letter keeps the resume made with the same links, and makes it again for other links
-    assert admin["letter again"]["calls"] == [
+    assert ticks["letter again"]["calls"] == [
         ["/api/runs/7/cover-letter", {"job_link": "https://jobs.example.com/data-engineer"}]]
-    assert admin["website on"]["unticked"] == []
-    assert admin["other links"]["calls"] == [
+    assert ticks["website on"]["unticked"] == []
+    assert ticks["other links"]["calls"] == [
         ["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github", "website"]}]]
-    assert admin["other links"]["current"] == {"run": 8, "links": ["linkedin", "github", "website"]}
+    assert ticks["other links"]["current"] == {"run": 8, "links": ["linkedin", "github", "website"]}
     # another resume: its own links, drawn again
-    assert admin["other resume"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", True, False]]
+    assert ticks["other resume"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", True, False]]
 
     # a link unticked before stays unticked; one newly saved (another address) starts ticked
     remembered_start = seen["remembered"]["start"]["boxes"]
@@ -786,13 +844,6 @@ def test_the_tailor_page_ticks_the_chosen_resumes_links_for_the_admin_only(tmp_p
     assert nothing["made"]["calls"] == [["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "profile_id": 8}]]
     assert nothing["made"]["current"]["links"] is None
 
-    # another account: no boxes and no choice, and nothing read again, as before
-    user = seen["user"]
-    assert user["start"] == {"shown": False, "boxes": [], "unticked": None, "messages": [], "calls": ["/api/resumes"]}
-    assert user["made"]["calls"] == [["/api/tailor", LINK_JOB]] and user["made"]["current"]["links"] is None
-    assert user["letter again"]["calls"] == [
-        ["/api/runs/7/cover-letter", {"job_link": "https://jobs.example.com/data-engineer"}]]
-
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="runs the Tailor page's own script with Node.js")
 def test_a_link_saved_in_another_tab_is_shown_before_a_resume_is_made(tmp_path):
@@ -800,12 +851,13 @@ def test_a_link_saved_in_another_tab_is_shown_before_a_resume_is_made(tmp_path):
     link saved on the Profile page in another tab since then ('github.com/taylorquinn') had no box here, so it would be
     left off unseen: before a new resume the page reads the links again, and when they changed it draws the boxes
     again (a newly saved link ticked, the others as they were on screen) and asks the person to check them and press
-    again. The buttons wait while the links are read, so a double click makes one resume."""
+    again. The buttons wait while the links are read, so a double click makes one resume. The same for every
+    account."""
     only_linkedin = entry_of(5, {**SAVED, "github": "", "website": ""})
     with_github = entry_of(5, {**SAVED, "website": ""})  # GitHub saved on the Profile page in another tab
     new_github = entry_of(5, {**SAVED, "github": "github.com/taylorquinn-labs", "website": ""})
     every = entry_of(5, SAVED)
-    cases = {
+    asked = {
         "added": {"admin": True, "resumes": [only_linkedin], "resumesLater": [with_github], "steps": [
             {"name": "first", "create": [True]}, {"name": "again", "create": [True]}]},
         "new address": {"admin": True, "resumes": [with_github], "resumesLater": [new_github],
@@ -821,10 +873,14 @@ def test_a_link_saved_in_another_tab_is_shown_before_a_resume_is_made(tmp_path):
             {"name": "made", "store": {"untickedLinks": json.dumps([f"linkedin {LINKEDIN}"])}, "create": [True]}]},
         "double click": {"admin": True, "resumes": [every], "slow": True, "steps": [{"name": "made", "double": True}]},
     }
+    cases = {**asked, **{f"{name}, user": {**case, "admin": False} for name, case in asked.items()}}
     seen = node_run(tmp_path, TAILOR_HARNESS, TAILOR_PAGE, cases)
     changed = "Your links changed in another tab. Check the Your links boxes, then press the button again."
     every_link = ["linkedin", "github", "website"]
 
+    # a user's page reads the links again and asks the same as the admin's
+    for name in asked:
+        assert but_the_settings_asked(seen[f"{name}, user"]) == but_the_settings_asked(seen[name]), name
     # nothing is made yet: the new link gets its box, ticked as a newly saved link is, for the person to check
     first = seen["added"]["first"]
     assert first["calls"] == [["/api/resumes", None]] and first["messages"] == [changed]
