@@ -21,7 +21,6 @@ from ..prompts import (
 from ..render.pdf import remember_resume_pdf, resume_sheet
 from ..schemas import (
     MAX_CERTIFICATIONS,
-    PRINTED_CERTIFICATIONS,
     CoverLetter,
     CoverLetterOut,
     FitStyle,
@@ -37,7 +36,7 @@ from ..schemas import (
 from ..storage.db import Database
 from ..timing import Steps
 from . import languages, rules, spelling, validate
-from .facts import candidate_facts, is_current
+from .facts import candidate_facts, is_current, unexpired_certifications
 from .fit import (
     MAX_PAGES,
     render_smallest,
@@ -449,9 +448,9 @@ def resume_checks(result: TailorResult, jd_text: str) -> dict:
 
 
 def certification_names_of(result: TailorResult, jd_text: str) -> list[str]:
-    """The names a run's checks keep out of the text, in either Settings mode: the rows (or, while the section was
-    off, the job post's certifications the model listed), the person's own and the job post's credential
-    abbreviations (CISSP, PMP) in `jd_text`."""
+    """The names a run's checks keep out of the text: the rows of a run made before layout 3 with Settings >
+    Certifications section on, or the job post's certifications the model listed (every new run, and such a run made
+    with it off), the person's own and the job post's credential abbreviations (CISSP, PMP) in `jd_text`."""
     assert result.resume is not None
     return ([row.name for row in result.certifications] + result.posting_certifications
             + [cert.name for cert in result.resume.profile.certifications]
@@ -688,10 +687,11 @@ async def fit_report(resume: Resume, paper: str, page_target: int = 0,
 async def refit(resume: Resume, paper: str, page_target: int = 0, analysis: JDAnalysis | None = None,
                 jd: str = "", style: FitStyle | None = None) -> tuple[Resume, FitStyle, int, bool, list[str],
                                                                      dict[str, int]]:
-    """Fit after the printed certifications changed (ticked on the Tailor page). A run made since the one-page rule
-    (`page_target` 1 or 2): its pages at the design's own sizes in its own layout and page break (`style`, the run's
-    saved style: page_fit.own_design), with the fewest bullets removed (page_fit.fit_new; `analysis` and the post's
-    text `jd` keep the posting's must-haves and its language at the current job). An older run (0): the largest style
+    """Fit after the printed certifications changed (ticked on the Tailor page, a run made before layout 3: a new run
+    has no rows to tick). A run made since the one-page rule (`page_target` 1 or 2): its pages at the design's own
+    sizes in its own layout and page break (`style`, the run's saved style: page_fit.own_design), with the fewest
+    bullets removed (page_fit.fit_new; `analysis` and the post's text `jd` keep the posting's must-haves and its
+    language at the current job). An older run (0): the largest style
     that keeps two pages, or else the fewest bullets removed (the last bullets of the jobs with the most). Returns
     (resume, style, pages, fits, notes, {employer: bullets removed}); the resume given is never changed."""
     if page_target:
@@ -751,9 +751,10 @@ async def run_tailor(
     settings = router.settings()
     paper = settings["paper_size"]
     metrics_mode = settings.get("metrics_mode", "estimate")
-    # Settings > Certifications section. Off: no section and no rows to tick, and the model is shown no certifications;
-    # it lists only the job post's own, whose names the checks keep out of the text
-    certifications_on = bool(settings.get("certifications_section", False))
+    # Every certification the person saved that has not expired is printed (layout 3, Item 17: the Settings switch is
+    # gone, and one a database still holds is ignored). So the model is shown none of them and never picks: every
+    # prompt takes the switch's old "off" path (certifications_section=False), and the model lists only the job post's
+    # own certifications, whose names the checks keep out of the text, as they do the person's own
     limit = float(settings.get("resume_time_limit_s", 30) or 0) if time_limit is None else time_limit  # 0: none
     # with a letter, the time it is expected to take is kept free too, so it is ready when the resume is (by the
     # model asked for: a backup that writes the draft writes the letter too)
@@ -789,25 +790,26 @@ async def run_tailor(
         revision_schema = strict_json_schema(TailorRevision)
         steps.mark("models")
 
-        # the page plan leaves room for the person's certifications only while they can be printed
-        planned = profile if certifications_on else profile.model_copy(update={"certifications": []})
+        # the page plan leaves room for every certification the resume prints (page_fit._plan_resume)
         relevance = job_relevance(profile, jd)
 
         def plan_bullets() -> tuple[int, list[int]]:
             steps.mark("thread wait")  # from the request for a worker thread until this line runs in it
-            return plan_pages(planned, paper, today, relevance)
+            return plan_pages(profile, paper, today, relevance)
 
-        if plan_is_cached(planned, paper, today, relevance):  # answered at once: no worker thread to wait for
+        if plan_is_cached(profile, paper, today, relevance):  # answered at once: no worker thread to wait for
             steps.mark("thread wait")
-            target, budget = plan_pages(planned, paper, today, relevance)
+            target, budget = plan_pages(profile, paper, today, relevance)
         else:
             target, budget = await asyncio.to_thread(plan_bullets)  # pages (1 or 2), bullets per employer
         # the style the run is laid out at: the design's own sizes, and for a two-page plan of 5 or more jobs page 2
         # starting at the third job (page 1 holds only the two most recent)
         run_style = plan_style(paper, target, len(profile.companies))
         steps.mark("bullet plan")
+        # "certifications_section" False: the demo models list only the job post's certifications (none), as the
+        # prompt's one-line rule asks a real model
         context = {"profile": profile.model_dump(), "jd": jd, "hints": hints, "bullets": budget, "metrics": metrics_mode,
-                   "spelling": spelling, "certifications_section": certifications_on, "paper": paper, "plan": plan}
+                   "spelling": spelling, "certifications_section": False, "paper": paper, "plan": plan}
         # what the person gave as true: the hints, the facts and their project notes (as the model reads them; Plan B:
         # and each job's title and original bullets)
         own_notes = validate.project_notes(profile, plan)
@@ -838,9 +840,8 @@ async def run_tailor(
                     if 0 <= entry.company_index < len(profile.companies):
                         entry.job_title = profile.companies[entry.company_index].job_title
             resume = validate.build_resume(profile, out)
-            if certifications_on:  # off: nothing is printed, whatever the model picked; on: the first 3 they have
-                resume.certifications, _rows = validate.resolve_certifications(profile, out.certifications, today,
-                                                                               PRINTED_CERTIFICATIONS)
+            # every one the person saved that has not expired, in the Profile page's order, whatever the model listed
+            resume.certifications = unexpired_certifications(profile, today)
             validate.assert_certifications_held(resume)
             # a certification is printed only in its own section, and only when the person has it
             validate.remove_certification_skills(resume, certification_names(out))
@@ -893,8 +894,9 @@ async def run_tailor(
         posted_credentials = validate.credential_abbreviations(jd)
 
         def certification_names(out: TailorOutput) -> list[str]:
-            """What the checks keep out of the skills and the text: the model's picks (while the section is off, the
-            job post's certifications it listed), the person's own and the job post's credential abbreviations."""
+            """What the checks keep out of the skills and the text: what the model listed (the job post's own
+            certifications, as the one-line rule asks), the person's own and the job post's credential
+            abbreviations."""
             return ([pick.name for pick in out.certifications] + [cert.name for cert in profile.certifications]
                     + posted_credentials)
 
@@ -1120,8 +1122,7 @@ async def run_tailor(
                 feedback.append(
                     "These certification names appear in the headline, summary or bullets: "
                     + ", ".join(f"'{name}'" for name in dict.fromkeys(term for _where, term in named))
-                    + (". Certifications are shown only in their own section" if certifications_on
-                       else ". Certifications are never named in this resume")
+                    + ". Certifications are never named in this resume"  # as the one-line rule says
                     + " (the CERTIFICATIONS rule), so take every "
                     "one out of the text. Keep the skill itself and the work it describes (for example 'AWS', not "
                     "'AWS Certified Solutions Architect'), and keep each sentence's length."
@@ -1179,16 +1180,16 @@ async def run_tailor(
                 user=revise_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
                                  analysis=without_certifications(output), plan=output.career_plan,
                                  draft=draft_text(resume), problems=" ".join(feedback),
-                                 certifications=profile.certifications, certifications_section=certifications_on,
+                                 certifications=profile.certifications, certifications_section=False,
                                  pages=target, plan_mode=plan),
                 schema=revision_schema, schema_name="tailor_revision",
                 parse=revised,
                 context={**context, "draft": resume.model_dump(exclude={"profile"})},  # read only by the demo models
             )
 
-        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=certifications_on, plan=plan)
+        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan)
         user_prompt = tailor_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
-                                  certifications=profile.certifications, certifications_section=certifications_on,
+                                  certifications=profile.certifications, certifications_section=False,
                                   pages=target, plan=plan)
         steps.mark("prompts")
         deadline = time.perf_counter() + ai_seconds if ai_seconds is not None else None  # the draft is asked now
@@ -1265,7 +1266,7 @@ async def run_tailor(
             # a one-page plan that fills its page runs over by less than one bullet, so a draft as long as its plan
             # loses that one by design (page_fit.planned_removals): never a reason for a whole new (paid) draft. On
             # two pages instead (one page out of reach), the shorter draft is its only way back, so it all counts
-            beyond_plan -= await asyncio.to_thread(planned_removals, planned, budget, target, paper, run_style)
+            beyond_plan -= await asyncio.to_thread(planned_removals, profile, budget, target, paper, run_style)
         if beyond_plan >= MIN_REMOVED_FOR_SHORTER and deadline is None:
             # no time limit (a compare run, or Settings > Time limit 0): the model may say more in fewer bullets than
             # trimming leaves, so it is asked once for a draft with as many bullets as the trimmed one keeps
@@ -1273,10 +1274,9 @@ async def run_tailor(
             smaller = [0] * len(profile.companies)
             for exp in fitted.resume.experience:
                 smaller[exp.company_index] = len(exp.bullets)
-            shorter_system = tailor_system(metrics_mode, spelling, certifications_section=certifications_on,
-                                           plan=plan)
+            shorter_system = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan)
             shorter_user = tailor_user(jd, profile.companies, hints, facts, shorten=True, bullets=smaller, today=today,
-                                       certifications=profile.certifications, certifications_section=certifications_on,
+                                       certifications=profile.certifications, certifications_section=False,
                                        pages=target, plan=plan)
             try:
                 await generate_validated(
@@ -1342,13 +1342,12 @@ async def run_tailor(
         result.resume = resume
         result.analysis = output.jd_analysis
         result.career_plan = output.career_plan
-        result.certifications = (validate.resolve_certifications(profile, output.certifications, today)[1]
-                                 if certifications_on else [])  # off: no rows to tick on the Tailor page
-        # off: the job post's certifications the model listed are kept (never printed), so the checks after an edit or
-        # a new cover letter keep their names out of the text too (cleaned as the rows' names are)
+        # no rows to tick (result.certifications stays []): every certification the person saved is printed. The job
+        # post's certifications the model listed are kept (never printed), so the checks after an edit or a new cover
+        # letter keep their names out of the text too (cleaned as the rows' names were)
         listed = [name for name in (validate.clean_text(pick.name)[:validate.CERT_NAME_LIMIT].strip()
                                     for pick in output.certifications) if name]
-        result.posting_certifications = [] if certifications_on else listed[:MAX_CERTIFICATIONS]
+        result.posting_certifications = listed[:MAX_CERTIFICATIONS]
         result.style, result.pages, result.fits, result.page_target = style, pages, fits, target
         # the final text and style, as saved: the preview and the first download are served without a new layout
         remember_resume_pdf(resume, style, document, fitted_pdf)

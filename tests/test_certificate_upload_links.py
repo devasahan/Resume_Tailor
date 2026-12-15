@@ -29,7 +29,7 @@ from app.schemas import Certification
 from .test_api import tailor
 from .test_certificate_upload import DEMO, FONTS, Answer, answer, taylor
 from .test_certification_link_fixes import hyperlink, word_bytes
-from .test_certification_links import certifications_on, stored, verify_links
+from .test_certification_links import stored, verify_links
 from .test_link_speed import _letter, _Page
 
 BADGE = "https://www.credly.com/badges/00000000-0000-4000-8000-00000000000"  # + a digit: one badge each
@@ -506,11 +506,9 @@ def test_a_certificates_name_linked_to_a_course_page_gives_no_link():
 
 
 # ------------------------------------------------------------------ through the app
-def test_the_upload_adds_each_line_with_its_link_save_keeps_it_and_a_new_resume_prints_verify(client):
+def test_the_upload_adds_each_line_with_its_link_save_keeps_it_and_a_new_resume_prints_credential(client):
     """Upload certificates with a Word file of clickable names: each line the box gets ends with its link; Save
-    certifications keeps each link; a new resume (Certifications section on) prints an underlined Verify that opens
-    it."""
-    certifications_on(client)
+    certifications keeps each link; a new resume prints an underlined Credential that opens it."""
     resume_id = taylor(client)
     data = answer(client, resume_id, [("certifications.docx", word("My certifications", *NAMES[:2]))])
     assert data["lines"] == NAMES_LINES[:2] and data["notes"] == []
@@ -520,7 +518,7 @@ def test_the_upload_adds_each_line_with_its_link_save_keeps_it_and_a_new_resume_
     run = tailor(client, profile_id=resume_id).json()
     assert [(c["name"], c["url"]) for c in run["resume"]["certifications"]][:2] == [(CKAD, B1), (CSM, B2)]
     pdf = client.get(f"/api/runs/{run['run_id']}/resume.pdf").content
-    assert [(text, uri) for text, uri, *_edges in verify_links(pdf)][:2] == [("Verify", B1), ("Verify", B2)]
+    assert [(text, uri) for text, uri, *_edges in verify_links(pdf)][:2] == [("Credential", B1), ("Credential", B2)]
 
 
 def test_a_pdf_upload_through_the_app_adds_each_line_with_its_link(client):

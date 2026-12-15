@@ -4,8 +4,9 @@ Pure Python: no system libraries (no Pango/Cairo/GTK), so the file is the same o
 font family (Inter, in four weights), single column, real text, no tables, images or icons: the layout ATS parsers read
 best. The contact line's email is clickable (an invisible link annotation over its text, so it looks as without it),
 and LinkedIn, GitHub and the website print as short words, 'LinkedIn', 'GitHub' and 'Portfolio', underlined and
-opening their addresses, as the owner's own resume does (contact_items); so does a 'Verify' at the end of a
-certification's line when it has a link (certification_runs).
+opening their addresses, as the owner's own resume does (contact_items); so does a certification's link: the word
+'Credential' on the right of its line in a new resume (credential_line), and a 'Verify' at the end of its line in a run
+made before (certification_runs).
 
 The look is the owner's design "standard" (a US Letter page drawn at 816 x 1056 CSS px): a centred header (the name,
 the title line: the title, then its specialties after lighter bars, and the contact line), small spaced capitals in
@@ -20,7 +21,10 @@ The code is a small typesetter: measure text, wrap it into lines, draw the lines
 also gives a clean text layer for ATS extraction. A page break never splits a bullet, and never leaves a section heading
 or a job line alone at the bottom of a page. A resume made since the two-page layout (FitStyle.layout 2) prints its
 Certifications before Education and only the graduation date on an education row, and a two-page one for a career of 5
-or more jobs starts page 2 at its third job (FitStyle.break_before_job). Laying out needs no fonts (text widths come
+or more jobs starts page 2 at its third job (FitStyle.break_before_job). Since layout 3 (every new resume) the
+Certifications section prints every certification the person saved that has not expired, each line the name and the
+issuing company (printed_issuer) on the left and an underlined 'Credential' on the right, with no dates and no
+'Verify' (credential_line). Laying out needs no fonts (text widths come
 from the font tables, text_width): a sheet notes what to draw, and only the file made (Sheet.finish) loads the fonts
 and draws it, so a size that is only tried (a fit step, a cover letter size) costs no font load.
 
@@ -142,9 +146,10 @@ RULE_WIDTH = 0.75  # points: the design's 1 px rules, and the underline under a 
 UNDERLINE_DROP = 348 / 2048  # an underline's top is this share of the font size under the baseline (Inter's own)
 
 # The words printed for a link, as the owner's own resume prints them: the contact line's LinkedIn, GitHub (GitLab for
-# an address there) and website (link_word), and the word at the end of a certification's line (certification_runs)
+# an address there) and website (link_word), the word on the right of a certification's line since layout 3
+# (credential_line), and the word at the end of it in a run made before (certification_runs)
 LINKEDIN_WORD, GITHUB_WORD, GITLAB_WORD, WEBSITE_WORD = "LinkedIn", "GitHub", "GitLab", "Portfolio"
-VERIFY = "Verify"
+CREDENTIAL, VERIFY = "Credential", "Verify"
 
 SPACES = re.compile(r"(\s+)")
 
@@ -423,8 +428,8 @@ class Run:
     then says whether the weight reads as bold (SemiBold and Bold do: the Word file uses it). `color` is a hex colour
     ("" for the body text's), `tracking` the letter spacing in em. `link` is the address the text opens when clicked
     ("" for none): a link annotation over it in the PDF, a hyperlink in the Word file, in the run's own look.
-    `underline` draws a thin line under the text in its own colour (a word that is a link: 'LinkedIn', 'Verify'); it
-    changes neither the line's height nor where it wraps."""
+    `underline` draws a thin line under the text in its own colour (a word that is a link: 'LinkedIn', 'Credential',
+    'Verify'); it changes neither the line's height nor where it wraps."""
     text: str
     bold: bool = False
     weight: str = ""
@@ -722,9 +727,13 @@ class Sheet:
             self.y += height
         self.y += after
 
-    def row(self, left: list[Run], right: str, rest: list[Run] | None = None, size: float | None = None) -> None:
+    def row(self, left: list[Run], right: str, rest: list[Run] | None = None, size: float | None = None,
+            link: str = "") -> None:
         """Text on the left at `size` (the body size when not given), its dates right-aligned on the first line in
-        smaller gray type, on the same baseline; `rest` goes on the lines under it, from the left margin.
+        smaller gray type, on the same baseline; `rest` goes on the lines under it, from the left margin. With a `link`
+        (the address it opens), the text on the right is a word for that link, underlined in its gray, as the contact
+        line's words are: a certification's 'Credential' (credential_line). The left text wraps by words in the room
+        left of it, as beside the dates.
 
         The gap before the dates is filled with real spaces. They are invisible, but without them PDF readers that
         group text by position (pdfminer, and ATS built like it) see the dates as a separate block and put them
@@ -746,8 +755,8 @@ class Sheet:
                 if count > 0:
                     filler = Piece(" " * count, REGULAR, count * space_w, MUTED)
                     self._draw([filler], self.margin + used, self.y, date_size, date_height)
-                self._draw([Piece(right, REGULAR, right_w, MUTED)], self.margin + self.width - right_w, self.y,
-                           date_size, date_height)
+                self._draw([Piece(right, REGULAR, right_w, MUTED, link=link, underline=bool(link))],
+                           self.margin + self.width - right_w, self.y, date_size, date_height)
             self.y += height
 
     def values_lines(self, values: str, values_x: float) -> list[Line]:
@@ -1030,11 +1039,47 @@ def education_runs(edu: Education, layout: int = 0) -> list[Run]:
     return [Run(edu.school, weight=SEMIBOLD, color=INK)]
 
 
+# An issuer that joins LinkedIn (or LinkedIn Learning) and one other company with 'and' or '&', in either order
+_WITH_LINKEDIN = re.compile(r"(?P<before>.+?)\s+(?:and|&)\s+linkedin(?:\s+learning)?|linkedin(?:\s+learning)?\s+"
+                            r"(?:and|&)\s+(?P<after>.+)", re.IGNORECASE)
+_LINKEDIN_LEARNING = re.compile(r"linkedin\s+learning", re.IGNORECASE)
+
+
+def printed_issuer(issuer: str) -> str:
+    """The issuer as a certification's line prints it since layout 3: only the company that issues it, as the owner's
+    own resume shows it. 'LinkedIn Learning' prints as 'LinkedIn'; an issuer that joins LinkedIn and one other company
+    ('Microsoft and LinkedIn', 'Microsoft & LinkedIn', 'LinkedIn and Microsoft') prints as that other company
+    ('Microsoft', the owner's choice), as written; every other issuer prints as written. Any letter case and extra
+    spaces. Only what is printed changes: the text saved on the Profile page, and in the run, stays as it is."""
+    plain = " ".join(issuer.split())
+    if _LINKEDIN_LEARNING.fullmatch(plain):
+        return LINKEDIN_WORD
+    joined = _WITH_LINKEDIN.fullmatch(plain)
+    if joined:
+        return printed_issuer(joined.group("before") or joined.group("after"))
+    return issuer.strip()
+
+
+def credential_line(cert: Certification) -> tuple[list[Run], str, str]:
+    """A certification's line since layout 3: (what goes on the left, the word on the right, the address it opens).
+    The left is the name (SemiBold, dark), then a middle dot and the issuer as printed (printed_issuer) in gray, or the
+    name alone without an issuer; it wraps by words in the room left of the word, as a job line wraps beside its
+    dates. The right, where the dates were, is 'Credential' in the dates' size and gray, underlined, opening the
+    certification's own link when it is a safe web address (web_link), else nothing ("", ""). No dates and no
+    'Verify'. The PDF (Sheet.row), the Word file and the page fit (fit.py, page_fit.py, through Sheet.row_height) all
+    use it."""
+    issuer = printed_issuer(cert.issuer)
+    left = [Run(cert.name, weight=SEMIBOLD, color=INK)] + ([Run(f" \u00b7 {issuer}", color=SOFT)] if issuer else [])
+    link = web_link(cert.url)
+    return left, CREDENTIAL if link else "", link
+
+
 def certification_runs(cert: Certification) -> list[Run]:
     """A certification's line, like an education line: the name (SemiBold, dark), then ' · Issuer' in gray; and when
     it has a link that is a safe web address (web_link), ' · Verify', the word underlined in the dates' gray as the
     contact line's words are, opening the link: 'Name · Issuer · Verify'. Without one (every run saved before) the line
-    is as it was. The PDF, the Word copy and the page fit (fit.py, page_fit.py) all measure these runs."""
+    is as it was. The PDF, the Word copy and the page fit (fit.py, page_fit.py) all measure these runs.
+    This is the line of a run made before layout 3, its issuer as written: a new resume prints credential_line."""
     link = web_link(cert.url)
     after = (f" · {cert.issuer}" if cert.issuer else "") + (" · " if link else "")
     runs = [Run(cert.name, weight=SEMIBOLD, color=INK)] + ([Run(after, color=SOFT)] if after else [])
@@ -1062,7 +1107,8 @@ def split_certification_line(cert: Certification, size: float, width: float) -> 
 
 def certification_dates(cert: Certification) -> str:
     """Its dates on the right, like a job's: 'Mar 2023 – Mar 2026' (earned – expires), 'Feb 2020' when it does not
-    expire, 'Expires Mar 2026' when the date it was earned is not known."""
+    expire, 'Expires Mar 2026' when the date it was earned is not known. Only in a run made before layout 3: a new
+    resume prints no dates, 'Credential' takes their place (credential_line)."""
     if cert.year and cert.expires:
         return fmt_dates(cert.year, cert.expires)
     return cert.year or (f"Expires {cert.expires}" if cert.expires else "")
@@ -1219,15 +1265,26 @@ def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> S
             if extra:
                 sheet.para(extra)
 
-    def certifications() -> None:  # only ones the person has, best for the job first
-        dated = [(cert, certification_dates(cert)) for cert in resume.certifications]
-        rows = [(*sheet.certification_line(cert, dates), dates) for cert, dates in dated]  # 'Verify' may go under
-        heights = [sheet.row_height(left, dates, rest) for left, rest, dates in rows]
+    def certifications() -> None:  # only ones the person has
+        # (left, right, line under it, the right's link): since layout 3 every one they saved and has not expired, in
+        # the Profile page's order, the name and the issuer with an underlined 'Credential' on the right
+        # (credential_line); before it the picks they have, best for the job first, with their dates ('Verify' may go
+        # under)
+        rows: list[tuple[list[Run], str, list[Run], str]] = []
+        for cert in resume.certifications:
+            if style.layout >= 3:
+                left, word, link = credential_line(cert)
+                rows.append((left, word, [], link))
+            else:
+                dates = certification_dates(cert)
+                left, rest = sheet.certification_line(cert, dates)
+                rows.append((left, dates, rest, ""))
+        heights = [sheet.row_height(left, right, rest) for left, right, rest, _link in rows]
         sheet.heading("CERTIFICATIONS", keep=heights[0])
-        for index, ((left, rest, dates), height) in enumerate(zip(rows, heights)):
+        for index, ((left, right, rest, link), height) in enumerate(zip(rows, heights)):
             sheet.space(ENTRY_GAP * unit if index else 0.0)
             sheet.keep(height)
-            sheet.row(left, dates, rest)
+            sheet.row(left, right, rest, link=link)
 
     # since the two-page layout Certifications come before Education; before it, after
     sections = [(resume.certifications, certifications), (p.education, education)]

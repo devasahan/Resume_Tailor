@@ -1099,8 +1099,10 @@ class FakeClient(LLMClient):
                                                      if term not in must[:6])][:max(4, len(optional))],
                 "keywords": keywords,
             },
-            # none while the Certifications section is off (Settings): a real model then lists only the job post's
-            # own certifications, which are never printed and only keep their names out of the resume
+            # none for every new run (run_tailor sends "certifications_section" False since layout 3: every
+            # certification the person saved is printed): a real model then lists only the job post's own
+            # certifications, which are never printed and only keep their names out of the resume. The picks below
+            # are what a run made before with Settings > Certifications section on was given
             "certifications": (demo_certifications(jd, ctx.get("profile", {}).get("certifications", []) or [])
                                if ctx.get("certifications_section", True) else []),
             "career_plan": [  # recent jobs show more of the JD, with more scope

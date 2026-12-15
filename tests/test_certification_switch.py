@@ -1,11 +1,12 @@
-"""Settings > Certifications section: an on/off switch, off by default.
+"""Settings > Certifications section was an on/off switch, off by default. It is gone (Item 17): every certification
+the person saved that has not expired is printed on each new resume (tests/test_all_certifications.py), and a value a
+database still holds changes nothing (store_old_switch keeps one, as such a database does).
 
-While it is off, no resume gets a CERTIFICATIONS section, the Tailor page gets no rows to tick, and the model is
+Every new run takes the switch's old "off" path for the model: no rows to tick on the Tailor page, and the model is
 not shown the person's certifications: it only lists the ones the job post names, which are never printed and only
 keep their names out of the text (in the first draft, the fix round, the shorter draft, the cover letter and
-Compare). In both modes, the credential abbreviations a job post names (CISSP, PMP) stay out of the skills and the
-text whatever the model lists. The lists saved on the Profile page never change. Switched on, everything works as
-before (test_certifications.py switches it on for its own tests).
+Compare). The credential abbreviations a job post names (CISSP, PMP) stay out of the skills and the text whatever the
+model lists. The lists saved on the Profile page never change.
 """
 import asyncio
 import io
@@ -41,6 +42,7 @@ from app.schemas import Certification, Company, Profile, TailorOutput
 from app.storage.db import Database
 
 from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, SAMPLE_JD, SAMPLE_RESUME_TEXT, log_in
+from .test_all_certifications import store_old_switch
 from .test_api import save_profile, tailor
 from .test_jobs import answer
 from .test_validate import make_output
@@ -72,8 +74,8 @@ def docx_lines(data: bytes) -> list[str]:
     return [p.text for p in Document(io.BytesIO(data)).paragraphs]
 
 
-@pytest.fixture
-def certified(profile) -> Profile:
+@pytest.fixture(name="certified")
+def certified_profile(profile) -> Profile:
     """The shared profile plus two certifications the person has passed."""
     copy = profile.model_copy(deep=True)
     copy.certifications = [CKA.model_copy(), GCP.model_copy()]
@@ -112,37 +114,31 @@ def tailored(router, profile, model="demo-concise", jd=SAMPLE_JD, **kwargs):
                                   **kwargs))
 
 
-# ------------------------------------------------------------------ the setting
-def test_the_switch_is_off_by_default(db, client):
-    assert config.DEFAULT_SETTINGS["certifications_section"] is False
-    assert db.get_settings()["certifications_section"] is False
-    assert client.get("/api/settings").json()["settings"]["certifications_section"] is False
+# ------------------------------------------------------------------ the setting is gone
+def test_there_is_no_switch(db, client):
+    assert "certifications_section" not in config.DEFAULT_SETTINGS
+    assert "certifications_section" not in db.get_settings()
+    assert "certifications_section" not in client.get("/api/settings").json()["settings"]
+    store_old_switch(db, True)  # a database saved while it was on
+    assert "certifications_section" not in db.get_settings()
 
 
-def test_the_settings_api_takes_only_true_or_false(client, user_client):
-    on = client.put("/api/settings", json={"certifications_section": True})
-    assert on.status_code == 200 and on.json()["settings"]["certifications_section"] is True
-    assert client.get("/api/settings").json()["settings"]["certifications_section"] is True
-    for bad in ("true", "false", "on", 1, 0, None, [], {}):  # never read as a choice the admin did not make
-        refused = client.put("/api/settings", json={"certifications_section": bad})
-        assert refused.status_code == 422, bad
-        assert "certifications_section" in refused.json()["detail"]
-    assert client.get("/api/settings").json()["settings"]["certifications_section"] is True  # nothing changed
-    off = client.put("/api/settings", json={"certifications_section": False})
-    assert off.status_code == 200 and off.json()["settings"]["certifications_section"] is False
-    assert user_client.put("/api/settings", json={"certifications_section": True}).status_code == 403
-    assert client.get("/api/settings").json()["settings"]["certifications_section"] is False
+def test_the_settings_api_ignores_the_switch_whatever_it_is_sent(client, user_client):
+    """A Settings page opened before still sends it: the save works, and the key is ignored, never an error."""
+    for value in (True, False, "true", "false", "on", 1, 0, None, [], {}):
+        saved = client.put("/api/settings", json={"certifications_section": value, "retention_days": 30})
+        assert saved.status_code == 200, value
+        assert "certifications_section" not in saved.json()["settings"]
+    assert "certifications_section" not in client.get("/api/settings").json()["settings"]
+    assert user_client.put("/api/settings", json={"certifications_section": True}).status_code == 403  # admin only
 
 
-def test_the_settings_page_has_the_switch(client):
+def test_the_settings_page_has_no_switch(client):
     page = client.get("/settings").text
-    assert 'id="certifications_section"' in page and 'role="switch"' in page and "Certifications section" in page
-    assert ("on: for each job, the AI picks the 2 or 3 of your certifications from the Profile page that fit it best "
-            "and prints them before Education, 3 at most; off: no Certifications section is printed, and your saved "
-            "list stays on the Profile page for later") in page
-    # the saved state is shown when the page loads (and again after Save), and Save sends the switch
-    assert "field('certifications_section').checked = st.certifications_section === true;" in page
-    assert "certifications_section: field('certifications_section').checked," in page
+    assert 'id="certifications_section"' not in page and "Certifications section" not in page
+    assert "for each job, the AI picks the 2 or 3 of your certifications" not in page
+    # nothing loads or sends it
+    assert "certifications_section" not in page
 
 
 def profile_script(viewer) -> str:
@@ -152,46 +148,40 @@ def profile_script(viewer) -> str:
     return page.text.split('<script src="/static/app.js', 1)[1]
 
 
-def test_the_profile_page_says_whether_the_list_is_printed_now(client, user_client):
-    """The page gets the switch from the server, as a boolean only, and words the box and the save status by it:
-    while off, saving 2 said 'Your next resumes use the best of them for each job', which was false. Settings is
-    the admin's: a user is told that their administrator switches the section on, never sent to Settings."""
-    for viewer in (client, user_client):  # off by default
-        assert "const CERTIFICATIONS_ON = false;" in profile_script(viewer)
-    script = profile_script(client)
-    assert ("status.textContent = CERTIFICATIONS_ON ? `Saved ${saved.length}. Your next resumes use the best of them "
-            "for each job.`\n        : `Saved ${saved.length}. The Certifications section is switched off, so they "
-            "are kept here for later.`;") in script
-    assert ("+ (CERTIFICATIONS_ON ? 'For each job, the 2 or 3 that fit it best (3 at most) are put on the resume "
-            "automatically, before Education, with their dates. ' : '')") in script
-    note = script.split("function switchNote() {", 1)[1].split("\n}\n", 1)[0]
-    for_users, for_admin = note.split("if (!ME.admin) {", 1)[1].split("\n  }\n", 1)
-    assert "Settings" not in for_users and "settings" not in for_users  # a user cannot open it
-    assert ("'This list is printed only while your administrator keeps the Certifications section switched on.'"
-            in for_users)
-    assert ("'The Certifications section is switched off, so this list is not printed on resumes for now: it is kept "
-            "here for later. Your administrator can switch it on.'") in for_users
-    assert "'This list is printed only when the Certifications section is switched on in Settings.'" in for_admin
-    assert "el('a', { href: '/settings', text: 'Switch it on in Settings' })" in for_admin
-    assert "switchNote()," in script.split("function certificationsBox(r) {", 1)[1]  # shown in every box
-    assert client.put("/api/settings", json={"certifications_section": True}).status_code == 200
+def test_the_profile_page_says_every_one_is_printed(client, user_client):
+    """The box and the save status say what is printed: every certification saved there that has not expired, on each
+    new resume, in its order, before Education, each with an underlined Credential (Item 17). No switch, and no note
+    about one, for the admin or a user."""
     for viewer in (client, user_client):
-        assert "const CERTIFICATIONS_ON = true;" in profile_script(viewer)
+        script = profile_script(viewer)
+        for gone in ("CERTIFICATIONS_ON", "switchNote", "switched off", "Switch it on", "Certifications section"):
+            assert gone not in script, gone
+    box = profile_script(client).split("function certificationsBox(r) {", 1)[1]
+    assert ("status.textContent = `Saved ${saved.length}. Your next resumes print every one that has not "
+            "expired.`;") in box
+    assert ("'Every certification saved here that has not expired is printed on each '\n      + 'new resume, in this "
+            "order, before Education, each with an underlined Credential that opens its link.'") in box
+    assert "'An expired one is never printed. List only exams that were really passed: employers check them.'" in box
 
 
 def test_the_readme_says_what_the_pages_say():
-    """README says what the Settings and Profile pages say about a new resume (prompt v49): the 2 or 3 of the person's
-    own certifications that fit the job, 3 at most, before Education. Step 1 still said 'up to 4' after the two-page
-    layout came, while step 4 said 3 at most. 'Up to 4, after Education' is said only of resumes made before."""
+    """README says what the Profile page says (Item 17): every certification saved that has not expired is printed on
+    each new resume, before Education, with an underlined Credential; no switch in Settings, no ticks on the Tailor
+    page; a resume made before keeps its own section."""
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    assert ("While **Settings > Certifications section** is on, the 2 or 3 that fit each job best (3 at most) are then "
-            "printed automatically, with nothing to tick.") in readme  # step 1, the Profile page
-    assert ("for each job the AI picks the 2 or 3 of your certifications (the ones saved on the Profile page) that fit "
-            "it best and prints them before Education (3 at most)") in readme  # Settings
-    assert "Only ticked ones are printed on the resume, at most 3" in readme  # step 4, the Tailor page
-    assert "in a CERTIFICATIONS section before EDUCATION" in readme
-    assert readme.count("after Education") == 1  # only for resumes made before:
-    assert "Resumes made before keep their own section: up to 4, after Education." in readme
+    assert ("Every certification saved here that has not expired is printed on each new resume, in this order, before "
+            "Education. There is nothing to switch on and nothing to tick.") in readme  # step 1, the Profile page
+    assert ("4. **Certifications**: there is nothing to choose or tick for a job. Every certification you saved on the "
+            "Profile page that has not expired is printed on each new resume, before Education (see step 1).") in readme
+    assert "- **Every certification you saved is printed.**" in readme
+    assert ("Each line shows \"Name \u00b7 Issuer\" on the left and an underlined **Credential** link on the right, "
+            "where dates used to be.") in readme
+    assert ("The issuer shows only the company: \"LinkedIn Learning\" shows as \"LinkedIn\", and \"Microsoft and "
+            "LinkedIn\" as \"Microsoft\". Your saved text does not change.") in readme
+    assert ("A resume made before keeps its own section: its dates, its underlined **Verify**, and the 3 (or 4) it "
+            "printed.") in readme
+    for gone in ("Settings > Certifications section", "**Certifications section**", "I have it", "Only ticked ones"):
+        assert gone not in readme, gone
 
 
 # ------------------------------------------------------------------ prompts
@@ -221,7 +211,7 @@ def test_off_the_prompts_carry_no_certifications():
 
 
 # ------------------------------------------------------------------ a whole run
-def test_off_no_section_no_rows_and_no_certifications_in_any_prompt(router, registry, certified):
+def test_no_rows_and_no_certifications_in_any_prompt_and_every_one_printed(router, registry, certified):
     before = certified.model_copy(deep=True)
     client = Recording(FakeClient(registry.get("demo-detailed")))
     router.overrides["demo-detailed"] = client
@@ -240,24 +230,26 @@ def test_off_no_section_no_rows_and_no_certifications_in_any_prompt(router, regi
             assert call["answer"]["certifications"] == []  # the job post names none, so the demo model lists none
     fix = next(call["user"] for call in client.calls if kind(call) == "fix")
     assert "These certification names appear in the headline, summary or bullets" in fix and OFF_FIX in fix
-    # nothing printed, nothing to tick, and the name the draft wrote is out of the text
-    assert result.resume.certifications == [] and result.certifications == [] and result.posting_certifications == []
+    # every one of theirs printed, nothing to tick, and the name the draft wrote is out of the text
+    assert result.resume.certifications == [CKA, GCP] and result.certifications == []
+    assert result.posting_certifications == []
     assert validate.certification_mentions(result.resume, [CKA.name, GCP.name]) == []
     text = pdf_text(render_resume_pdf(result.resume, result.style)[0])
-    assert "CERTIFICATIONS" not in text and "Linux Foundation" not in text
-    assert "CERTIFICATIONS" not in docx_lines(resume_docx(result.resume, result.style))
+    assert text.index("CERTIFICATIONS") < text.index("Linux Foundation") < text.index("EDUCATION")
+    assert "CERTIFICATIONS" in [line.strip() for line in docx_lines(resume_docx(result.resume, result.style))]
     assert certified == before and result.resume.profile.certifications == before.certifications  # the list stays
 
 
-def test_off_a_model_that_still_picks_prints_nothing(router, registry, certified):
+def test_a_model_that_still_picks_changes_nothing_printed(router, registry, certified):
+    """Its picks are never printed nor rows: the person's own are printed, all of them, as saved."""
     picks = [{"name": CKA.name, "issuer": CKA.issuer, "candidate_index": 0},
              {"name": "Project Management Professional (PMP)", "issuer": "PMI", "candidate_index": -1}]
     router.overrides["demo-concise"] = Recording(FakeClient(registry.get("demo-concise")), picks=picks)
     result = tailored(router, certified)
-    assert result.status == "ok" and result.resume.certifications == [] and result.certifications == []
+    assert result.status == "ok" and result.resume.certifications == [CKA, GCP] and result.certifications == []
     skills = [skill for group in result.resume.skills for skill in group.skills]
     assert "Project Management Professional (PMP)" not in skills and CKA.name not in skills  # names stay out
-    assert "CERTIFICATIONS" not in pdf_text(render_resume_pdf(result.resume, result.style)[0])
+    assert "Project Management Professional" not in pdf_text(render_resume_pdf(result.resume, result.style)[0])
 
 
 class Unfixed(Recording):
@@ -274,40 +266,39 @@ def certification_flags(flags) -> list[tuple[str, str, str]]:
     return [(f.section, f.text, f.reason) for f in flags if f.reason.startswith("Names a certification")]
 
 
-def test_off_a_name_left_in_the_text_is_flagged_with_a_reason_that_is_true(router, registry, certified):
-    """While off, a name left in a bullet was flagged 'Certifications belong only in their own section', a section
-    this resume does not have."""
+def test_a_name_left_in_the_text_is_flagged_with_a_reason_that_is_true(router, registry, certified):
+    """While the switch was off, a name left in a bullet was flagged 'Certifications belong only in their own section',
+    a section that resume did not have. The reason says to remove it from the text."""
     router.overrides["demo-concise"] = Unfixed(FakeClient(registry.get("demo-concise")))
     result = tailored(router, certified)
-    assert result.status == "ok" and result.resume.certifications == []
+    assert result.status == "ok" and result.resume.certifications == [CKA, GCP]
     assert certification_flags(result.flags) == [
         ("experience:0", "Certified Kubernetes Administrator", CERT_FLAG), ("experience:0", "CKA", CERT_FLAG)]
 
 
-def test_on_everything_works_as_before(router, registry, certified):
-    router.db.set_settings({"certifications_section": True})
+def test_a_switch_stored_on_changes_nothing(router, registry, certified):
+    """A database saved while the switch was on: the run is as any other, the off rule in every prompt, no list, no
+    rows, and every one of the person's certifications printed, before Education."""
+    store_old_switch(router.db, True)
     client = Recording(FakeClient(registry.get("demo-detailed")))
     router.overrides["demo-detailed"] = client
     result = tailored(router, certified, "demo-detailed", time_limit=0)  # no limit: a shorter draft too
     assert result.status == "ok"
-    listed = ("<candidate_certifications>\n0: Certified Kubernetes Administrator (CKA) | The Linux Foundation | "
-              "earned 2024\n1: Google Cloud Professional Data Engineer | Google Cloud | earned 2023\n"
-              "</candidate_certifications>")
     tailoring = [call for call in client.calls if call["schema_name"] != "cover_letter"]
     assert {"first", "fix", "shorter"} <= {kind(call) for call in tailoring}
-    assert all(listed in call["user"] and ON_RULE in call["system"] for call in tailoring)
+    assert all("candidate_certifications" not in call["user"] and OFF_RULE in call["system"]
+               and ON_RULE not in call["system"] for call in tailoring)
     fix = next(call["user"] for call in tailoring if kind(call) == "fix")
-    assert "Certifications are shown only in their own section (the CERTIFICATIONS rule)" in fix
-    assert [(row.name, row.have) for row in result.certifications][:2] == [(CKA.name, True), (GCP.name, True)]
-    assert len(result.certifications) == 4 and result.resume.certifications == [CKA, GCP]
+    assert OFF_FIX in fix
+    assert result.certifications == [] and result.resume.certifications == [CKA, GCP]
     text = pdf_text(render_resume_pdf(result.resume, result.style)[0])
     # before Education since the two-page layout (prompt v49)
     assert text.index("CERTIFICATIONS") < text.index("The Linux Foundation") < text.index("EDUCATION")
 
 
-def test_off_the_page_plan_keeps_no_room_for_certifications(router, registry, profile):
-    """Room for certifications that are never printed would cost bullets: with four long jobs on one page, 4
-    certifications take a few bullets' room."""
+def test_the_page_plan_keeps_room_for_every_printed_certification(router, registry, profile):
+    """Every one of them is printed, so the plan keeps room for them all: with four long jobs on one page, 4
+    certifications take a few bullets' room, whatever a stored switch says."""
     long_career = profile.model_copy(deep=True)
     long_career.companies = [Company(name=f"Employer {i}", start=f"Jan {2023 - 4 * i}",
                                      end="Present" if i == 0 else f"Dec {2026 - 4 * i}", location="Austin, TX")
@@ -318,29 +309,27 @@ def test_off_the_page_plan_keeps_no_room_for_certifications(router, registry, pr
     client = Recording(FakeClient(registry.get("demo-concise")))
     router.overrides["demo-concise"] = client
     assert tailored(router, many).status == "ok"
-    planned_off = client.calls[0]["context"]["bullets"]
+    planned = client.calls[0]["context"]["bullets"]
 
     def plan(profile):
         return plan_pages(profile, "Letter", date.today(), job_relevance(profile, SAMPLE_JD))[1]
 
-    assert planned_off == plan(long_career)  # as if there were no certifications
-    router.db.set_settings({"certifications_section": True})
+    assert planned == plan(many) and sum(planned) < sum(plan(long_career))
+    store_old_switch(router.db, False)
     client.calls.clear()
     assert tailored(router, many).status == "ok"
-    planned_on = client.calls[0]["context"]["bullets"]
-    assert planned_on == plan(many) and sum(planned_on) < sum(planned_off)
+    assert client.calls[0]["context"]["bullets"] == planned
 
 
-def test_compare_follows_the_switch(router, certified):
+@pytest.mark.parametrize("switch", [None, False, True])
+def test_compare_prints_every_one_with_no_rows(router, certified, switch):
+    if switch is not None:  # a database saved while the switch was there
+        store_old_switch(router.db, switch)
     models = ["demo-concise", "demo-detailed"]
     results = asyncio.run(compare(router, router.db, profile=certified, profile_id=None, jd=SAMPLE_JD,
                                   model_ids=models, save=False))
     assert [r.status for r in results] == ["ok", "ok"]
-    assert all(r.certifications == [] and r.resume.certifications == [] for r in results)
-    router.db.set_settings({"certifications_section": True})
-    results = asyncio.run(compare(router, router.db, profile=certified, profile_id=None, jd=SAMPLE_JD,
-                                  model_ids=models, save=False))
-    assert all(r.resume.certifications == [CKA, GCP] and len(r.certifications) == 4 for r in results)
+    assert all(r.certifications == [] and r.resume.certifications == [CKA, GCP] for r in results)
 
 
 # ------------------------------------------------------------------ certifications the job post names
@@ -458,13 +447,13 @@ def test_an_ad_tech_post_keeps_its_pmp_deals(router, registry, profile):
     assert not [flag for flag in result.flags if flag.text == "PMP"]
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("on", [False, True], ids=["stored off", "stored on"])
 @pytest.mark.parametrize("credential", ["CISSP", "PMP"])
 def test_a_required_credential_the_person_lacks_stays_out_of_the_resume(router, registry, profile, on, credential):
     """'CISSP required' or 'PMP required' and no certification saved: while the switch was off, a model that listed
     the abbreviation as a must-have and a skill kept it in the printed Skills line, and the fix round asked for it word
-    for word in a bullet. Now it is a certification name in both modes, whatever the model lists."""
-    router.db.set_settings({"certifications_section": on})
+    for word in a bullet. It is a certification name, whatever the model lists and whatever a stored switch says."""
+    store_old_switch(router.db, on)
     client = Slips(FakeClient(registry.get("demo-concise")), credential, complies=False)
     router.overrides["demo-concise"] = client
     result = tailored(router, profile, jd=SECURITY_JD.format(credential=credential))
@@ -484,10 +473,10 @@ def test_a_required_credential_the_person_lacks_stays_out_of_the_resume(router, 
     assert "CERTIFICATIONS" not in pdf_text(render_resume_pdf(result.resume, result.style)[0])
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("on", [False, True], ids=["stored off", "stored on"])
 def test_a_fix_round_that_does_what_it_is_asked_takes_the_credential_out(router, registry, profile, on):
     """The same slip, with a fix round that does what it is asked: the abbreviation is gone from the whole resume."""
-    router.db.set_settings({"certifications_section": on})
+    store_old_switch(router.db, on)
     router.overrides["demo-concise"] = Slips(FakeClient(registry.get("demo-concise")), "CISSP")
     result = tailored(router, profile, jd=SECURITY_JD.format(credential="CISSP"))
     assert result.status == "ok" and not [f for f in result.flags if f.text == "CISSP"]
@@ -525,29 +514,26 @@ DELIVERY_JD = ("Delivery Lead at Corvane Freight. You will plan releases for a l
                "required. 5+ years of experience required.")
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("on", [False, True], ids=["stored off", "stored on"])
 def test_the_certifications_the_job_post_names_are_kept_out_of_the_text(router, registry, profile, on):
-    """While off, the model lists the job post's own certifications (the one-line rule asks it to); they are never
-    printed and never rows, but the checks use their names, also when a new cover letter checks the run again. The
-    post names no abbreviation here, so only the model's list knows 'Project Management Professional'."""
-    router.db.set_settings({"certifications_section": on})
+    """The model lists the job post's own certifications (the one-line rule asks it to, in every run, whatever a
+    stored switch says); they are never printed and never rows, but the checks use their names, also when a new cover
+    letter checks the run again. The post names no abbreviation here, so only the model's list knows 'Project
+    Management Professional'."""
+    store_old_switch(router.db, on)
     client = ListsThePostings(FakeClient(registry.get("demo-concise")))
     router.overrides["demo-concise"] = client
     result = tailored(router, profile, jd=DELIVERY_JD)
     assert result.status == "ok" and validate.credential_abbreviations(DELIVERY_JD) == []
     first = next(call for call in client.calls if kind(call) == "first")
-    assert (OFF_RULE in first["system"]) is not on and (ON_RULE in first["system"]) is on
+    assert OFF_RULE in first["system"] and ON_RULE not in first["system"]
     fix = problems_of(next(call["user"] for call in client.calls if kind(call) == "fix"))
     assert ("These certification names appear in the headline, summary or bullets: 'Project Management "
             "Professional'") in fix
-    assert (OFF_FIX in fix) is not on
+    assert OFF_FIX in fix
     assert result.resume.certifications == []  # never printed: the person does not have it
-    if on:  # a suggestion to tick, as before
-        assert [(row.name, row.have) for row in result.certifications] == [(POSTED_PICK["name"], False)]
-        assert result.posting_certifications == []
-    else:  # no rows; the name is kept for the checks only
-        assert result.certifications == []
-        assert result.posting_certifications == [POSTED_PICK["name"]]
+    assert result.certifications == []  # no rows; the name is kept for the checks only
+    assert result.posting_certifications == [POSTED_PICK["name"]]
     flagged = [(f.section, f.text, f.reason) for f in result.flags if f.reason == CERT_FLAG]
     assert flagged == [("experience:0", "Project Management Professional", CERT_FLAG)]
     assert validate.certification_mentions(result.resume, []) == []  # no generic claim: only the list finds it
@@ -581,36 +567,31 @@ def stored(client, resume_id) -> list[str]:
     return [c["name"] for c in entry["profile"]["certifications"]]
 
 
-def test_off_in_the_web_app_and_on_again(client, user_client):
+def test_in_the_web_app_every_run_prints_them_with_no_rows(client, user_client):
     resume_id = save_profile(client, text=LISTED_RESUME)["id"]
-    assert stored(client, resume_id) == [CKA.name, GCP.name]  # read from the uploaded resume, switch or not
+    assert stored(client, resume_id) == [CKA.name, GCP.name]  # read from the uploaded resume
     first = tailor(client, profile_id=resume_id).json()
-    assert first["status"] == "ok" and first["certifications"] == [] and first["resume"]["certifications"] == []
+    assert first["status"] == "ok" and first["certifications"] == []
+    assert [c["name"] for c in first["resume"]["certifications"]] == [CKA.name, GCP.name]
     pdf = client.get(f"/api/runs/{first['run_id']}/resume.pdf?download=1")
-    assert pdf.status_code == 200 and "CERTIFICATIONS" not in pdf_text(pdf.content)
+    assert pdf.status_code == 200 and "CERTIFICATIONS" in pdf_text(pdf.content)
     assert client.put(f"/api/runs/{first['run_id']}/certifications", json={"have": []}).status_code == 409
     letter = client.post(f"/api/runs/{first['run_id']}/cover-letter", json={})
     assert letter.status_code == 200 and letter.json()["cover_letter"] and letter.json()["certifications"] == []
-    assert "CERTIFICATIONS" not in pdf_text(client.get(f"/api/runs/{first['run_id']}/resume.pdf").content)
-    page = client.get("/tailor").text  # no rows: the certifications box stays hidden
-    assert 'class="certs hidden" id="certs"' in page and "$('#certs').classList.toggle('hidden', !rows.length);" in page
+    assert "CERTIFICATIONS" in pdf_text(client.get(f"/api/runs/{first['run_id']}/resume.pdf").content)
+    page = client.get("/tailor").text  # no box of certifications to tick at all
+    assert 'id="certs"' not in page and "showCertifications" not in page
     assert client.put("/api/settings", json={"resume_model": "demo-concise"}).status_code == 200  # users get it
     save_profile(user_client, text=LISTED_RESUME)
     assert tailor(user_client).json()["certifications"] == []  # what a user's Tailor page gets
-    assert stored(client, resume_id) == [CKA.name, GCP.name]  # the saved list is kept for later
-    assert client.put("/api/settings", json={"certifications_section": True}).status_code == 200
-    on = tailor(client, profile_id=resume_id).json()
-    assert [c["name"] for c in on["resume"]["certifications"]] == [CKA.name, GCP.name]
-    assert len(on["certifications"]) == 4 and "CERTIFICATIONS" in pdf_text(
-        client.get(f"/api/runs/{on['run_id']}/resume.pdf").content)
-    assert client.put("/api/settings", json={"certifications_section": False}).status_code == 200
-    assert stored(client, resume_id) == [CKA.name, GCP.name]
-    assert "CERTIFICATIONS" in pdf_text(client.get(f"/api/runs/{on['run_id']}/resume.pdf").content)  # made while on
+    assert stored(client, resume_id) == [CKA.name, GCP.name]  # the saved list never changes
+    assert client.put("/api/settings", json={"certifications_section": False}).status_code == 200  # an old page
     again = tailor(client, profile_id=resume_id).json()
-    assert again["certifications"] == [] and again["resume"]["certifications"] == []
+    assert again["certifications"] == [] and [c["name"] for c in again["resume"]["certifications"]] == [
+        CKA.name, GCP.name]
 
 
-def test_off_a_name_typed_into_the_text_is_flagged_the_same_way(client):
+def test_a_name_typed_into_the_text_is_flagged_the_same_way(client):
     resume_id = save_profile(client, text=LISTED_RESUME)["id"]
     run = tailor(client, profile_id=resume_id).json()
     exp = [{"company_index": e["company_index"], "job_title": e["job_title"], "bullets": list(e["bullets"])}
@@ -620,15 +601,16 @@ def test_off_a_name_typed_into_the_text_is_flagged_the_same_way(client):
     edited = client.put(f"/api/runs/{run['run_id']}/resume", json={
         "headline": run["resume"]["headline"], "summary": run["resume"]["summary"], "skills": run["resume"]["skills"],
         "experience": exp})
-    assert edited.status_code == 200 and edited.json()["resume"]["certifications"] == []
+    assert edited.status_code == 200
+    assert [c["name"] for c in edited.json()["resume"]["certifications"]] == [CKA.name, GCP.name]  # as printed
     flags = [(f["section"], f["text"], f["reason"]) for f in edited.json()["flags"]
              if f["reason"].startswith("Names a certification")]
     assert flags == [
         ("experience:0", "Certified Kubernetes Administrator", CERT_FLAG), ("experience:0", "CKA", CERT_FLAG)]
 
 
-@pytest.fixture
-def slow_app(tmp_path, monkeypatch):
+@pytest.fixture(name="slow_app")
+def slow_admin_app(tmp_path, monkeypatch):
     """The web app (logged in as the admin) with every job too slow to answer at once, as on a slow host."""
     monkeypatch.setattr(main, "JOB_WAIT_SECONDS", 0)
     monkeypatch.setattr(main, "JOB_POLL_WAIT_SECONDS", 0)
@@ -638,10 +620,10 @@ def slow_app(tmp_path, monkeypatch):
         yield log_in(admin, ADMIN_EMAIL, ADMIN_PASSWORD)
 
 
-def test_off_the_job_answer_has_no_certifications(slow_app):
+def test_the_job_answer_has_no_rows_and_every_certification_printed(slow_app):
     resume_id = save_profile(slow_app, text=LISTED_RESUME)["id"]
     started = slow_app.post("/api/tailor", json={"jd": SAMPLE_JD, "model": "demo-concise", "profile_id": resume_id})
     assert started.status_code == 202
     finished = answer(slow_app, started).json()
     assert finished["status"] == "ok" and finished["certifications"] == []
-    assert finished["resume"]["certifications"] == []
+    assert [c["name"] for c in finished["resume"]["certifications"]] == [CKA.name, GCP.name]

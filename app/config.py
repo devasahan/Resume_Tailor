@@ -197,11 +197,9 @@ DEFAULT_SETTINGS: dict = {
     # A resume is ready within about this many seconds: the extra rewrite pass and the shorter-draft call run only when
     # they can finish in time (they are stopped at the limit). 0 = no limit: always run them (best quality, slower).
     "resume_time_limit_s": 30,
-    # On: for each job the AI picks the 2 or 3 of the person's own certifications that fit it best, printed (3 at most)
-    # before Education. Off: no Certifications section and no rows to tick (the AI lists only the job post's own
-    # certifications, never printed, so their names stay out of the text); the lists saved on the Profile page stay as
-    # they are, for later.
-    "certifications_section": False,
+    # No "certifications_section" any more (Item 17): every certification saved on the Profile page that has not
+    # expired is printed on each new resume. A database saved before may still hold it: get_settings leaves it out, and
+    # a Settings save that still sends it is accepted with the key ignored (app/main.py validate_settings).
 }
 
 # Used only when a task has no model chosen in Settings. Real models first, demo last.

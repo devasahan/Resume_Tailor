@@ -141,8 +141,9 @@ def certifications_block(
     certifications: Sequence[Certification], today: date | None = None, section: bool = True
 ) -> str:
     """The <candidate_certifications> block of a user prompt, with the blank line before it (the prompt files put
-    {{certifications}} right under the block above it). "" while the Certifications section is off (Settings): the
-    model is then shown no certifications at all."""
+    {{certifications}} right under the block above it). "" without the `section`, as every run sends it since layout
+    3 (every certification the person saved is printed, so the model never picks), and as a run made before did while
+    Settings > Certifications section was off: the model is then shown no certifications at all."""
     if not section:
         return ""
     listed = describe_certifications(certifications, today)
@@ -162,9 +163,9 @@ def _spelling_rule(spelling: str) -> str:
 
 def tailor_system(metrics_mode: str = "estimate", spelling: str = "us", certifications_section: bool = True,
                   plan: str = "A") -> str:
-    """`certifications_section` False (Settings): the CERTIFICATIONS rule is one line: list only the job post's own
-    certifications (never printed, they only keep those names out of the text) and name none in the resume. `plan`:
-    Plan A or Plan B's own wording (plan_parts)."""
+    """`certifications_section` False (what every run sends since layout 3; before it, the Settings switch's off): the
+    CERTIFICATIONS rule is one line: list only the job post's own certifications (never printed, they only keep those
+    names out of the text) and name none in the resume. `plan`: Plan A or Plan B's own wording (plan_parts)."""
     if metrics_mode not in METRICS_MODES:
         raise ValueError(f"metrics_mode must be one of {METRICS_MODES}")
     rule = "certifications_on.md" if certifications_section else "certifications_off.md"
@@ -216,9 +217,9 @@ def tailor_user(
     bullets: list[int] | None = None, today: date | None = None, certifications: Sequence[Certification] = (),
     certifications_section: bool = True, pages: int = 1, plan: str = "A",
 ) -> str:
-    """`certifications_section` False (Settings): no <candidate_certifications> block at all. `pages`: the page plan
-    (page_fit.plan_pages), said in <employers> when it is two. `plan` "B": each job's fixed title in <employers> and
-    the original bullets after the notes (bullets_block)."""
+    """`certifications_section` False (every run since layout 3): no <candidate_certifications> block at all. `pages`:
+    the page plan (page_fit.plan_pages), said in <employers> when it is two. `plan` "B": each job's fixed title in
+    <employers> and the original bullets after the notes (bullets_block)."""
     return _fill(
         _read("tailor.md"),
         jd=jd.strip(),
@@ -240,8 +241,9 @@ def revise_user(
 ) -> str:
     """The fix round: the same opening as tailor_user (so the provider can reuse its cache of it), then the final
     analysis and plan, the numbered draft and what to fix. The answer is a TailorRevision: only what changes.
-    `certifications_section` False (Settings): no <candidate_certifications> block, and `pages`, as in tailor_user;
-    `plan_mode`, tailor_user's `plan` (the career plan is `plan`), and in Plan B the titles stay as they are."""
+    `certifications_section` False (every run since layout 3): no <candidate_certifications> block, and `pages`, as in
+    tailor_user; `plan_mode`, tailor_user's `plan` (the career plan is `plan`), and in Plan B the titles stay as they
+    are."""
     steps = [f"company_index {s.company_index}: {s.product or 'product not known'} | {s.scope} | {', '.join(s.focus)}"
              for s in plan]
     return _fill(

@@ -319,12 +319,6 @@ table.jobs tr:hover td { background: none; }
 .certs { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
 .certs-title { font-size: 15px; margin: 0 0 4px; }
 .certs p { margin: 0 0 8px; }
-.cert-rows { display: grid; gap: 6px; }
-.cert { display: flex; align-items: baseline; gap: 8px; margin: 0; font-weight: normal; cursor: pointer; }
-.cert input { flex: none; margin: 0; width: auto; }
-.cert-have { flex: none; font-size: 13px; color: var(--muted); }
-.cert-name { min-width: 0; overflow-wrap: anywhere; }
-#cert-note:empty { display: none; }
 .cert-list { margin-top: 10px; }
 .cert-list summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .cert-list p { margin: 6px 0; }

@@ -1,5 +1,6 @@
 """Review fixes for the certification links: text that is no link stays text, a label before a link is no field, a
-tick on any run keeps the link the base resume has, 'Verify' never leaves a lone ' · ' at a line's end, a linked word
+tick on any run made before keeps the link the base resume has, its 'Verify' never leaves a lone middle dot at a
+line's end (before_style: the look of a run made before layout 3), a linked word
 of a sentence keeps its word, the AI readers keep only a link the file shows for that certification (and add the one
 it shows when the model gives none), a link a page wraps is read whole, a broken link is refused, and a Word table's
 'Verify' is read as its link. Taylor Quinn, every company and every link here are invented."""
@@ -25,7 +26,6 @@ from app.parsing.resume_parser import (
     read_resume,
     word_link,
 )
-from app.pipeline import page_fit
 from app.render.docx import resume_docx
 from app.render.pdf import render_resume_pdf
 from app.schemas import Certification, Profile
@@ -39,11 +39,12 @@ from .test_certification_links import (
     LINKED_RESUME,
     PRO,
     ProfileAnswer,
-    certifications_on,
+    before_style,
     linked_resume,
     stored,
     ticks,
 )
+from .test_certifications import made_before
 
 NOT_LINKS = [  # names and issuers people write: none is a link, and each reads as at 492fd18
     ("JavaScript: The Advanced Concepts | Zero To Mastery | 2023",
@@ -138,11 +139,10 @@ NO_LINK_RESUME = SAMPLE_RESUME_TEXT + (
 def test_untick_and_tick_again_on_an_older_run_keeps_the_saved_link(client, before, after):
     """A run made before the link was saved, or before it was changed: ticked again, the certification comes back with
     the link the base resume had, never with none or the run's older one."""
-    certifications_on(client)
     text = NO_LINK_RESUME.replace("Amazon Web Services, 2023", f"Amazon Web Services, 2023, {before}" if before else
                                   "Amazon Web Services, 2023")
     resume_id = save_profile(client, text=text)["id"]
-    run = tailor(client, profile_id=resume_id).json()
+    run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     box = f"{PRO} | Amazon Web Services | 2023 | {after}\n{CSM.name} | Scrum Alliance | 2020"
     assert client.put(f"/api/resumes/{resume_id}/certifications", json={"text": box}).status_code == 200
     have = [row["have"] for row in run["certifications"]]
@@ -161,7 +161,7 @@ GCP = Certification(name="Google Cloud Certified Professional Cloud DevOps Engin
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
 def test_verify_that_does_not_fit_goes_under_its_line_with_no_lone_dot(profile, paper):
-    style = page_fit.design_style(paper)
+    style = before_style(paper)
     resume = linked_resume(profile, [CKA, GCP])
     with pdfplumber.open(io.BytesIO(render_resume_pdf(resume, style)[0])) as document:
         lines = document.pages[0].extract_text().splitlines()
@@ -178,7 +178,7 @@ def test_verify_that_does_not_fit_goes_under_its_line_with_no_lone_dot(profile, 
 
 
 def test_a_line_that_fits_is_as_before(profile):
-    style = page_fit.design_style("Letter")
+    style = before_style("Letter")
     pdf = render_resume_pdf(linked_resume(profile, [GCP]), style)[0]
     with pdfplumber.open(io.BytesIO(pdf)) as document:
         assert f"{GCP.name} · Google Cloud · Verify Feb 2024 – Feb 2026" in document.pages[0].extract_text()
@@ -186,7 +186,7 @@ def test_a_line_that_fits_is_as_before(profile):
 
 @pytest.mark.parametrize("kind", ["pdf", "docx"])
 def test_an_upload_of_the_apps_own_file_reads_a_verify_under_its_line_as_that_ones_link(profile, kind):
-    resume, style = linked_resume(profile, [CKA, GCP, CSM]), page_fit.design_style("A4")
+    resume, style = linked_resume(profile, [CKA, GCP, CSM]), before_style("A4")
     data = render_resume_pdf(resume, style)[0] if kind == "pdf" else resume_docx(resume, style)
     read = parse_resume_text(extract_text(data, f"resume.{kind}")).certifications
     assert [(c.name, c.issuer, c.year, c.expires, c.url) for c in read] == [

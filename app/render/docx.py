@@ -4,8 +4,9 @@ tables or text boxes. Word paginates the resume itself; keep-with-next and keep-
 the PDF does, and a two-page resume's planned break (FitStyle.break_before_job: page 2 starts at the third job) is a
 page break before that job's line. SemiBold and Bold text is bold here, Medium text regular: Word knows bold or not. The
 contact line's email and its words for LinkedIn, GitHub and the website ('LinkedIn', 'GitHub', 'Portfolio'), and a
-certification's 'Verify', are real hyperlinks in the line's own gray, as they are links on the PDF: the email without
-an underline, each word underlined in its own colour, never Word's blue Hyperlink style."""
+certification's 'Credential' (since layout 3, on the right of its line) or 'Verify' (a run made before), are real
+hyperlinks in the line's own gray, as they are links on the PDF: the email without an underline, each word underlined
+in its own colour, never Word's blue Hyperlink style."""
 from __future__ import annotations
 
 import math
@@ -60,6 +61,7 @@ from .pdf import (
     Run,
     certification_dates,
     contact_runs,
+    credential_line,
     education_dates,
     education_runs,
     fit_size,
@@ -244,17 +246,22 @@ def _heading(doc, text: str, body: float, width: float, unit: float) -> None:
     _add_run(paragraph, Run("\t", color=RULE), size)  # the leader takes the tab's colour
 
 
-def _row(doc, left: list[Run], right: str, width: float, size: float, body: float, rest: list[Run] | None = None):
+def _row(doc, left: list[Run], right: str, width: float, size: float, body: float, rest: list[Run] | None = None,
+         link: str = ""):
     """The left text (in the runs' styles; a run with a link a hyperlink, as a certification's 'Verify') at `size`,
     the dates right-aligned on a tab stop in smaller gray type, and `rest` (a long job line's second part) on a line of
-    its own under them."""
+    its own under them. With a `link`, the text on the right is a word for it, an underlined hyperlink in that gray, as
+    on the PDF (Sheet.row): a certification's 'Credential'."""
     paragraph = doc.add_paragraph()
     paragraph.paragraph_format.keep_together = True
     paragraph.paragraph_format.tab_stops.add_tab_stop(Pt(width), WD_TAB_ALIGNMENT.RIGHT)
     for run in left:
         if run.text:
             (_add_link if run.link else _add_run)(paragraph, run, size)
-    if right:
+    if right and link:
+        _add_run(paragraph, Run("\t", color=MUTED), DATE_SIZE * body)
+        _add_link(paragraph, Run(right, color=MUTED, link=link, underline=True), DATE_SIZE * body)
+    elif right:
         _add_run(paragraph, Run("\t" + right, color=MUTED), DATE_SIZE * body)
     if rest:
         paragraph.add_run().add_break()
@@ -347,13 +354,17 @@ def resume_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> by
             if edu.details:
                 doc.add_paragraph().add_run(edu.details)
 
-    def certifications() -> None:  # only ones the person has, best for the job first
+    def certifications() -> None:  # only ones the person has
         _heading(doc, "CERTIFICATIONS", body, width, unit)
         for index, cert in enumerate(resume.certifications):
-            dates = certification_dates(cert)
-            room = width - (text_width(dates, REGULAR, DATE_SIZE * body) + DATE_GAP * body if dates else 0.0)
-            left, rest = split_certification_line(cert, body, room)  # 'Verify' under it when it does not fit
-            row = _row(doc, left, dates, width, body, body, rest)
+            if style.layout >= 3:  # every one they saved, unexpired: an underlined 'Credential' on the right
+                left, word, link = credential_line(cert)
+                row = _row(doc, left, word, width, body, body, link=link)
+            else:  # the picks they have, best for the job first, with their dates
+                dates = certification_dates(cert)
+                room = width - (text_width(dates, REGULAR, DATE_SIZE * body) + DATE_GAP * body if dates else 0.0)
+                left, rest = split_certification_line(cert, body, room)  # 'Verify' under it when it does not fit
+                row = _row(doc, left, dates, width, body, body, rest)
             row.paragraph_format.space_before = Pt(ENTRY_GAP * unit if index else 0.0)
 
     # since the two-page layout Certifications come before Education; before it, after (as on the PDF)

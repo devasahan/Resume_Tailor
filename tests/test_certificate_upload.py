@@ -1366,8 +1366,7 @@ READ_HARNESS = DOM + r"""
 (async () => {
   const [path, where] = process.argv.slice(2);
   const page = fs.readFileSync(path, 'utf8');
-  const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'))
-    .replace('{{ certifications_on | tojson }}', 'false');
+  const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'));
   const { $, $$ } = documentOf();
   const resume = { id: 7, created_at: '2026-11-20T10:00:00+00:00', filename: 'taylor.docx', read_with: '',
     warnings: [], expired: [],

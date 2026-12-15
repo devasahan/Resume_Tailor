@@ -14,7 +14,7 @@
   missing_language        a current job that does not name the job post's most wanted programming language
   language_rule           what that rule asks of the current job (meets_language_rule: whether a text gives it)
   rule_language           the language that rule has the current job name, for posting_match_flags to flag
-  resolve_certifications  the model's certification picks: only the person's own are printed, the rest are ideas
+  resolve_certifications  the model's certification picks of a run made before layout 3: only the person's own printed
   certification_mentions  certification names in the text (they belong only in their own section)
   vary_figures            figures and their bases in varied shapes, a base in brackets at most once (the AI's drafts)
   added_tool_flags        Plan B: post tools a job's bullets name that its original bullets and notes do not
@@ -632,9 +632,12 @@ def clean_analysis(analysis: JDAnalysis, names: list[str] | tuple = ()) -> JDAna
 
 
 # ------------------------------------------------------------------ certifications
-# The model picks the 4 certifications that best support the application (see CERTIFICATIONS in the prompt). Only
-# the person's own are printed, in their own section; the others are shown on the Tailor page to tick ("I have it")
-# or to earn. A certification is never named in the headline, summary, skills or bullets.
+# Since layout 3 (Item 17) every certification the person saved that has not expired is printed, in its own section
+# (facts.unexpired_certifications), and the model only lists the job post's own (the one-line CERTIFICATIONS rule,
+# certifications_off.md), whose names the checks keep out of the text. Before it, with Settings > Certifications
+# section on, the model picked the 4 that best support the application: only the person's own were printed; the others
+# were shown on the Tailor page to tick ("I have it") or to earn. A certification is never named in the headline,
+# summary, skills or bullets.
 CERT_NAME_LIMIT = 120
 _BRACKETED = re.compile(r"\(([A-Za-z0-9][A-Za-z0-9+&./ -]{0,19})\)")
 # An abbreviation or exam code ('PMP', 'CKAD', 'SAA-C03', 'AZ-900'): capitals and digits, with 2+ capitals
@@ -777,7 +780,7 @@ def names_certification(term: str, names: list[str] | tuple = ()) -> bool:
 
 # Abbreviations that stand for nothing but a certification. A job post that names one ('CISSP required', 'CCNA or
 # CCNP preferred') names a certification, whatever the model lists, so the checks keep it out of the skills and the
-# text in both Settings modes.
+# text, whatever the run's CERTIFICATIONS rule.
 CREDENTIAL_ABBREVIATIONS = ("CISSP", "CRISC", "CCSP", "SSCP", "OSCP", "CCNA", "CCNP", "CCIE", "CKA", "CKAD", "CKS",
                             "RHCSA", "RHCE")
 # Abbreviations that also name other things count only beside a credential word or another credential ('PMP
@@ -841,12 +844,14 @@ def names_credential(text: str, term: str, confirmed: bool = False) -> bool:
 def resolve_certifications(
     profile: Profile, picks: list[CertificationPick], today=None, most: int = MAX_CERTIFICATIONS
 ) -> tuple[list[Certification], list[CertificationChoice]]:
-    """(printed, rows) for the model's picks. A pick is one of the person's own when its number points at one of
-    their certifications, or when its name is one of theirs in another spelling: that certification is then printed
-    exactly as the person wrote it, with its dates and its link. One of theirs that has expired is never printed (nor
-    shown). Any other pick is a row the person can tick on the Tailor page, never printed on its own. Duplicates go;
-    at most MAX_CERTIFICATIONS rows, in the model's order (best first), and at most `most` printed (3 for a new run,
-    PRINTED_CERTIFICATIONS; a run saved before printed up to 4)."""
+    """(printed, rows) for the model's picks, as a run made before layout 3 with Settings > Certifications section on
+    read them (a new run prints every certification the person saved that has not expired, and has no rows). A pick is
+    one of the person's own when its number points at one of their certifications, or when its name is one of theirs
+    in another spelling: that certification is then printed exactly as the person wrote it, with its dates and its
+    link. One of theirs that has expired is never printed (nor shown). Any other pick is a row the person can tick on
+    the Tailor page, never printed on its own. Duplicates go; at most MAX_CERTIFICATIONS rows, in the model's order
+    (best first), and at most `most` printed (3 in the two-page layout, PRINTED_CERTIFICATIONS; a run saved before it
+    printed up to 4)."""
     own = profile.certifications
     rows: list[CertificationChoice] = []
     for pick in picks:

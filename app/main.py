@@ -265,7 +265,8 @@ class StaleList(Exception):
 
 
 class CertificationTicks(BaseModel):
-    have: list[bool] = Field(max_length=MAX_CERTIFICATIONS)  # one "I have it" tick per row, in the page's order
+    # one "I have it" tick per row of a run made before layout 3, in its rows' order (a new run has none)
+    have: list[bool] = Field(max_length=MAX_CERTIFICATIONS)
 
 
 class CoverRequest(BaseModel):
@@ -980,9 +981,9 @@ def validate_settings(registry: Registry, values: dict) -> dict:
                     raise ValueError("paper_size must be Letter or A4")
                 out[key] = value
             elif key == "certifications_section":
-                if not isinstance(value, bool):  # JSON true or false only: never "false" or 0 read as a choice
-                    raise ValueError("certifications_section must be true or false")
-                out[key] = value
+                # the Certifications switch is gone (every saved certification is printed): a Settings page opened
+                # before still sends it, whatever its value, so the save works and the key is ignored
+                continue
             else:
                 raise ValueError(f"unknown setting '{key}'")
         except (KeyError, ValueError, TypeError, OverflowError) as exc:
@@ -1186,10 +1187,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
 
     @app.get("/profile")
     def profile_page(request: Request):
-        # Settings > Certifications section, as a boolean only (read as run_tailor reads it): the page says whether the
-        # saved lists are printed now
-        on = bool(db.get_settings().get("certifications_section", False))
-        return page(request, "profile.html", "profile", certifications_on=on)
+        return page(request, "profile.html", "profile")
 
     @app.get("/tailor")
     def tailor_page(request: Request):
@@ -1509,12 +1507,11 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
 
     @app.put("/api/resumes/{profile_id}/certifications")
     def api_resume_certifications(profile_id: int, body: CertificationList, user: auth.User = Depends(current_user)):
-        """The certifications the person has passed, pasted on the Profile page (they replace the saved list). While
-        the Certifications section is on (Settings), for each job the AI then picks the 2 or 3 that fit it best (3 at
-        most), and they are printed without asking. While it is off, the list is kept as it is for later. A line may
-        end with the link where an employer can check it: it is kept as the certification's link when it is a web
-        address the files can open (the Links box's test, pdf.web_link), and a resume prints an underlined 'Verify'
-        that opens it. Any other link is refused in plain words, and nothing is saved."""
+        """The certifications the person has passed, pasted on the Profile page (they replace the saved list). Every
+        one that has not expired is printed on each new resume, in this order, without asking. A line may end with the
+        link where an employer can check it: it is kept as the certification's link when it is a web address the files
+        can open (the Links box's test, pdf.web_link), and a new resume prints an underlined 'Credential' that opens
+        it. Any other link is refused in plain words, and nothing is saved."""
         refused: list[str] = []
         certifications = read_certification_list(body.text, refused)
         if refused:
@@ -1860,7 +1857,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
                 ),
                 from_model=False,  # the user's own words: kept as typed, run_checks notes what to look at
             )
-            # the printed certifications are not part of the text: they stay as ticked (and count in the fit below)
+            # the printed certifications are not part of the text: they stay as printed (and count in the fit below)
             merged.certifications = [cert.model_copy() for cert in result.resume.certifications]
             result.untrimmed = []  # the edited text is the whole text now
             if result.cover_letter and body.cover_paragraphs is not None:
@@ -1892,12 +1889,13 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
 
     @app.put("/api/runs/{run_id}/certifications")
     async def api_certifications(run_id: int, body: CertificationTicks, user: auth.User = Depends(current_user)):
-        """The "I have it" ticks on the Tailor page, one per certification the AI picked for this job. A ticked one
-        is printed on the resume (before Education, the first 3 ticked, since the two-page layout; after Education, up
-        to 4, in a run made before) and remembered on the base resume for the next jobs; an unticked one comes off
-        both. Only ticks that changed are applied, so an older run's rows never undo a tick made on another run. The
-        page is fitted again in the run's own layout: a bullet is removed only if the run's pages (one page, two, or
-        two for an older run) need it, and the reply says so, and says when a ticked one is not printed."""
+        """The "I have it" ticks of a run made before layout 3 with Settings > Certifications section on, one per
+        certification the AI picked for its job (the Tailor page no longer shows them, and a new run has none: it
+        answers 409). A ticked one is printed on the resume (before Education, the first 3 ticked, in the two-page
+        layout; after Education, up to 4, in a run made before it) and remembered on the base resume; an unticked one
+        comes off both. Only ticks that changed are applied, so an older run's rows never undo a tick made on another
+        run. The page is fitted again in the run's own layout: a bullet is removed only if the run's pages (one page,
+        two, or two for an older run) need it, and the reply says so, and says when a ticked one is not printed."""
         result = load_run(run_id, user, write=True)
         if result.status != "ok" or result.resume is None or result.analysis is None or not result.certifications:
             raise HTTPException(409, "This resume has no certifications to choose from.")
@@ -1929,7 +1927,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         if result.untrimmed:  # start again from the bullets an earlier tick removed
             resume.experience = [exp.model_copy(deep=True) for exp in result.untrimmed]
         validate.change_certifications(resume.profile, added, dropped)
-        most = most_certifications(result.style.layout)  # 3 since the two-page layout, 4 in a run made before
+        most = most_certifications(result.style.layout)  # 3 in the two-page layout, 4 in a run made before it
         resume.certifications = validate.printed_certifications(rows, most)
         validate.assert_certifications_held(resume)
         whole = [exp.model_copy(deep=True) for exp in resume.experience]

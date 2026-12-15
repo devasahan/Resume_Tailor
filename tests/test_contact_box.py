@@ -219,8 +219,7 @@ const fullNotice = (kind, words, items) => el('div', { class: `notice ${kind}` }
   items && items.length ? el('ul', {}, items.map(i => el('li', { text: i }))) : null);
 async function show(c) {
   const page = fs.readFileSync(process.argv[2], 'utf8');
-  const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'))
-    .replace('{{ certifications_on | tojson }}', 'false');
+  const code = page.slice(page.indexOf('<script>') + '<script>'.length, page.lastIndexOf('</script>'));
   const { $, $$ } = documentOf();
   const calls = [];
   const api = async (path, options = {}) => {

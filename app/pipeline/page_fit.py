@@ -30,12 +30,15 @@ and two pages for a career of 5 or more jobs (the owner's layout since prompt v4
      the bullets removed that its smallest steps need for two pages; when page 2 of a two-page run cannot hold a very
      long career's older jobs even then, the same without the page break, rather than a third page
 
-A whole job always stays on one page (FitStyle.layout 1 and 2: its title line and all its bullets), so two pages never
-split a job. Since the two-page layout (FitStyle.layout 2) a resume prints its Certifications (at most 3) before
-Education and only the graduation date on an education row, and a two-page one of 5 or more jobs starts page 2 at its
-third job (FitStyle.break_before_job). Every fit here takes the run's own style, so runs saved before keep their own
-layout: layout 1 is fitted, refitted and checked as before, and layout 0 keeps the old fitting (fit.py). They look
-exactly as they did.
+A whole job always stays on one page (FitStyle.layout 1, 2 and 3: its title line and all its bullets), so two pages
+never split a job. Since the two-page layout (FitStyle.layout 2) a resume prints its Certifications before Education
+and only the graduation date on an education row, and a two-page one of 5 or more jobs starts page 2 at its third job
+(FitStyle.break_before_job). Since layout 3 (every new run, Item 17) the Certifications section holds every
+certification the person saved that has not expired, each one line as printed (two when its name and issuer wrap
+beside 'Credential'): the plan keeps room for every one, so a one-page resume with many of them gets fewer bullets, and
+none is ever dropped to fit (layout 2 printed at most 3). Every fit here takes the run's own style, so runs saved before
+keep their own layout: layouts 1 and 2 are fitted, refitted and checked as before, and layout 0 keeps the old fitting
+(fit.py). They look exactly as they did.
 """
 from __future__ import annotations
 
@@ -50,7 +53,6 @@ from functools import lru_cache
 
 from ..render.pdf import page_break_job, resume_layout, resume_sheet
 from ..schemas import (
-    PRINTED_CERTIFICATIONS,
     Company,
     FitStyle,
     JDAnalysis,
@@ -63,13 +65,15 @@ from .facts import (
     RECENCY_CAPS,
     TWO_PAGE_JOBS,
     bullet_caps,
-    is_expired,
     stay_caps,
     stay_months,
+    unexpired_certifications,
 )
 from .fit import LADDER, render_smallest, styles, try_styles
 
-LAYOUT = 2  # the two-page layout (prompt v49), see FitStyle.layout: what every new run is laid out in
+# Every saved certification printed (Item 17): the two-page layout (prompt v49) with every certification the person
+# saved that has not expired, see FitStyle.layout. What every new run is laid out in
+LAYOUT = 3
 ONE_PAGE, TWO_PAGES = 1, 2
 # The two-page layout (a career of TWO_PAGE_JOBS or more): page 1 holds only the two most recent jobs, the current one
 # at most 8 bullets and the second at most 6 (RECENCY_CAPS); page 2 exactly 3 for the third job and 2 for every older
@@ -102,8 +106,9 @@ def plan_style(paper: str, pages: int, jobs: int) -> FitStyle:
 
 def own_design(style: FitStyle | None, paper: str = "Letter") -> FitStyle:
     """The design's own sizes in a run's own layout, page break and paper (`style`, its saved style, at whatever step
-    of the size ladder): a hand edit and a certification tick fit a run in the layout it was made in, so a run saved
-    before the two-page layout keeps its look and its fit. None (a new run's): design_style(paper)."""
+    of the size ladder): a hand edit and a certification tick (a run made before layout 3) fit a run in the layout it
+    was made in, so a run saved before the two-page layout, or before layout 3, keeps its look and its fit. None (a new
+    run's): design_style(paper)."""
     if style is None:
         return design_style(paper)
     return styles(style.paper, style.layout, style.break_before_job)[0]
@@ -127,15 +132,15 @@ _PLAN_SKILLS = [
 ]
 
 
-def _plan_resume(profile: Profile, counts: list[int]) -> Resume:
+def _plan_resume(profile: Profile, counts: list[int], today: date | None = None) -> Resume:
     return Resume(
         profile=profile.model_copy(deep=True), headline="Full-Stack Engineer", summary=_PLAN_SUMMARY,
         skills=_PLAN_SKILLS,
         experience=[ResumeExperience(company_index=i, job_title="Senior Full-Stack Engineer",
                                      bullets=[_PLAN_BULLET] * n) for i, n in enumerate(counts)],
-        # room for the certifications the person has, at most the 3 a new resume prints: the ones that fit the job
-        certifications=[cert.model_copy() for cert in profile.certifications
-                        if not is_expired(cert.expires)][:PRINTED_CERTIFICATIONS],
+        # room for every certification a new resume prints, each line as printed (with its link): every one the person
+        # saved that has not expired on `today` (the run's day; today when not given), however many
+        certifications=unexpired_certifications(profile, today),
     )
 
 
@@ -296,7 +301,7 @@ def two_page_plan(profile: Profile, paper: str = "Letter", today: date | None = 
         return [first, total - first]
 
     def holds(total: int) -> bool:  # page 1 holds both jobs: the third starts page 2
-        laid_out = resume_sheet(_plan_resume(profile, [*page_one(total), *older]), style)
+        laid_out = resume_sheet(_plan_resume(profile, [*page_one(total), *older], today), style)
         return laid_out.job_pages[PAGE_ONE_JOBS] == TWO_PAGES
 
     most = current + min(caps[1], current - 1)
@@ -310,7 +315,7 @@ def two_page_plan(profile: Profile, paper: str = "Letter", today: date | None = 
             planned[index] = level
         return planned
 
-    return dropped(_fewest(len(drops), lambda n: resume_layout(_plan_resume(profile, dropped(n)), style)[0]
+    return dropped(_fewest(len(drops), lambda n: resume_layout(_plan_resume(profile, dropped(n), today), style)[0]
                            <= TWO_PAGES))
 
 
@@ -325,7 +330,7 @@ def _plan(profile_json: str, paper: str, today: date, relevance: tuple[float, ..
     style = design_style(paper)
 
     def pages(counts: list[int]) -> int:
-        return resume_layout(_plan_resume(profile, counts), style)[0]
+        return resume_layout(_plan_resume(profile, counts, today), style)[0]
 
     if pages(caps) <= ONE_PAGE:
         return ONE_PAGE, tuple(caps)
