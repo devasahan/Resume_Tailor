@@ -866,7 +866,7 @@ def test_the_readme_says_the_new_summary_and_title_line():
         "The summary is 3 sentences of 45-60 words (four lines at most), written for this post, with no \"I\".",
         "It also gives the years since each job started.",
         ("It uses the second number only when you did that work from the start of that job and in every job since, "
-         "and when it is at least the years the post asks for. The app asks you to confirm it"),
+         "and when it is at least the years the post asks for. Check it before you send"),
         "The second shows the post's most important skills as work you did with your own hands",
         "The third gives your biggest number",
         "it names at most 5 tools in one sentence and 10 in all, always inside what you did.",

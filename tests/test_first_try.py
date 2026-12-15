@@ -204,6 +204,42 @@ def test_the_career_plan_puts_the_must_haves_in_the_most_recent_role_first(metri
     assert "two most recent roles" not in step
 
 
+@pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_ats_wording_leaves_out_a_keyword_never_a_must_have(metrics, plan):
+    """The ATS WORDING rule shows every must-have, in the summary when no job's dates allow it: its last sentence leaves
+    out only a keyword the candidate's jobs could not have used, never a must-have, so a first draft never leaves out
+    what the required rewrite then has to write in past the time limit."""
+    ats = bullet_rule(prompts.tailor_system(metrics, plan=plan), "ATS WORDING")
+    assert ("a broader area in the summary; leave out a keyword (never a must-have: see above) that the candidate's "
+            "jobs could not have used, and never add a certification to raise the match.") in ats
+    assert "leave out one the candidate's jobs could not have used" not in ats
+
+
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_the_one_figure_cap_of_a_bullet_spares_the_persons_own_figures(plan):
+    """The METRICS rule keeps every figure of the person's own in a bullet the resume keeps: its cap of one figure in
+    any other bullet never asks to cut one of them ('for 300 stores, cutting checkout errors by 40%')."""
+    text = prompts.tailor_system("estimate", plan=plan)
+    assert ("never repeat the same figure, and use at most one figure in any other bullet, apart from the candidate's "
+            "own. Each estimate") in text
+    assert "use at most one figure in any other bullet." not in text
+
+
+@pytest.mark.parametrize("metrics", ["estimate", "hints_only"])
+def test_plan_b_never_drops_a_project_with_the_persons_own_figure_for_a_better_fit(metrics):
+    """A job with room for fewer projects than it has keeps the ones that fit the post best, but never drops one that
+    gives the person's own figure for one that does not, as the METRICS rule prefers it: the two rules never pull
+    apart, so a model never estimates in place of the person's real figure."""
+    text = prompts.tailor_system(metrics, plan="B")
+    assert ("When <employers> gives a job fewer bullets than its original bullets, keep the projects that fit the JD "
+            "best, but never drop one that gives the candidate's own figure for one that does not; when it gives more, "
+            "one project can carry two bullets about different parts of its work.") in text
+    if metrics == "estimate":
+        assert ("(when a job has room for fewer projects than it has, prefer one that gives the candidate's own "
+                "figure)") in text
+
+
 # ------------------------------------------------------------------ (d) the rewrite that adds what the post requires
 def test_a_missing_must_have_is_written_in_past_the_time_limit(router, registry, short_limit):
     """The owner's run: a must-have the summary and bullets never show. The rewrite runs although no time is left,
@@ -555,6 +591,28 @@ def test_the_job_held_now_is_the_most_recent_job_for_the_figures(router, registr
     assert "Too many bullets carry numbers" not in asked and "the most recent job, has" not in asked
 
 
+BETWEEN_JOBS = [(name, title, start, end if index else "Oct 2026", bullets)  # the most recent job ended this autumn
+                for index, (name, title, start, end, bullets) in enumerate(NO_FIGURE_JOBS)]
+
+
+@pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
+@pytest.mark.parametrize("plan", ["A", "B"])
+def test_between_jobs_the_job_that_ended_last_is_the_most_recent_job_for_the_figures(router, registry, db, plan,
+                                                                                      model):
+    """No job is held now: the most recent job is the one listed first, which ended in Oct 2026 (the METRICS rule and
+    validate.current_job). A demo run gives it 2 or 3 bullets with figures in both plans, so the run never asks for a
+    rewrite that the demo cannot do."""
+    db.set_settings({"resume_time_limit_s": 0})  # no limit: a rewrite asked for runs
+    client = demo(router, registry, model=model)
+    result = run(router, registry, model=model, profile=quinn(BETWEEN_JOBS), plan=plan)
+    assert result.status == "ok" and result.metrics_mode == "estimate"
+    counts = [sum(map(validate.has_figure, exp.bullets)) for exp in result.resume.experience]
+    assert counts[0] in (2, 3) and counts[1:] == [1] * (len(counts) - 1), counts
+    assert validate.few_figure_bullets(result.resume) is None
+    asked = " ".join(user for kind, user in client.calls if kind == "tailor_revision")
+    assert "the most recent job, has" not in asked
+
+
 LATER_FIGURES = [  # the person's own figures, each in a later bullet of an older job
     NO_FIGURE_JOBS[0],
     ("Bluefin Commerce", "Data Engineer", "Jun 2019", "Feb 2022", [
@@ -592,6 +650,42 @@ def test_every_job_opens_with_a_figure_when_its_own_is_in_a_later_bullet(router,
     assert validate.metric_density_problems(result.resume, own) == []
 
 
+AFTER_A_COMMA = [  # the person's own figures after a bullet's first comma, the most common shape
+    ("Northwind Labs", "Senior Data Engineer", "Mar 2022", "Present", [
+        "Built streaming pipelines in Python for the finance team.",
+        "Moved the clinic reports to Snowflake, cutting report runs from 46 to 34 minutes.",
+        "Rebuilt the nightly billing jobs so finance closed the books sooner."]),
+    ("Bluefin Commerce", "Data Engineer", "Jun 2019", "Feb 2022", [
+        "Wrote the first batch loads from the order database into the warehouse.",
+        "Rebuilt the nightly exports, cutting the month-end close from 9 to 4 days."]),
+    NO_FIGURE_JOBS[2],
+]
+
+
+def test_a_job_led_by_the_persons_own_figure_keeps_it_as_written(router, registry):
+    """Plan B in estimate mode: the project that gives the person's own figure leads its job, and the figure comes after
+    the bullet's first comma. The demo keeps that bullet as written, rather than cutting the figure off and giving the
+    same project a made-up size and result in the first bullet, the one a recruiter reads (prompt v55: a job's first
+    bullet gives that project's own figures when it has them)."""
+    result = run(router, registry, profile=quinn(AFTER_A_COMMA), plan="B")
+    assert result.status == "ok" and result.metrics_mode == "estimate"
+    assert [exp.bullets[0] for exp in result.resume.experience[:2]] == [
+        "Moved the clinic reports to Snowflake, cutting report runs from 46 to 34 minutes.",
+        "Rebuilt the nightly exports, cutting the month-end close from 9 to 4 days."]
+    assert validate.first_bullet_problems(result.resume, "B") == []
+
+
+def test_a_project_carried_into_a_second_bullet_never_repeats_the_persons_own_figure(router, registry):
+    """Bluefin Commerce and Contoso have 2 projects each and room for 3 bullets, so one project carries a second
+    bullet: one with no figure of the person's own. Their own figures ('37 broken loads', '274 stores') are each one
+    result of one project, said once."""
+    result = run(router, registry, profile=quinn(LATER_FIGURES[:3]), plan="B")
+    assert result.status == "ok" and result.metrics_mode == "estimate"
+    assert [len(exp.bullets) for exp in result.resume.experience[1:]] == [3, 3]  # a project carries a second bullet
+    bullets = [bullet for exp in result.resume.experience for bullet in exp.bullets]
+    assert [sum(own in bullet for bullet in bullets) for own in ("37 broken loads", "274 stores")] == [1, 1], bullets
+
+
 def test_the_rewrite_never_asks_to_cut_the_persons_own_figures(router, registry, db):
     """Plan B in estimate mode: Bluefin Commerce's own bullets each give a figure ('for 300 stores', 'by 40%'), which
     the demo keeps, so every one of its bullets carries a figure of the person's own. The rewrite pass, asked for other
@@ -606,6 +700,31 @@ def test_the_rewrite_never_asks_to_cut_the_persons_own_figures(router, registry,
     assert len(bluefin.bullets) >= 2 and all(validate.has_figure(bullet) for bullet in bluefin.bullets)
     asked = client.revision().split(prompts.RETRY_MARKER)[1].split("Revise the previous draft")[0]
     assert asked.strip() and "Too many bullets carry numbers" not in asked
+
+
+def own_figure_second(data: dict) -> None:
+    """A first draft whose jobs 2 and 3 open with their bullet that has no figure, the person's own figure in the
+    bullet after it (Bluefin Commerce: '37 broken loads', Contoso: '274 stores')."""
+    for exp in data["sections"]["experience"]:
+        if exp["company_index"] in (1, 2):
+            exp["bullets"].sort(key=validate.has_figure)
+
+
+def test_the_first_bullet_line_keeps_the_persons_own_figures(router, registry, db):
+    """Plan B in estimate mode: two older jobs open without a figure. The rewrite's line asks for each first bullet's
+    size and result, keeps a bigger figure from other work in its later bullet and says the METRICS rule's counts (1
+    bullet with figures in every older job): it also says the person's own figures stay, so the three never add up to
+    'cut the person's figure'."""
+    db.set_settings({"resume_time_limit_s": 0})  # no limit: the rewrite runs
+    client = demo(router, registry, own_figure_second)
+    assert run(router, registry, profile=quinn(LATER_FIGURES), plan="B").status == "ok"
+    draft = client.revision().split("<previous_draft>")[1].split("</previous_draft>")[0]
+    bluefin = draft.split("company_index 1 (Bluefin Commerce)")[1].split("company_index 2")[0]
+    assert "[1] Added data quality checks that caught 37 broken loads" in bluefin  # its own figure, in a later bullet
+    asked = client.revision().split(prompts.RETRY_MARKER)[1].split("Revise the previous draft")[0]
+    assert "These jobs open without a measured result: Bluefin Commerce, Contoso." in asked
+    assert ("a bigger figure from other work stays in its own later bullet. Keep "
+            f"{validate.FIGURE_BULLETS_RULE}; the candidate's own figures stay, even beyond these counts.") in asked
 
 
 # ------------------------------------------------------------------ (a) no marks
@@ -709,3 +828,19 @@ def test_the_readme_and_settings_promise_no_marks():
     settings = (ROOT / "app/web/templates/settings.html").read_text(encoding="utf-8")
     assert '<option value="estimate">Add realistic estimates (check each one before you send)</option>' in settings
     assert "flagged for you to confirm" not in settings
+
+
+def test_the_readme_asks_the_person_to_check_the_years():
+    """No page shows a run's own notes (its flags), so the README never says the app asks about a number of years or
+    marks one: it asks the person to check the years in the summary, and the demo shows the checks, not flags."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for phrase in (
+        ("It uses the second number only when you did that work from the start of that job and in every job since, "
+         "and when it is at least the years the post asks for. Check it before you send: if it does not hold, remove "
+         'it and write "now" before what you build. Check any other number of years in the summary too.'),
+        "They exist to show the flow (fit to one page, the checks, retries)",
+    ):
+        assert phrase in readme, phrase
+    for old in ("The app asks you to confirm it", "A number of years the app did not give is marked for you to check.",
+                "flags for invented numbers"):
+        assert old not in readme, old

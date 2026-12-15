@@ -984,8 +984,8 @@ def test_the_readme_says_the_opening_follows_the_post_and_comma_titles_keep_thei
         "When that work began later in your career, your years in it come first",
         ('If those years cannot be given, it says "now building ..." ("10+ years of experience, now building LLM '
          'agents"), so your total years never read as years in that work.'),
-        ('The app asks you to confirm it, and if it does not hold, to remove it and write "now" before what you '
-         'build.'),
+        ('Check it before you send: if it does not hold, remove it and write "now" before what you build. Check any '
+         "other number of years in the summary too."),
         ('On that line and in the summary, a "Software Engineer" or "Software Developer" title with a backend, '
          'front-end, full-stack, mobile, iOS or Android field after a comma keeps that field: "Software Engineer, '
          'Backend" gives "Backend Engineer", and "Senior Software Engineer, Full Stack" gives "Senior Full-Stack '

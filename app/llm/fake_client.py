@@ -302,7 +302,8 @@ SUMMARY_RESULTS = [
 SUMMARY_AREAS = ", and worked across {areas} systems"
 SUMMARY_LINES = 4  # the most the prompt asks for (v45)
 SUMMARY_MOST_WORDS = 60  # ... and its words (45-60)
-# the current job's scale and results beyond its first bullet (estimate mode): one figure each in two more bullets
+# the most recent job's scale and results beyond its first bullet (estimate mode; the job held now, else the first):
+# one figure each in two more bullets
 CURRENT_COUNTS = ("23", "17")
 # The current job names the post's language where the work used it: in its second bullet (its first is its biggest
 # win), and the concise demo in its third too, so a test that swaps one bullet keeps it. Each shows the keyword and the
@@ -628,8 +629,9 @@ PLAN_B_OLDER_LEAD = "{bullet}, covering {size} and cutting report errors from {w
 PLAN_B_COUNTED = ("{verb} {project} in {k1}, adding {k2} checks that caught {count} broken releases a quarter.",
                   "{verb} {project} on {k1}, with {k2} reviews that kept {count} teams' work consistent.")
 PLAN_B_FULL_WORDS = "{verb} {project} with {k1} and {k2}, cutting manual follow-up for the teams that relied on it."
-# A project that carries a second bullet (a job given more bullets than its original has) opens with another verb, and
-# an older job's says the same project once more in other words
+# A project that carries a second bullet (a job given more bullets than its original has; in estimate mode one without
+# a figure of the person's own) opens with another verb, and an older job's says the same project once more in other
+# words
 PLAN_B_AGAIN = ("Extended", "Tested", "Documented", "Monitored", "Hardened", "Reviewed")
 PLAN_B_OLDER_AGAIN = "{verb} {project} with a checklist the team reused."
 PLAN_B_TAILORED_JOBS = 3  # the most recent job fully, then jobs 2 and 3 (the owner's choice)
@@ -657,15 +659,20 @@ def plan_b_bullets(company: dict, index: int, n: int, mine: list[str], language:
     the most recent job (`recent`: the one held now, else the first, as validate.current_job reads it), the first one
     at every other job (an older job's first bullet as written, with its size and its result after it), and the
     projects that give one of the person's own figures come first, so they lead the job and are kept when it has
-    room for fewer."""
+    room for fewer. Such a bullet stays as written when the project's words (_project: up to its first clause) leave
+    its figures out, and a project carried into a second bullet is one without such a figure when the job has one,
+    so the person's own result is said once."""
     originals = [str(b) for b in company.get("bullets") or []] or ["Delivered the team's planned work."]
     if estimate:  # a project that gives a figure of the person's own first, the others in their order
         originals.sort(key=lambda bullet: not has_figure(bullet))
+    # a project carried into a second bullet in estimate mode: one without a figure of the person's own, if any
+    plain = [bullet for bullet in originals if not has_figure(bullet)] or originals
     bullets, parts = [], []
     for j in range(n):
-        original = originals[j % len(originals)]
-        verb, project = _project(original)
         again = j >= len(originals)  # a second bullet for the same project: another verb
+        source = plain if estimate and again else originals
+        original = source[j % len(source)]
+        verb, project = _project(original)
         if again:
             verb = PLAN_B_AGAIN[(j - len(originals)) % len(PLAN_B_AGAIN)]
         fresh = [term for term in mine if count(project, term) == 0] or mine  # a term the project does not name
@@ -685,6 +692,8 @@ def plan_b_bullets(company: dict, index: int, n: int, mine: list[str], language:
             bullets.append(PLAN_B_OLDER_AGAIN.format(verb=verb, project=project))
         else:  # the same project, in the person's own words
             bullets.append(original if original.endswith(".") else original + ".")
+        if estimate and not again and has_figure(original) and not has_figure(project):  # its own figures, as given
+            bullets[-1] = original if original.endswith(".") else original + "."
     return _estimated(bullets, parts, index, recent) if estimate else bullets
 
 
@@ -1025,7 +1034,7 @@ class FakeClient(LLMClient):
             mine = [term for term in k if fits_era(term, index, end)] or GENERIC  # only what this job could use
             lead = first_project(str(company.get("projects", "")))  # the person's own work, from their notes
             bullets = []
-            held = is_current(Company.model_validate(company), index)  # the current job: its own figures
+            held = is_current(Company.model_validate(company), index)  # the job held now
             for j in range(n):
                 template = bank[(index * 2 + j) % len(bank)]
                 # the one invented figure: once per job, and in estimate mode only at the current job, whose 3 bullets
@@ -1037,7 +1046,9 @@ class FakeClient(LLMClient):
                 # the language: in the second bullet, and in the concise demo's third too
                 if index == current and language and j in ((1, 2) if bank is CONCISE else (1,)):
                     template = tuple(text.replace("{lang}", language) for text in LANGUAGE_BULLETS[j - 1])
-                past, template = written(template, False), written(template, held)
+                # the current job's form at the job held now, and in estimate mode at the most recent job, the first
+                # when none is held now (validate.current_job): its 2 or 3 bullets with figures
+                past, template = written(template, False), written(template, held or (estimate and index == current))
                 alone = index == current and n == 1 and language and not lead  # one bullet: it names the language
                 first = language if alone else lead if j == 0 and lead else mine[j % len(mine)]
                 values = {"k1": first, "k2": mine[(j + 1) % len(mine)], "k3": mine[(j + 2) % len(mine)],

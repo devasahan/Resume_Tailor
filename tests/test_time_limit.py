@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app.llm.base import LLMClient
+from app.llm.base import InvalidOutputError, LLMClient, LLMResult, Usage
 from app.llm.fake_client import FakeClient
 from app.pipeline import generate, tailor
 from app.pipeline.tailor import run_tailor
@@ -66,6 +66,49 @@ def test_a_rewrite_that_cannot_finish_after_a_slow_draft_is_not_started(router, 
                                        monkeypatch=monkeypatch)
     assert result.status == "ok" and client.calls == ["tailor_output"] and took < 2.5
     assert any("rewrite pass was skipped" in n for n in result.notes)
+
+
+class Scripted(LLMClient):
+    """Answers each call in turn from `script`, after its seconds: its data, or None for text that is not JSON. Every
+    call's kind is counted."""
+
+    def __init__(self, script: list[tuple[float, dict | None]]):
+        self.script, self.calls = list(script), []
+
+    async def generate_structured(self, **kwargs):
+        self.calls.append(kwargs["schema_name"])
+        seconds, data = self.script.pop(0)
+        await asyncio.sleep(seconds)
+        if data is None:
+            raise InvalidOutputError("returned text that is not valid JSON")
+        return LLMResult(data=data, usage=Usage(10, 10), served_model="demo")
+
+
+def text_of(data: dict) -> str:
+    if "text" not in data:
+        raise ValueError("no text")  # an answer of the wrong shape: the model is asked again
+    return data["text"]
+
+
+@pytest.mark.parametrize("before", [[], [(0.0, None)], [(0.0, {"jobs": []})]],
+                         ids=["on the first try", "after text that is not JSON", "after an answer of the wrong shape"])
+def test_a_rewrite_that_cannot_finish_after_a_draft_given_when_asked_again_is_not_started(router, monkeypatch,
+                                                                                          before):
+    """A run's times, scaled down (its 6 s are 0.05 s here): a draft of 0.8 s, with 0.25 s left. The rewrite takes about
+    half as long as the draft (0.4 s), so it is not started, also when the draft came on the model's second try, after
+    a quick answer it could not use. It used to be timed by that answer, or by the 6 s alone, so it was started and
+    stopped at the limit: the person waited for nothing, its prompt was paid for, and the note said 'stopped'."""
+    monkeypatch.setattr(generate, "MIN_FOLLOW_UP_SECONDS", 0.05)
+    client = Scripted([*before, (0.8, {"text": "draft"}), (0.5, {"text": "fixed"})])
+    router.overrides["demo-concise"] = client
+    fix = generate.Ask(user="fix it", schema={}, schema_name="tailor_revision", parse=text_of)
+    started = time.perf_counter()
+    out = asyncio.run(generate.generate_validated(
+        router, ["demo-concise"], system="s", user="u", schema={}, schema_name="tailor_output", parse=text_of,
+        refine=lambda value: fix if value == "draft" else None, deadline=started + 1.05))
+    assert out.value == "draft" and out.follow_up == "skipped"
+    assert client.calls == ["tailor_output"] * (len(before) + 1)  # no rewrite was sent
+    assert out.first_call_seconds >= 0.8  # the draft's own time
 
 
 def test_the_time_the_last_rewrite_took_is_remembered(router, db, registry, profile, monkeypatch):

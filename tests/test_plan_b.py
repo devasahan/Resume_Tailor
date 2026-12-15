@@ -448,15 +448,16 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # title only when the candidate worked in it, and the specialist tool's example said as the work BM25 does ("keyword
 # search ranking", never vector search); then with prompt v55, the only change since: the most recent company first
 # (step 2's plan, the ATS WORDING rule's placement of a must-have, when that job's dates allow it, and of the keywords,
-# and the Honesty rule's) and the METRICS rule's counts in estimate mode (the most recent job, the one marked current,
-# 2 or 3 bullets with figures, every other job 1, each job's first bullet with that project's own figures first, the
-# candidate's own figures in the bullets the resume keeps always kept, each estimate one the candidate could speak to
-# in an interview: tests/test_first_try.py). The user prompt and the fix round's are unchanged.
+# where only a keyword no job could have used is left out, never a must-have, and the Honesty rule's) and the METRICS
+# rule's counts in estimate mode (the most recent job, the one marked current, 2 or 3 bullets with figures, every other
+# job 1, each job's first bullet with that project's own figures first, the candidate's own figures in the bullets the
+# resume keeps always kept, also beyond the one figure of any other bullet, each estimate one the candidate could speak
+# to in an interview: tests/test_first_try.py). The user prompt and the fix round's are unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "d7b4f08e130f861b", ("estimate", "us", False): "d4a47f9bee76db35",
-    ("estimate", "eu", True): "b8f63f635d2ce045", ("estimate", "eu", False): "4b8816377c71b193",
-    ("hints_only", "us", True): "526828aa3e01a250", ("hints_only", "us", False): "2759b857f9af34b0",
-    ("hints_only", "eu", True): "988933bd50d8b75e", ("hints_only", "eu", False): "61ccfa2e5fae8b49",
+    ("estimate", "us", True): "da3462f3d73a4009", ("estimate", "us", False): "514a8e7257bc6d11",
+    ("estimate", "eu", True): "715e06df55c89a05", ("estimate", "eu", False): "45bc2a2265b1ac8d",
+    ("hints_only", "us", True): "44a43b7e6c1214d1", ("hints_only", "us", False): "31aab48d38f74575",
+    ("hints_only", "eu", True): "e62ae571ea6b89da", ("hints_only", "eu", False): "f4646342f5afdfcc",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "36982c2d5e16587a"
 SAMPLE_JOBS = [

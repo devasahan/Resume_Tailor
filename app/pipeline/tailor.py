@@ -1002,7 +1002,8 @@ async def run_tailor(
                        "'for 83K concurrent players, cutting queue-to-lobby time from 41 to 32 seconds'). ")
                     + "If a later bullet of the same job gives a figure for this same project, move it into the first "
                     "bullet and say the later one in words. Never move another project's figure or result into it: a "
-                    f"bigger figure from other work stays in its own later bullet. Keep {validate.FIGURE_BULLETS_RULE}."
+                    "bigger figure from other work stays in its own later bullet. Keep "
+                    f"{validate.FIGURE_BULLETS_RULE}; the candidate's own figures stay, even beyond these counts."
                 )
             # the most recent job's scale and results (prompt v55: 2 or 3 bullets with figures): polish, never a reason
             # on its own to run past the time limit

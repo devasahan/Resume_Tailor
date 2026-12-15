@@ -16,7 +16,7 @@ T = TypeVar("T")
 log = logging.getLogger(__name__)
 
 MIN_FOLLOW_UP_SECONDS = 6.0  # a follow-up (the rewrite pass) is not started with less time than this left
-FOLLOW_UP_SHARE = 0.5  # a follow-up (a fix, not a whole draft) takes at least about this share of the first call
+FOLLOW_UP_SHARE = 0.5  # a follow-up (a fix, not a whole draft) takes at least about this share of the draft's call
 # How long the last follow-up took, per (model, kind of answer), in this process; one that was stopped at the time
 # limit counts as at least the time it ran. A follow-up that cannot finish in time is not started at all.
 _FOLLOW_UP_SECONDS: dict[tuple[str, str], float] = {}
@@ -85,8 +85,8 @@ def add_call(out: Outcome, model_id: str, kind: str, seconds: float, usage: Usag
 
 
 def follow_up_seconds(model_id: str, schema_name: str, first_call_seconds: float) -> float:
-    """About how long a follow-up will take: at least MIN_FOLLOW_UP_SECONDS, half the first call, and as long as
-    the last one for this model took."""
+    """About how long a follow-up will take: at least MIN_FOLLOW_UP_SECONDS, half the draft's call (its longest try,
+    when the model was asked again), and as long as the last one for this model took."""
     return max(MIN_FOLLOW_UP_SECONDS, FOLLOW_UP_SHARE * first_call_seconds,
                _FOLLOW_UP_SECONDS.get((model_id, schema_name), 0.0))
 
@@ -125,7 +125,8 @@ class Outcome(Generic[T]):
     cost_usd: float = 0.0
     errors: list[str] = field(default_factory=list)
     follow_up: str = ""  # "skipped" or "stopped" when the deadline left no time for the follow-up, else ""
-    first_call_seconds: float = 0.0  # how long the first answer took (a whole new draft takes about as long)
+    # how long the draft took, its longest try when the model was asked again (a whole new draft takes about as long)
+    first_call_seconds: float = 0.0
     calls: list[dict] = field(default_factory=list)  # one entry per attempt, see add_call (the admin's timing line)
     # The latest attempt's model and when it started (time.perf_counter()): while it has no entry in `calls` yet, that
     # call is on its way (see on_its_way)
@@ -327,7 +328,7 @@ async def generate_validated(
             ask = first
             kept: tuple | None = None  # (value, served_model) of a valid draft under refinement
             time_left: float | None = None  # how long the follow-up may take
-            first_call = 0.0  # seconds the first answer took
+            first_call = 0.0  # seconds the draft took (its longest try)
             follow_up_pauses = iter(BUSY_ROUND_PAUSES)  # before a busy follow-up is asked again
             turn_began = _clock()  # a turn that ends busy counts in full: the model is asked again
             attempt = 0
@@ -423,8 +424,8 @@ async def generate_validated(
                          result.usage.input_tokens, result.usage.output_tokens, thinking)
                 if kept is not None:  # a follow-up that finished: how long the next one may take
                     _FOLLOW_UP_SECONDS[(model_id, ask.schema_name)] = took
-                elif attempt == 1:
-                    first_call = out.first_call_seconds = took
+                else:  # a draft: a follow-up takes about half as long as the longest try at it
+                    first_call = out.first_call_seconds = max(first_call, took)
                 out.add_usage(result.usage, spec.cost(result.usage))
                 try:
                     value = ask.parse(result.data)
