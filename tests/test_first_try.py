@@ -67,9 +67,10 @@ class Counted(Wrapped):
         return next(user for kind, user in self.calls if kind == "tailor_revision")
 
 
-@pytest.fixture
-def short_limit(db, monkeypatch):
-    """A time limit that leaves no time for the rewrite pass (tests/test_keyword_match.py's setup)."""
+@pytest.fixture(name="short_limit")
+def short_limit_setting(db, monkeypatch):
+    """A time limit that leaves no time for the rewrite pass (tests/test_keyword_match.py's setup): the tests take it
+    as `short_limit`."""
     monkeypatch.setattr(generate, "MIN_FOLLOW_UP_SECONDS", 60.0)
     db.set_settings({"resume_time_limit_s": 10})
 
@@ -233,12 +234,12 @@ def test_the_posts_language_is_written_in_past_the_time_limit(router, registry, 
 
 
 def test_a_draft_under_80_percent_of_the_keywords_gets_them_past_the_time_limit(router, registry, short_limit):
-    quinn = Profile(name="Taylor Quinn", companies=[
+    profile = Profile(name="Taylor Quinn", companies=[
         Company(name="Northwind Labs", start="Apr 2022", end="Present", mode="Remote"),
         Company(name="Contoso", start="Jan 2019", end="Mar 2022", mode="Hybrid"),
         Company(name="Bluefin Commerce", start="Jun 2016", end="Dec 2018", mode="Onsite")])
     client = demo(router, registry)
-    result = run(router, registry, jd=BIG_POST, profile=quinn)
+    result = run(router, registry, jd=BIG_POST, profile=profile)
     assert client.kinds() == ["tailor_output", "tailor_revision"] and not any(SKIPPED in n for n in result.notes)
     assert "of the job post's keywords" in client.revision()
     assert result.coverage.score >= 0.85
