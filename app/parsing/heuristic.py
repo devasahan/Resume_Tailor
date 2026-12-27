@@ -658,19 +658,29 @@ def _about_split(text: str, under: str | None) -> tuple[str, str]:
     """(the job line's text without its company line, the company line) for a company's name followed by a short line
     about the company after a '|' or a spaced dash, as the owner's own resume writes it ('Northwind Labs | Patient
     intake software, 300 clinics'), when the line under it is the job's title ('Senior Data Engineer, Austin, TX
-    (Remote)'). The company line is kept exactly as written. (text, "") for any other line: a part after the name
-    that reads as a title, a place or a work mode ('Northwind Labs | Data Engineer', 'Contoso - Remote'), a name that
-    reads as a title, or no title under it."""
+    (Remote)'). The company line is kept exactly as written. A place or a work mode after it ('Northwind Labs |
+    Patient intake software | Austin, TX | Remote') stays the job's own: it is handed back with the name
+    ('Northwind Labs | Austin, TX | Remote'), for _job_parts to read. A company line may use the word Remote, Hybrid
+    or Onsite ('Contoso | Remote patient monitoring'). (text, "") for any other line: a part after the name that
+    reads as a title, or is a place or a work mode alone ('Northwind Labs | Data Engineer', 'Contoso - Remote'), a
+    name that reads as a title or is a work mode, or no title under it."""
     found = _ABOUT_SPLIT.fullmatch(text.strip())
     if not found:
         return text, ""
     name, about = found.group("name").strip(" ,"), found.group("about").strip()
-    parts = [part.strip(" ,()") for part in SEPARATOR_RE.split(about) if part.strip(" ,()")]
-    if (not parts or _reads_as_title(name) or MODE_RE.search(name) or MODE_RE.search(about)
-            or any(_reads_as_title(part) or LOCATION_RE.fullmatch(part) for part in parts)
+    pieces, marks = SEPARATOR_RE.split(about), list(SEPARATOR_RE.finditer(about))
+    tail = 0  # how many of the last pieces are a place or a work mode
+    while len(pieces) - tail > 1 and (LOCATION_RE.fullmatch(last := pieces[-1 - tail].strip(" ,()"))
+                                       or MODE_RE.fullmatch(last)):
+        tail += 1
+    rest = about[marks[-tail].end():].strip() if tail else ""
+    about = about[:marks[-tail].start()].strip() if tail else about
+    parts = [part.strip(" ,()") for part in pieces[:len(pieces) - tail] if part.strip(" ,()")]
+    if (not parts or _reads_as_title(name) or MODE_RE.fullmatch(name)
+            or any(_reads_as_title(part) or LOCATION_RE.fullmatch(part) or MODE_RE.fullmatch(part) for part in parts)
             or not _title_under(under, -1)[0]):
         return text, ""
-    return name, about
+    return name + (" | " + rest if rest else ""), about
 
 
 def _parse_company_line(line: str, previous: str | None, below: list[str], company_above: bool,

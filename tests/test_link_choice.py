@@ -934,11 +934,11 @@ def test_a_users_result_kept_before_the_link_boxes_gets_only_its_letter(tmp_path
     """Back or a reload shows the run the address names again, with what it was made from (kept in its history
     entry), so Add or Rewrite cover letter (both press create(True, True)) writes only its letter while the same links
     are ticked. Before every account had the link boxes, a user's page kept no links (null): that run printed every
-    link its resume had saved. Now a box is drawn for each saved link (ticked when it was ticked before: they start
-    unticked), so such a run is taken as made with the links its resume (the one it was made from) has saved now:
-    the letter is for the resume on screen, never a whole new resume and letter. A box unticked makes the resume again
-    without that link. The admin's page had the boxes then, and an entry kept now says so (linkBoxes): there null is
-    a resume with no saved link, as before."""
+    link its resume had saved. Now a box is drawn for each saved link, so such a run is taken as made with the links
+    its resume (the one it was made from) has saved now, and its boxes are ticked so (whatever this browser ticked
+    last): the letter is for the resume on screen, never a whole new resume and letter. A box unticked makes the
+    resume again without that link. The admin's page had the boxes then, and an entry kept now says so (linkBoxes):
+    there null is a resume with no saved link, as before."""
     every = entry_of(5, SAVED)
     github_now = entry_of(5, {**SAVED, "linkedin": "", "website": ""})  # GitHub saved after the run
     none_saved = entry_of(5, {**SAVED, "linkedin": "", "github": "", "website": ""})
@@ -953,7 +953,7 @@ def test_a_users_result_kept_before_the_link_boxes_gets_only_its_letter(tmp_path
         "user": {"resumes": [every], "store": {"tickedLinks": all_on}, "steps": [{"name": "shown"}, letter]},
         "unticked": {"resumes": [every], "store": {"tickedLinks": json.dumps([f"linkedin {LINKEDIN}",
                                                                               f"github {GITHUB}"])},
-                     "steps": [letter]},
+                     "steps": [{"name": "off", "tick": ["website", False]}, letter]},
         "another resume first": {"resumes": [every, other], "store": {"resumeId": "6", "tickedLinks": all_on},
                                  "steps": [{"name": "its resume", "choose": 5}, letter]},
         "no saved link": {"resumes": [none_saved], "steps": [letter]},
@@ -978,8 +978,9 @@ def test_a_users_result_kept_before_the_link_boxes_gets_only_its_letter(tmp_path
     # the run is taken as made with every link saved, and its entry now keeps them, marked as kept with the boxes
     assert user["shown"]["current"] == {"run": 3, "links": every_link}
     assert user["shown"]["state"] == {**before, "links": every_link, "linkBoxes": True}
-    # a box unticked (remembered in this browser): the resume is made again without that link
-    assert seen["unticked"]["start"]["boxes"][2] == ["Website", WEBSITE, False, False]
+    # the boxes show the run's own links, not the ones this browser remembers (Website unticked there); a box
+    # unticked then makes the resume again without that link
+    assert seen["unticked"]["start"]["boxes"][2] == ["Website", WEBSITE, True, False]
     assert seen["unticked"]["letter"]["calls"] == [
         ["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github"]}]]
     # opened on another resume, then the run's own chosen: the links of the resume the run was made from count

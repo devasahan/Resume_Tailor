@@ -311,9 +311,11 @@ function keepShown(view) {
 // and a press of either makes the resume again from the boxes. Before every account had the link boxes, the page
 // kept no links (null) for the runs of every account but the admin: such a run printed every link its resume had
 // saved, so its entry (one without `linkBoxes`) is taken as made with the links that resume has saved now, and the
-// letter is still for the resume on screen while all of them are ticked (the boxes start unticked, so a press of either
-// makes the resume again unless the person ticks them). A run that is gone or failed, or that this
-// account may not read, drops the address; with no answer from the server it stays, for a reload to try again.
+// letter is still for the resume on screen. When the resume the run was made from is the one chosen, its boxes are
+// ticked as the run was made (not as this browser last ticked them), so a press of either writes only the letter
+// unless the person changes a tick; with no links kept (null) they stay as remembered. A run that is gone or failed,
+// or that this account may not read, drops the address; with no answer from the server it stays, for a reload to try
+// again.
 async function restoreShown() {
   const id = Number(new URLSearchParams(location.search).get('run'));
   if (!Number.isInteger(id) || id <= 0) return;
@@ -327,6 +329,9 @@ async function restoreShown() {
   const every = kept.linkBoxes || ME.admin ? [] : savedLinks(kept.profileId);  // the admin's page had the boxes then
   current = { run, jd: kept.jd ?? null, profileId: kept.profileId ?? null, spelling, company: kept.company ?? null,
     links: kept.links ?? (every.length ? every : null), plan: run.plan === 'B' ? 'B' : 'A' };
+  if (Array.isArray(current.links) && current.profileId === chosenId()) {
+    showLinks(new Map($$('#link-rows input').map(box => [box.dataset.key, current.links.includes(box.dataset.link)])));
+  }
   showResult(run, kept.view === 'resume' ? 'resume' : 'cover');
 }
 

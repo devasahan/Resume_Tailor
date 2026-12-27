@@ -362,7 +362,7 @@ def advance_widths(weight: str) -> tuple[dict[int, int], int]:
 @cache
 def _covered(family: tuple[str, ...] = tuple(WEIGHTS)) -> frozenset[int]:
     """The characters every weight of a font family has (Inter's four weights share one character map; EB Garamond's
-    italic has fewer than its upright styles)."""
+    italic has fewer than its upright styles, so it is a family of its own here)."""
     return frozenset.intersection(*(frozenset(advance_widths(weight)[0]) for weight in family))
 
 
@@ -378,8 +378,9 @@ class _Drawable(dict):
     An accent or other mark on its own (one drawable() could not compose with its letter, as no letter has both the dot
     below and the acute of 'ẹ́', or the variation selector after ™ that an emoji keyboard types) is left out too, with
     the fonts' glyph for it or not: fpdf2 places no marks, so it would print beside its letter, not on it.
-    Each font family has its own table (DRAWABLE for Inter, CLASSIC_DRAWABLE for EB Garamond): `family` names its
-    weights."""
+    Each font family has its own table (DRAWABLE for Inter, CLASSIC_DRAWABLE for EB Garamond's upright styles and
+    ITALIC_DRAWABLE for its italic): `family` names its weights. In EB Garamond a symbol it lacks (a star, a check
+    mark) is left out too, so it is not measured as an empty gap; Inter's table keeps it, as before."""
 
     def __init__(self, family: tuple[str, ...] = tuple(WEIGHTS)):
         super().__init__()
@@ -397,7 +398,7 @@ class _Drawable(dict):
             value = form
         elif all(ord(part) in covered for part in unicodedata.normalize("NFD", char)):
             value = unicodedata.normalize("NFD", char)
-        elif category == "Cf":
+        elif category == "Cf" or (category == "So" and self.family != tuple(WEIGHTS)):
             value = None
         else:
             value = code
@@ -408,16 +409,19 @@ class _Drawable(dict):
 
 
 DRAWABLE = _Drawable()
-CLASSIC_DRAWABLE = _Drawable(tuple(CLASSIC_WEIGHTS))
+# EB Garamond's italic lacks a few characters its upright styles have (the superscript digits, as in 'm\u00b2'): it
+# has a table of its own, so its gaps do not change the upright text
+CLASSIC_DRAWABLE = _Drawable(tuple(weight for weight in CLASSIC_WEIGHTS if weight != G_ITALIC))
+ITALIC_DRAWABLE = _Drawable((G_ITALIC,))
 DRAWABLE_LIMIT = 20_000  # far more than a resume in any script meets, and about 2 MB
 
 
 def drawable(text: str, weight: str = REGULAR) -> str:
     """`text` as the PDF draws it in `weight`: each accent composed with its letter first (fpdf2 places no accents, so
     a decomposed e with an acute accent, an e and then U+0301 as some systems type it, would put the accent beside the
-    letter), then translated by its family's table (DRAWABLE for Inter, CLASSIC_DRAWABLE for EB Garamond), which leaves
-    out an accent no letter has with it."""
-    table = CLASSIC_DRAWABLE if weight in CLASSIC_WEIGHTS else DRAWABLE
+    letter), then translated by its family's table (DRAWABLE for Inter, CLASSIC_DRAWABLE for EB Garamond's upright
+    styles, ITALIC_DRAWABLE for its italic), which leaves out an accent no letter has with it."""
+    table = ITALIC_DRAWABLE if weight == G_ITALIC else CLASSIC_DRAWABLE if weight in CLASSIC_WEIGHTS else DRAWABLE
     return unicodedata.normalize("NFC", text).translate(table)
 
 

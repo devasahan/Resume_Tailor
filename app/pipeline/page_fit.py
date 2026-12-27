@@ -547,7 +547,9 @@ def over_plan_order(resume: Resume, plan: list[int], split: int = PAGE_ONE_JOBS,
                     jd: str = "") -> list[tuple[int, int]]:
     """(job position, bullet index) of every bullet that takes a two-page draft's older jobs (from `split` on) down to
     their planned counts (`plan`: bullets per employer, as plan_pages gives them): page 2 holds exactly those, never
-    more to fill it. The oldest job first; within a job, a bullet holding a must-have's only mention goes last
+    more to fill it. The page-1 jobs go down to their caps (PAGE_ONE_CAPS: 8 and 6) too, even when page 1 has room
+    for more: a draft that gives the second job more bullets than its plan would otherwise put more under it than
+    under the current job. The oldest job first; within a job, a bullet holding a must-have's only mention goes last
     (_order)."""
     def most(position: int) -> int:
         index = resume.experience[position].company_index
@@ -555,7 +557,9 @@ def over_plan_order(resume: Resume, plan: list[int], split: int = PAGE_ONE_JOBS,
 
     def choose(alive: list[list[int]], protect: bool,
                removable: Callable[[int, bool], list[int]]) -> tuple[int, bool] | None:
-        jobs = [i for i in range(split, len(alive)) if len(alive[i]) > most(i) and removable(i, protect)]
+        jobs = [i for i in range(len(alive))
+                if len(alive[i]) > (most(i) if i >= split else PAGE_ONE_CAPS[min(i, len(PAGE_ONE_CAPS) - 1)])
+                and removable(i, protect)]
         return (max(jobs), protect) if jobs else None
 
     return _order(resume, analysis, jd, choose)

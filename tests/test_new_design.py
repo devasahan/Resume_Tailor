@@ -48,10 +48,14 @@ from app.schemas import (
 from .conftest import SAMPLE_JD
 from .test_api import save_profile
 from .test_link_choice import (
+    GITHUB,
+    LINK_JD,
     LINK_JOB,
+    LINKEDIN,
     SAVED,
     TAILOR_HARNESS,
     TAILOR_PAGE,
+    WEBSITE,
     entry_of,
     node_run,
 )
@@ -209,6 +213,23 @@ def test_the_pdf_prints_the_owners_design_in_order_with_its_fonts():
     assert dates  # 'Present' ends at the margin
 
 
+def test_superscripts_print_as_written_and_a_missing_symbol_leaves_no_gap():
+    """The italic file lacks superscript digits, but only the company line is italic: the upright text keeps 'm\u00b2'
+    and 'O(n\u00b2)' as written. A symbol no EB Garamond file has (a star, a check mark) is left out of the text and
+    its width, so the line shows no empty gap."""
+    resume = written(1, counts=[2])
+    resume.experience[0].bullets[0] = "Planned a 12,000 m\u00b2 warehouse and cut O(n\u00b2) matching to linear time."
+    data, _pages = resume_sheet(resume, new_style()).finish()
+    with pdfplumber.open(io.BytesIO(data)) as document:
+        text = document.pages[0].extract_text()
+    assert "12,000 m\u00b2 warehouse" in text and "O(n\u00b2)" in text
+    for weight in (pdf_module.G_REGULAR, pdf_module.G_SEMIBOLD, pdf_module.G_BOLD, pdf_module.G_SMALL_CAPS):
+        assert pdf_module.drawable("m\u00b2", weight) == "m\u00b2"
+    assert pdf_module.drawable("m\u00b2", pdf_module.G_ITALIC) == "m2"  # the italic's own table
+    assert pdf_module.drawable("rated \u2605 by 3 teams \u2713", pdf_module.G_REGULAR) == "rated  by 3 teams "
+    assert pdf_module.drawable("\u2605", pdf_module.REGULAR) == "\u2605"  # Inter's table, for older runs, is as before
+
+
 def test_each_heading_has_a_black_rule_across_the_text_width_under_it():
     pdf = render_resume_pdf(written(), new_style())[0]
     with pdfplumber.open(io.BytesIO(pdf)) as document:
@@ -268,12 +289,42 @@ def test_the_link_boxes_start_unticked_and_an_untouched_page_sends_no_link(tmp_p
     assert [box[2] for box in seen["remembered"]["start"]["boxes"]] == [False, True, False]
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="runs the Tailor page's own script with Node.js")
+def test_a_run_shown_again_ticks_its_own_links_so_add_cover_letter_writes_only_the_letter(tmp_path):
+    """A run opened again from its address (a reload or Back) draws the boxes as that run was made, not as this
+    browser last ticked them: a run made before the boxes started unticked had every link, so Add cover letter
+    writes only the letter for the resume on screen. An entry with no links kept (null) leaves the boxes as they
+    were remembered."""
+    every = entry_of(5, SAVED)
+    before = {"run": 3, "view": "resume", "jd": LINK_JD, "profileId": 5, "spelling": "us", "company": "Fabrikam",
+              "links": ["linkedin", "github", "website"], "linkBoxes": True}
+    letter = {"name": "letter", "create": [True, True]}
+    cases = {
+        "every link": {"state": before, "steps": [letter]},
+        "github only": {"state": {**before, "links": ["github"]}, "steps": [letter]},
+        "then unticked": {"state": before, "steps": [{"name": "off", "tick": ["website", False]}, letter]},
+    }
+    cases = {name: {"admin": False, "search": "?run=3", "resumes": [every], **case} for name, case in cases.items()}
+    seen = node_run(tmp_path, TAILOR_HARNESS, TAILOR_PAGE, cases)
+    letter_only = [["/api/runs/3/cover-letter", {"job_link": "https://jobs.example.com/data-engineer"}]]
+    assert seen["every link"]["start"]["boxes"] == [["LinkedIn", LINKEDIN, True, False],
+                                                   ["GitHub", GITHUB, True, False], ["Website", WEBSITE, True, False]]
+    assert seen["every link"]["letter"]["calls"] == letter_only
+    assert [box[2] for box in seen["github only"]["start"]["boxes"]] == [False, True, False]
+    assert seen["github only"]["letter"]["calls"] == letter_only
+    assert seen["then unticked"]["letter"]["calls"] == [
+        ["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github"]}]]
+
+
 def test_the_readme_says_the_links_start_unticked_and_describes_the_new_look():
     from pathlib import Path
 
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     assert "The link boxes start unticked" in readme
     assert "EB Garamond" in readme and "Certifications:" in readme and "Jobs box" in readme
+    # the AI resume reader (Settings > Base-resume reader: Automatic) reads the company line; tailoring never does
+    assert "Tailoring and the cover letter never see it, and the AI never changes it." in readme
+    assert "The AI never sees it" not in readme
 
 
 # ------------------------------------------------------------------ the company line
@@ -297,6 +348,32 @@ def test_the_rules_reader_reads_the_company_line_exactly_as_written(separator):
     assert (first.name, first.about, first.job_title) == ("Northwind Labs", ABOUT, "Senior Data Engineer")
     assert (first.location, first.mode) == ("Austin, TX", "Remote")
     assert (second.name, second.about, second.job_title) == ("Bluefin Commerce", "", "Data Engineer")
+
+
+@pytest.mark.parametrize(("line", "want"), [
+    ("Northwind Labs | Patient intake software | Austin, TX",
+     ("Northwind Labs", "Patient intake software", "Senior Data Engineer", "Austin, TX", "")),
+    ("Northwind Labs | Patient intake software \u00b7 Austin, TX",
+     ("Northwind Labs", "Patient intake software", "Senior Data Engineer", "Austin, TX", "")),
+    ("Northwind Labs | Patient intake software | Remote",
+     ("Northwind Labs", "Patient intake software", "Senior Data Engineer", "", "Remote")),
+    ("Northwind Labs | Patient intake software | Austin, TX | Hybrid",
+     ("Northwind Labs", "Patient intake software", "Senior Data Engineer", "Austin, TX", "Hybrid")),
+    ("Contoso | Remote patient monitoring", ("Contoso", "Remote patient monitoring", "Senior Data Engineer", "", "")),
+    ("Northwind Labs | Hybrid cloud storage for hospitals",
+     ("Northwind Labs", "Hybrid cloud storage for hospitals", "Senior Data Engineer", "", "")),
+    ("Northwind Labs | Austin, TX", ("Northwind Labs", "", "Senior Data Engineer", "Austin, TX", "")),
+    ("Contoso - Remote", ("Contoso", "", "Senior Data Engineer", "", "Remote")),
+])
+def test_a_company_line_beside_a_place_or_a_work_mode_is_read(line, want):
+    """A place or a work mode after the company line stays the job's own, and a company line that only uses the
+    word Remote, Hybrid or Onsite is still a company line: the title is read from the line under it."""
+    text = ("Taylor Quinn\nAustin, TX | taylor@example.com | (555) 010-2030\n\nEXPERIENCE\n"
+            f"{line}    Jan 2024 \u2013 Present\nSenior Data Engineer\n\u2022 {BULLETS[0]}\n"
+            f"Bluefin Commerce    Jun 2021 \u2013 Dec 2023\nData Engineer, Dallas, TX\n\u2022 {BULLETS[1]}\n\n"
+            "EDUCATION\nTailspin University, B.S. in Computer Science    May 2015\n")
+    first = parse_resume_text(text).companies[0]
+    assert (first.name, first.about, first.job_title, first.location, first.mode) == want
 
 
 def test_the_apps_own_new_pdf_reads_back_with_its_company_lines():

@@ -651,10 +651,9 @@ def test_whole_demo_runs(router, db, model, jobs, paper):
         _pages, plan = page_fit.plan_pages(profile, paper, date.today())
         assert result.page_target == result.pages == 2 and style.break_before_job == 2
         assert pages_of_jobs(result.resume, style) == [1, 1] + [2] * (jobs - 2)
-        assert counts[1] >= 1 and counts[0] <= 8
-        if model == "demo-concise":  # the new design's page 1 holds the demo-detailed draft's 14 or more bullets at
-            # the second job, which keep page 1 within its page: only a draft at its plan keeps the current job ahead
-            assert counts[0] > counts[1]
+        # page 1 keeps the current job ahead and the second job within its cap (RECENCY_CAPS: 8 and 6), even for
+        # a draft that gives the second job more bullets than its plan and still fits page 1 (demo-detailed)
+        assert counts[0] > counts[1] >= 1 and counts[0] <= 8 and counts[1] <= 6, counts
         assert all(1 <= n <= limit for n, limit in zip(counts[2:], plan[2:])), (counts, plan)
         if model == "demo-concise":  # it writes the counts it is given: page 2 exactly as planned
             assert counts[2:] == plan[2:], (counts, plan)

@@ -443,7 +443,10 @@ def classic_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> b
     CERTIFICATIONS and SKILLS, each heading with a black bottom border; each job's company line and dates on a right
     tab, its title line and its bullets (a hanging indent); the 'Certifications:' line with each name a black
     hyperlink without an underline; each skills row its bold label, a tab and its items with a hanging indent (in line
-    at the ladder's very last step, or when the labels are too wide for a column)."""
+    at the ladder's very last step, or when the labels are too wide for a column).
+    One difference from the PDF: when a company's name and company line are longer than one line (a company line
+    near its 120 characters), Word puts the tab and the dates after the wrapped text, on the next line; the PDF keeps
+    the dates on the first line. How far the text wraps depends on the font the reader's computer uses."""
     p = resume.profile
     body = style.font_pt
     unit = body * style.spacing
