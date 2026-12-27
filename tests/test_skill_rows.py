@@ -79,9 +79,12 @@ def listed(resume: Resume) -> list[list[str]]:
     return [list(group.skills) for group in resume.skills]
 
 
+# The rows that fill or overflow a line here were written for the lines of layout 3: the tests that need them lay new
+# runs out in it (the layout_three fixture); the rows are measured and cut the same way in the new design.
 def drawn_rows(resume: Resume, style: FitStyle) -> list[int]:
-    """Each skills row's lines as the PDF draws them: the lines between the SKILLS and EXPERIENCE headings, where a
-    row starts at each line that opens with its label (SemiBold)."""
+    """Each skills row's lines as the PDF draws them: the lines after the SKILLS heading up to the next heading (the
+    new design prints Skills last), where a row starts at each line that opens with its label (SemiBold, or EB
+    Garamond Bold in the new design)."""
     sheet = pdf.resume_sheet(resume, style)
     lines: list[tuple[int, float, str]] = []  # (page, y, the weight of the line's first text)
     page, inside = 1, False
@@ -91,14 +94,14 @@ def drawn_rows(resume: Resume, style: FitStyle) -> list[int]:
         if note[0] != "text":
             continue
         first_text, (weight, _color, _tracking), _width = note[1][0]
-        if first_text in ("SKILLS", "EXPERIENCE"):
+        if first_text in ("SKILLS", "EXPERIENCE", "PROFESSIONAL EXPERIENCE", "EDUCATION AND CERTIFICATIONS"):
             inside = first_text == "SKILLS"
             continue
         if inside and (page, note[3]) not in {(p, y) for p, y, _w in lines}:
             lines.append((page, note[3], weight))
     rows: list[int] = []
     for _page, _y, weight in lines:
-        if weight == pdf.SEMIBOLD:
+        if weight in (pdf.SEMIBOLD, pdf.G_BOLD):
             rows.append(1)
         else:
             rows[-1] += 1
@@ -106,10 +109,13 @@ def drawn_rows(resume: Resume, style: FitStyle) -> list[int]:
 
 
 def pdf_skill_lines(resume: Resume, style: FitStyle) -> list[str]:
-    """The text lines a PDF reader finds between the SKILLS and EXPERIENCE headings."""
-    text = PdfReader(io.BytesIO(pdf.render_resume_pdf(resume, style)[0])).pages[0].extract_text()
+    """The text lines a PDF reader finds after the SKILLS heading, up to the EXPERIENCE heading or the end (the new
+    design prints Skills last)."""
+    reader = PdfReader(io.BytesIO(pdf.render_resume_pdf(resume, style)[0]))
+    text = "\n".join(page.extract_text() for page in reader.pages)
     lines = [" ".join(line.split()) for line in text.splitlines()]
-    return [line for line in lines[lines.index("SKILLS") + 1:lines.index("EXPERIENCE")] if line]
+    end = lines.index("EXPERIENCE") if "EXPERIENCE" in lines[lines.index("SKILLS"):] else len(lines)
+    return [line for line in lines[lines.index("SKILLS") + 1:end] if line]
 
 
 # ------------------------------------------------------------------ the prompt
@@ -308,7 +314,7 @@ def test_a_row_keeps_its_first_item_even_when_it_alone_does_not_fit():
     assert notes == ["Skills: kept each row to one line, so left out Helm, Argo CD."]
 
 
-def test_the_labels_colon_takes_room_in_the_measure():
+def test_the_labels_colon_takes_room_in_the_measure(layout_three):
     """In line, the label's colon takes room on the first line too: here it leaves room for 2 of these items, where
     the label without it would leave room for 3."""
     style, items = design_style("Letter"), MORE_CLOUD[9:]
@@ -691,7 +697,7 @@ DATA_MUST = ["Python", "SQL", "Apache Spark", "Apache Airflow", "dbt", "Snowflak
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
-def test_a_posting_term_cut_for_room_takes_the_place_of_related_tools_in_another_row(paper):
+def test_a_posting_term_cut_for_room_takes_the_place_of_related_tools_in_another_row(paper, layout_three):
     """A data post's must-haves fill the 'Cloud and Data' row past its line: the one that does not fit goes to the
     'Practices' row in place of its last related tools, so no must-have is left out while a related tool stays."""
     style = design_style(paper)
@@ -789,7 +795,7 @@ def test_a_term_another_item_holds_only_part_of_still_moves(paper):
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
-def test_a_shorter_term_cut_for_room_stays_in_the_room_left_on_its_own_line(paper):
+def test_a_shorter_term_cut_for_room_stays_in_the_room_left_on_its_own_line(paper, layout_three):
     """A must-have after one too long for the room left on its row's line stays there when it fits, under its own
     label and with no note (it did not move), before it would take a related tool's place in another row; the long
     one moves."""
@@ -955,7 +961,7 @@ class DataRowsToRewrite(LLMClient):
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
-def test_the_notes_name_a_must_have_moved_for_room_after_the_rewrite_pass(router, db, registry, paper):
+def test_the_notes_name_a_must_have_moved_for_room_after_the_rewrite_pass(router, db, registry, paper, layout_three):
     """A must-have the 'Cloud and Data' row has no room for moves to 'Practices'; the rewrite pass changes no skill,
     so the first draft's notes of what moved and what was cut stay true, and stay."""
     db.set_settings({"paper_size": paper})
@@ -992,7 +998,8 @@ class WideLabel(LLMClient):
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
-def test_rows_stay_on_one_line_at_the_smaller_step_a_long_career_is_printed_at(router, db, registry, paper):
+def test_rows_stay_on_one_line_at_the_smaller_step_a_long_career_is_printed_at(router, db, registry, paper,
+                                                                           layout_three):
     """24 short jobs do not fit two pages at the design's own sizes even with every bullet that may go gone, so the
     size ladder lays out the whole draft (no bullet removed). The long label is in line at the design's sizes and fits
     a column at the smaller step, where a row filled in line has less room: each row is measured again there."""
@@ -1095,7 +1102,7 @@ def test_a_phrase_a_bullet_shows_leaves_the_skills_with_its_note():
 
 
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
-def test_a_phrase_no_bullet_shows_goes_last_and_a_full_row_cuts_it_first(paper):
+def test_a_phrase_no_bullet_shows_goes_last_and_a_full_row_cuts_it_first(paper, layout_three):
     """A must-have phrase no bullet shows stays only while its row has room: after the related tools, so the line cuts
     it before any of them, and it never takes their place in another row as one of the post's terms would."""
     style = design_style(paper)

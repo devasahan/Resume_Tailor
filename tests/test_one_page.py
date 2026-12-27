@@ -1,5 +1,9 @@
 """One page, cut words not the font (a reviewer's rule, the owner's choice): the plan, the trimming, whole jobs on a page
-break, and the run end to end with the demo model. Every person, employer and school here is invented."""
+break, and the run end to end with the demo model. Every person, employer and school here is invented.
+
+These tests lay new runs out in layout 3 (the layout_three fixture): their drafts were made to fill or overflow the
+pages of that design, and the plan's and the trimming's rules are the same in every layout. The new design's pages are
+checked in tests/test_new_design.py."""
 import asyncio
 import dataclasses
 import io
@@ -16,7 +20,6 @@ from app.pipeline import languages, page_fit, tailor, validate
 from app.pipeline.facts import RECENCY_CAPS
 from app.pipeline.fit import LADDER, styles
 from app.pipeline.page_fit import (
-    LAYOUT,
     design_style,
     extra_order,
     fit_new,
@@ -53,6 +56,8 @@ from .test_render import _lines_by_page
 TODAY = date(2026, 11, 20)
 BULLET = ("Rebuilt the order sync service behind the partner REST API in Go, adding retries and rate limits for partner "
           "integrations")  # 20 words: two lines
+
+pytestmark = pytest.mark.usefixtures("layout_three")
 
 
 def career(jobs: int, notes: dict[int, str] | None = None) -> Profile:
@@ -144,7 +149,7 @@ def test_one_page_out_of_reach_gives_two_pages_from_the_untrimmed_draft():
     profile = career(12)
     resume = resume_with(profile, [3] * 12)
     fitted = fit_new(resume, "Letter", 1)
-    assert fitted.pages == 2 and fitted.style == design_style("Letter") and fitted.style.layout == LAYOUT
+    assert fitted.pages == 2 and fitted.style == design_style("Letter") and fitted.style.layout == page_fit.LAYOUT
     assert any(note.startswith("Kept two pages") for note in fitted.notes)
     assert sum(len(e.bullets) for e in fitted.resume.experience) > 12  # not trimmed down to one bullet a job
 
@@ -152,7 +157,7 @@ def test_one_page_out_of_reach_gives_two_pages_from_the_untrimmed_draft():
 def test_the_font_is_reduced_only_when_two_pages_are_out_of_reach():
     resume = resume_with(career(40), [1] * 40)
     fitted = fit_new(resume, "Letter", 1)
-    assert fitted.style.font_pt < LADDER[0][0] and fitted.style.layout == LAYOUT
+    assert fitted.style.font_pt < LADDER[0][0] and fitted.style.layout == page_fit.LAYOUT
     assert any(note.startswith("Font reduced") for note in fitted.notes)
 
 
@@ -218,12 +223,12 @@ def test_a_hand_edit_over_the_page_keeps_the_font_and_says_so(profile):
 def test_a_certification_tick_refits_to_the_runs_own_page(profile):
     resume = resume_with(profile, [8, 7, 7])
     _trimmed, style, pages, fits, notes, removed = asyncio.run(refit(resume, "Letter", 1))
-    assert pages == 1 and fits and style.layout == LAYOUT and sum(removed.values()) > 0
+    assert pages == 1 and fits and style.layout == page_fit.LAYOUT and sum(removed.values()) > 0
     assert notes[-1].startswith("Removed") and "one page" in notes[-1]
 
 
 # ------------------------------------------------------------------ review fixes (fit flow)
-FLOOR = styles("Letter", LAYOUT)[len(LADDER):]  # the size ladder's smallest steps (fit.py COMPACT)
+FLOOR = styles("Letter", 3)[len(LADDER):]  # the size ladder's smallest steps (fit.py COMPACT)
 TAIL = ", keeping every partner feed on schedule through the quarterly peak for all 212 downstream report owners"
 
 
@@ -239,7 +244,7 @@ def test_the_last_resort_tries_a_smaller_font_on_the_whole_draft_first():
     draft = page_fit._plan_resume(profile, counts)
     assert target == 2 and counts[0] > max(counts[1:]) and measure(draft) == 3
     fitted = fit_new(draft, "Letter", target)
-    assert fitted.pages == 2 and fitted.style.font_pt < LADDER[0][0] and fitted.style.layout == LAYOUT
+    assert fitted.pages == 2 and fitted.style.font_pt < LADDER[0][0] and fitted.style.layout == page_fit.LAYOUT
     assert fitted.removed == 0 and [len(e.bullets) for e in fitted.resume.experience] == counts
     assert any(n.startswith("Font reduced") for n in fitted.notes)
     assert not any(n.startswith("Removed") for n in fitted.notes)
@@ -464,9 +469,9 @@ def test_a_hand_edit_of_a_run_on_a_smaller_step_keeps_its_pages_when_removing_bu
     even where removing bullets would reach two pages there (as after run_tailor shaped its skills): an edit never
     turns its two pages into three."""
     target, edited, run_style = edited_past_two_pages(9)
-    floor = styles("Letter", LAYOUT, run_style.break_before_job)[len(LADDER)]  # the run's own page break
+    floor = styles("Letter", page_fit.LAYOUT, run_style.break_before_job)[len(LADDER)]  # the run's own page break
     style, pages, fits, notes = asyncio.run(fit_report(edited, "Letter", target, floor))
-    assert style.font_pt < LADDER[0][0] and style.layout == LAYOUT and (pages, fits) == (2, True)
+    assert style.font_pt < LADDER[0][0] and style.layout == page_fit.LAYOUT and (pages, fits) == (2, True)
     assert style.break_before_job == run_style.break_before_job == 2
     [note] = notes
     assert note.startswith(f"Font reduced to {style.font_pt:g} pt") and note.endswith(" to fit two pages.")

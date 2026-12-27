@@ -170,15 +170,18 @@ def test_the_readme_says_what_the_pages_say():
     page; a resume made before keeps exactly what it printed (none with the switch off, else up to 3, or up to 4 before
     the two-page layout, with their dates, and 'Verify' only for a link), not 'the 3 (or 4)' for every one."""
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    assert ("Every certification saved here that has not expired is printed on each new resume, in this order, before "
-            "Education. There is nothing to switch on and nothing to tick.") in readme  # step 1, the Profile page
+    assert ("Every certification saved here that has not expired is printed on each new resume, in this order, on the "
+            '"Certifications:" line under your school. There is nothing to switch on and nothing to tick.') in readme
     assert ("4. **Certifications**: there is nothing to choose or tick for a job. Every certification you saved on the "
-            "Profile page that has not expired is printed on each new resume, before Education (see step 1).") in readme
+            "Profile page that has not expired is printed on each new resume, on the \"Certifications:\" line under "
+            "your school (see step 1).") in readme
     assert "- **Every certification you saved is printed.**" in readme
-    assert ("Each line shows \"Name \u00b7 Issuer\" on the left and an underlined **Credential** link on the right, "
-            "where dates used to be.") in readme
-    assert ("The issuer shows only the company: \"LinkedIn Learning\" shows as \"LinkedIn\", and \"Microsoft and "
-            "LinkedIn\" as \"Microsoft\". Your saved text does not change.") in readme
+    # the new design (Item 18): one line of names, each a link; a resume made before keeps its 'Credential' lines
+    assert ("They are on one line under your school: \"Certifications:\" and then the names, with commas between "
+            "them. A click on a name opens the certification's link.") in readme
+    assert ("(Resumes made before the new look show \"Name \u00b7 Issuer\" lines with an underlined **Credential** on "
+            "the right. There the issuer shows only the company: \"LinkedIn Learning\" shows as \"LinkedIn\", and "
+            "\"Microsoft and LinkedIn\" as \"Microsoft\".)") in readme
     assert "A resume made before keeps exactly what it printed, with its dates and any underlined **Verify**." in readme
     for gone in ("Settings > Certifications section", "**Certifications section**", "I have it", "Only ticked ones",
                  "the 3 (or 4) it printed"):
@@ -236,8 +239,10 @@ def test_no_rows_and_no_certifications_in_any_prompt_and_every_one_printed(route
     assert result.posting_certifications == []
     assert validate.certification_mentions(result.resume, [CKA.name, GCP.name]) == []
     text = pdf_text(render_resume_pdf(result.resume, result.style)[0])
-    assert text.index("CERTIFICATIONS") < text.index("Linux Foundation") < text.index("EDUCATION")
-    assert "CERTIFICATIONS" in [line.strip() for line in docx_lines(resume_docx(result.resume, result.style))]
+    # the new design: every name on the Certifications line under the school
+    assert text.index("EDUCATION AND CERTIFICATIONS") < text.index("Certifications:") < text.index(GCP.name)
+    assert "EDUCATION AND CERTIFICATIONS" in [line.strip() for line in docx_lines(resume_docx(result.resume,
+                                                                                               result.style))]
     assert certified == before and result.resume.profile.certifications == before.certifications  # the list stays
 
 
@@ -293,8 +298,8 @@ def test_a_switch_stored_on_changes_nothing(router, registry, certified):
     assert OFF_FIX in fix
     assert result.certifications == [] and result.resume.certifications == [CKA, GCP]
     text = pdf_text(render_resume_pdf(result.resume, result.style)[0])
-    # before Education since the two-page layout (prompt v49)
-    assert text.index("CERTIFICATIONS") < text.index("The Linux Foundation") < text.index("EDUCATION")
+    # the new design: every name on the Certifications line under the school
+    assert text.index("EDUCATION AND CERTIFICATIONS") < text.index("Certifications:") < text.index(CKA.name)
 
 
 def test_the_page_plan_keeps_room_for_every_printed_certification(router, registry, profile):

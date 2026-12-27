@@ -386,8 +386,9 @@ def test_only_the_ticked_links_are_printed(client, monkeypatch, links, kept):
     assert printed(client, run["run_id"]) == dict.fromkeys(("resume.pdf", "cover.pdf", "resume.docx", "cover.docx"),
                                                             targets)
     shown = [WORDS[kind] for kind in KINDS if kind in kept]
-    assert contact_text(client.get(f"/api/runs/{run['run_id']}/resume.pdf").content) == " · ".join(
-        [PLACE_PHONE_MAIL, *shown])
+    # the new design joins the contact line's items with bullets
+    assert contact_text(client.get(f"/api/runs/{run['run_id']}/resume.pdf").content) == " \u2022 ".join(
+        [PLACE_PHONE_MAIL.replace(" \u00b7 ", " \u2022 "), *shown])
     assert stored_links(client, entry["id"]) == (LINKEDIN, GITHUB, WEBSITE)  # the saved resume is never changed
     # a letter written again later is the run's: the same links
     rewritten = client.post(f"/api/runs/{run['run_id']}/cover-letter", json={})
@@ -420,8 +421,8 @@ def test_a_users_ticks_choose_the_links_printed_as_the_admins_do(client, user_cl
     assert printed(client, run["run_id"]) == dict.fromkeys(("resume.pdf", "cover.pdf", "resume.docx", "cover.docx"),
                                                             targets)
     shown = [WORDS[kind] for kind in KINDS if kind in kept]
-    assert contact_text(user_client.get(f"/api/runs/{run['run_id']}/resume.pdf").content) == " \u00b7 ".join(
-        [PLACE_PHONE_MAIL, *shown])
+    assert contact_text(user_client.get(f"/api/runs/{run['run_id']}/resume.pdf").content) == " \u2022 ".join(
+        [PLACE_PHONE_MAIL.replace(" \u00b7 ", " \u2022 "), *shown])  # the new design's bullets
     expected = tuple(dict(zip(KINDS, (LINKEDIN, GITHUB, WEBSITE)))[kind] if kind in kept else "" for kind in KINDS)
     assert links_of(client.get(f"/api/runs/{run['run_id']}").json()["resume"]["profile"]["contact"]) == expected
     assert stored_links(user_client, entry["id"]) == (LINKEDIN, GITHUB, WEBSITE)  # the saved resume is never changed
@@ -726,7 +727,7 @@ async function show(c) {
     shown: !$('#links').classList.contains('hidden'),
     boxes: $$('#link-rows label').map(label => [...$$('span', label).map(text), $('input', label).checked,
       $('input', label).disabled]),
-    unticked: store.untickedLinks === undefined ? null : JSON.parse(store.untickedLinks),
+    ticked: store.tickedLinks === undefined ? null : JSON.parse(store.tickedLinks),
     messages: $('#messages').children.map(text),
   });
   const out = { start: { ...seen(), calls: calls.map(([path]) => path) } };
@@ -785,9 +786,10 @@ def test_the_tailor_page_ticks_the_chosen_resumes_links_for_every_account(tmp_pa
     every = entry_of(5, {**SAVED, "linkedin": f"https://www.{LINKEDIN}/"})
     newer = entry_of(6, {**SAVED, "linkedin": "", "github": "github.com/taylorquinn-labs", "website": ""})
     none = entry_of(8, {**SAVED, "linkedin": "", "github": "", "website": ""})
-    remembered = json.dumps([f"github {GITHUB}", "website portfolio.example"])  # unticked before
+    every_key = [f"linkedin {LINKEDIN}", f"github {GITHUB}", f"website {WEBSITE}"]
+    remembered = json.dumps([f"linkedin {LINKEDIN}", f"website {WEBSITE}", "github github.com/another"])  # ticked
     asked = {
-        "ticks": {"resumes": [every, newer], "steps": [
+        "ticks": {"resumes": [every, newer], "store": {"tickedLinks": json.dumps(every_key)}, "steps": [
             {"name": "website off", "tick": ["website", False]},
             {"name": "made", "create": [True]},
             {"name": "letter again", "create": [True, True]},
@@ -795,7 +797,7 @@ def test_the_tailor_page_ticks_the_chosen_resumes_links_for_every_account(tmp_pa
             {"name": "other links", "create": [True, True]},
             {"name": "other resume", "choose": 6},
         ]},
-        "remembered": {"resumes": [every, newer], "store": {"untickedLinks": remembered}, "steps": [
+        "remembered": {"resumes": [every, newer], "store": {"tickedLinks": remembered}, "steps": [
             {"name": "other resume", "choose": 6},
         ]},
         "no saved links": {"resumes": [none], "steps": [{"name": "made", "create": [True]}]},
@@ -810,12 +812,13 @@ def test_the_tailor_page_ticks_the_chosen_resumes_links_for_every_account(tmp_pa
     assert seen["ticks, admin"]["start"]["calls"] == ["/api/resumes", "/api/settings", "/api/models"]
     for name in asked:
         assert but_the_settings_asked(seen[f"{name}, admin"]) == but_the_settings_asked(seen[name]), name
-    # the first time every saved link is ticked, as the files print it; opening the page asks nothing new
+    # every box starts unticked (tests/test_new_design.py); here each was ticked before, so each is ticked again, as
+    # the files print it; opening the page asks nothing new
     ticks = seen["ticks"]
-    assert ticks["start"] == {"shown": True, "boxes": shown, "unticked": None, "messages": [],
+    assert ticks["start"] == {"shown": True, "boxes": shown, "ticked": every_key, "messages": [],
                               "calls": ["/api/resumes"]}
-    # an untick is remembered (per account) by its address
-    assert ticks["website off"]["unticked"] == [f"website {WEBSITE}"]
+    # an untick is remembered (per account) by its address: the ticked ones are kept
+    assert ticks["website off"]["ticked"] == [f"linkedin {LINKEDIN}", f"github {GITHUB}"]
     assert ticks["website off"]["boxes"][2] == ["Website", WEBSITE, False, False]
     # the request names the ticked links, after the saved links are read again (the buttons waiting meanwhile); the
     # boxes wait while it runs; the run and the page's address keep them
@@ -828,17 +831,17 @@ def test_the_tailor_page_ticks_the_chosen_resumes_links_for_every_account(tmp_pa
     # Add or Rewrite cover letter keeps the resume made with the same links, and makes it again for other links
     assert ticks["letter again"]["calls"] == [
         ["/api/runs/7/cover-letter", {"job_link": "https://jobs.example.com/data-engineer"}]]
-    assert ticks["website on"]["unticked"] == []
+    assert ticks["website on"]["ticked"] == every_key
     assert ticks["other links"]["calls"] == [
         ["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github", "website"]}]]
     assert ticks["other links"]["current"] == {"run": 8, "links": ["linkedin", "github", "website"]}
-    # another resume: its own links, drawn again
-    assert ticks["other resume"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", True, False]]
+    # another resume: its own links, drawn again; a link newly saved (another address) starts unticked
+    assert ticks["other resume"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", False, False]]
 
-    # a link unticked before stays unticked; one newly saved (another address) starts ticked
+    # a link ticked before stays ticked, the others start unticked
     remembered_start = seen["remembered"]["start"]["boxes"]
     assert [box[2] for box in remembered_start] == [True, False, True]
-    assert seen["remembered"]["other resume"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", True, False]]
+    assert seen["remembered"]["other resume"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", False, False]]
 
     # no saved link: no boxes, and no choice sent (every saved link is printed)
     nothing = seen["no saved links"]
@@ -852,28 +855,33 @@ def test_a_link_saved_in_another_tab_is_shown_before_a_resume_is_made(tmp_path):
     """The page reads the resume's links when it opens, and the server prints only the links the request names. A
     link saved on the Profile page in another tab since then ('github.com/taylorquinn') had no box here, so it would be
     left off unseen: before a new resume the page reads the links again, and when they changed it draws the boxes
-    again (a newly saved link ticked, the others as they were on screen) and asks the person to check them and press
+    again (a newly saved link unticked, the others as they were on screen) and asks the person to check them and press
     again. The buttons wait while the links are read, so a double click makes one resume. The same for every
     account."""
     only_linkedin = entry_of(5, {**SAVED, "github": "", "website": ""})
     with_github = entry_of(5, {**SAVED, "website": ""})  # GitHub saved on the Profile page in another tab
     new_github = entry_of(5, {**SAVED, "github": "github.com/taylorquinn-labs", "website": ""})
     every = entry_of(5, SAVED)
+    # the boxes start unticked (tests/test_new_design.py): links ticked before, remembered in this browser
+    linkedin_on = {"tickedLinks": json.dumps([f"linkedin {LINKEDIN}"])}
+    all_on = {"tickedLinks": json.dumps([f"linkedin {LINKEDIN}", f"github {GITHUB}", f"website {WEBSITE}"])}
     asked = {
-        "added": {"admin": True, "resumes": [only_linkedin], "resumesLater": [with_github], "steps": [
-            {"name": "first", "create": [True]}, {"name": "again", "create": [True]}]},
+        "added": {"admin": True, "resumes": [only_linkedin], "resumesLater": [with_github], "store": linkedin_on,
+                  "steps": [{"name": "first", "create": [True]}, {"name": "again", "create": [True]}]},
         "new address": {"admin": True, "resumes": [with_github], "resumesLater": [new_github],
-                        "store": {"untickedLinks": json.dumps([f"github {GITHUB}"])},
+                        "store": {"tickedLinks": json.dumps([f"linkedin {LINKEDIN}", f"github {GITHUB}"])},
                         "steps": [{"name": "first", "create": [True]}]},
         "lost": {"admin": True, "resumes": [only_linkedin], "lostLater": True, "steps": [
             {"name": "first", "create": [True]}]},
-        "deleted": {"admin": True, "resumes": [only_linkedin], "resumesLater": [], "steps": [
+        "deleted": {"admin": True, "resumes": [only_linkedin], "resumesLater": [], "store": linkedin_on, "steps": [
             {"name": "first", "create": [True]}]},
-        "storage blocked": {"admin": True, "resumes": [every], "blocked": True, "steps": [
+        "storage blocked": {"admin": True, "resumes": [every], "blocked": True, "store": all_on, "steps": [
             {"name": "website off", "tick": ["website", False]}, {"name": "made", "create": [True]}]},
-        "unticked in another tab": {"admin": True, "resumes": [every], "steps": [
-            {"name": "made", "store": {"untickedLinks": json.dumps([f"linkedin {LINKEDIN}"])}, "create": [True]}]},
-        "double click": {"admin": True, "resumes": [every], "slow": True, "steps": [{"name": "made", "double": True}]},
+        "unticked in another tab": {"admin": True, "resumes": [every], "store": all_on, "steps": [
+            {"name": "made", "store": {"tickedLinks": json.dumps([f"github {GITHUB}", f"website {WEBSITE}"])},
+             "create": [True]}]},
+        "double click": {"admin": True, "resumes": [every], "slow": True, "store": all_on,
+                         "steps": [{"name": "made", "double": True}]},
     }
     cases = {**asked, **{f"{name}, user": {**case, "admin": False} for name, case in asked.items()}}
     seen = node_run(tmp_path, TAILOR_HARNESS, TAILOR_PAGE, cases)
@@ -883,20 +891,20 @@ def test_a_link_saved_in_another_tab_is_shown_before_a_resume_is_made(tmp_path):
     # a user's page reads the links again and asks the same as the admin's
     for name in asked:
         assert but_the_settings_asked(seen[f"{name}, user"]) == but_the_settings_asked(seen[name]), name
-    # nothing is made yet: the new link gets its box, ticked as a newly saved link is, for the person to check
+    # nothing is made yet: the new link gets its box, unticked as a newly saved link is, for the person to check
     first = seen["added"]["first"]
     assert first["calls"] == [["/api/resumes", None]] and first["messages"] == [changed]
-    assert first["boxes"] == [["LinkedIn", LINKEDIN, True, False], ["GitHub", GITHUB, True, False]]
+    assert first["boxes"] == [["LinkedIn", LINKEDIN, True, False], ["GitHub", GITHUB, False, False]]
     assert first["current"] is None and first["busyReading"] is True and first["buttonsOn"]
     # pressed again: made with what the boxes show
     again = seen["added"]["again"]
-    assert again["calls"] == [["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github"]}]]
-    assert again["messages"] == [] and again["current"]["links"] == ["linkedin", "github"]
-    # a new address for a link unticked before starts ticked too
+    assert again["calls"] == [["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin"]}]]
+    assert again["messages"] == [] and again["current"]["links"] == ["linkedin"]
+    # a new address for a link ticked before starts unticked too
     new_address = seen["new address"]["first"]
     assert new_address["calls"] == [["/api/resumes", None]] and new_address["messages"] == [changed]
     assert new_address["boxes"] == [["LinkedIn", LINKEDIN, True, False],
-                                    ["GitHub", "github.com/taylorquinn-labs", True, False]]
+                                    ["GitHub", "github.com/taylorquinn-labs", False, False]]
     # no answer: said, nothing sent, the buttons work again
     lost = seen["lost"]["first"]
     assert lost["calls"] == [["/api/resumes", None]] and lost["buttonsOn"] and lost["current"] is None
@@ -907,7 +915,8 @@ def test_a_link_saved_in_another_tab_is_shown_before_a_resume_is_made(tmp_path):
     # the links read again are the same: the ticks on screen are sent, even when the browser keeps no choice, or
     # another tab of this page remembered another one meanwhile
     blocked = seen["storage blocked"]
-    assert blocked["website off"]["unticked"] is None and blocked["made"]["messages"] == []
+    assert blocked["website off"]["ticked"] == json.loads(all_on["tickedLinks"])  # not written
+    assert blocked["made"]["messages"] == []
     assert blocked["made"]["calls"] == [["/api/resumes", None],
                                         ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github"]}]]
     assert blocked["made"]["boxes"][2] == ["Website", WEBSITE, False, False]
@@ -925,11 +934,11 @@ def test_a_users_result_kept_before_the_link_boxes_gets_only_its_letter(tmp_path
     """Back or a reload shows the run the address names again, with what it was made from (kept in its history
     entry), so Add or Rewrite cover letter (both press create(True, True)) writes only its letter while the same links
     are ticked. Before every account had the link boxes, a user's page kept no links (null): that run printed every
-    link its resume had saved. Now a box is drawn for each saved link, all ticked the first time, so such a run is
-    taken as made with the links its resume (the one it was made from) has saved now: the letter is for the resume on
-    screen, never a whole new resume and letter. A box unticked makes the resume again without that link. The admin's
-    page had the boxes then, and an entry kept now says so (linkBoxes): there null is a resume with no saved link, as
-    before."""
+    link its resume had saved. Now a box is drawn for each saved link (ticked when it was ticked before: they start
+    unticked), so such a run is taken as made with the links its resume (the one it was made from) has saved now:
+    the letter is for the resume on screen, never a whole new resume and letter. A box unticked makes the resume again
+    without that link. The admin's page had the boxes then, and an entry kept now says so (linkBoxes): there null is
+    a resume with no saved link, as before."""
     every = entry_of(5, SAVED)
     github_now = entry_of(5, {**SAVED, "linkedin": "", "website": ""})  # GitHub saved after the run
     none_saved = entry_of(5, {**SAVED, "linkedin": "", "github": "", "website": ""})
@@ -937,24 +946,29 @@ def test_a_users_result_kept_before_the_link_boxes_gets_only_its_letter(tmp_path
     before = {"run": 3, "view": "resume", "jd": LINK_JD, "profileId": 5, "spelling": "us", "company": "Fabrikam",
               "links": None}  # run 3's history entry, as a user's page kept it before the link boxes
     letter = {"name": "letter", "create": [True, True]}
+    # the boxes start unticked (tests/test_new_design.py): here the links were ticked before, in this browser
+    all_on = json.dumps([f"linkedin {LINKEDIN}", f"github {GITHUB}", f"website {WEBSITE}"])
+    github_on = {"tickedLinks": json.dumps([f"github {GITHUB}"])}
     asked = {
-        "user": {"resumes": [every], "steps": [{"name": "shown"}, letter]},
-        "unticked": {"resumes": [every], "store": {"untickedLinks": json.dumps([f"website {WEBSITE}"])},
+        "user": {"resumes": [every], "store": {"tickedLinks": all_on}, "steps": [{"name": "shown"}, letter]},
+        "unticked": {"resumes": [every], "store": {"tickedLinks": json.dumps([f"linkedin {LINKEDIN}",
+                                                                              f"github {GITHUB}"])},
                      "steps": [letter]},
-        "another resume first": {"resumes": [every, other], "store": {"resumeId": "6"},
+        "another resume first": {"resumes": [every, other], "store": {"resumeId": "6", "tickedLinks": all_on},
                                  "steps": [{"name": "its resume", "choose": 5}, letter]},
         "no saved link": {"resumes": [none_saved], "steps": [letter]},
-        "admin": {"admin": True, "resumes": [github_now], "steps": [letter]},
-        "kept now": {"resumes": [github_now], "state": {**before, "linkBoxes": True}, "steps": [letter]},
+        "admin": {"admin": True, "resumes": [github_now], "store": github_on, "steps": [letter]},
+        "kept now": {"resumes": [github_now], "state": {**before, "linkBoxes": True}, "store": github_on,
+                     "steps": [letter]},
         "kept now, admin": {"admin": True, "resumes": [github_now], "state": {**before, "linkBoxes": True},
-                            "steps": [letter]},
+                            "store": github_on, "steps": [letter]},
     }
     cases = {name: {"admin": False, "search": "?run=3", "state": before, **case} for name, case in asked.items()}
     seen = node_run(tmp_path, TAILOR_HARNESS, TAILOR_PAGE, cases)
     letter_only = [["/api/runs/3/cover-letter", {"job_link": "https://jobs.example.com/data-engineer"}]]
     every_link = ["linkedin", "github", "website"]
 
-    # the run is shown again, with a box for each saved link, all ticked the first time
+    # the run is shown again, with a box for each saved link, ticked as they were before
     user = seen["user"]
     assert user["start"]["calls"] == ["/api/resumes", "/api/runs/3"]
     assert user["start"]["boxes"] == [["LinkedIn", LINKEDIN, True, False], ["GitHub", GITHUB, True, False],
@@ -970,7 +984,7 @@ def test_a_users_result_kept_before_the_link_boxes_gets_only_its_letter(tmp_path
         ["/api/resumes", None], ["/api/tailor", {**LINK_JOB, "links": ["linkedin", "github"]}]]
     # opened on another resume, then the run's own chosen: the links of the resume the run was made from count
     first = seen["another resume first"]
-    assert first["start"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", True, False]]
+    assert first["start"]["boxes"] == [["GitHub", "github.com/taylorquinn-labs", False, False]]
     assert first["letter"]["calls"] == letter_only
     # no saved link: no boxes, and only the letter, as before
     assert seen["no saved link"]["start"]["boxes"] == [] and seen["no saved link"]["letter"]["calls"] == letter_only

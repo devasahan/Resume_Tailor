@@ -5,7 +5,7 @@ import pytest
 from app.llm.base import LLMClient, LLMResult, ProviderError, Usage
 from app.llm.fake_client import FakeClient
 from app.pipeline.compare import compare
-from app.pipeline.fit import LADDER
+from app.pipeline.fit import CLASSIC_LADDER
 from app.pipeline.tailor import run_tailor
 from app.schemas import TailorResult
 
@@ -21,11 +21,12 @@ def tailor(router, db, profile, jd, model="demo-concise", **kw):
 def test_demo_run_is_ok_on_one_page_and_keeps_fixed_facts(router, db, profile, jd):
     result = tailor(router, db, profile, jd)
     assert result.status == "ok" and result.fits and result.pages == 1 and result.page_target == 1
-    assert (result.style.font_pt, result.style.margin_in) == LADDER[0]  # one well-filled page at the design's sizes
-    # the plan's 6 / 3 / 3 (half for the most recent role), whole: a draft as long as its plan may lose one bullet by
-    # design (page_fit.planned_removals), but since prompt v56 some of the demo's bullets fill one full line, not two
-    # (tests/test_full_lines.py), so it fits as planned
-    assert [len(e.bullets) for e in result.resume.experience] == [6, 3, 3]
+    # one well-filled page at the design's sizes (the new design's, layout 4)
+    assert (result.style.font_pt, result.style.margin_in) == CLASSIC_LADDER[0]
+    # the plan's 8 / 4 / 4 in the new design (layout 4 holds more on a page than layout 3's 6 / 3 / 3), whole: a draft
+    # as long as its plan may lose one bullet by design (page_fit.planned_removals), but since prompt v56 some of the
+    # demo's bullets fill one full line, not two (tests/test_full_lines.py), so it fits as planned
+    assert [len(e.bullets) for e in result.resume.experience] == [8, 4, 4]
     assert [s.product for s in result.career_plan] == ["", "", ""]  # the demo knows no companies: generic context
     assert result.resume.profile == profile  # name, contact, companies, dates, education untouched
     assert [e.company_index for e in result.resume.experience] == [0, 1, 2]

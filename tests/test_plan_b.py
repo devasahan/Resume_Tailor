@@ -258,11 +258,11 @@ def test_counts_and_pages_are_plan_as(router, db, monkeypatch, paper, jobs):
     counts = [[len(exp.bullets) for exp in run.resume.experience] for run in (a, b)]
     assert (a.pages, a.page_target, a.style) == (b.pages, b.page_target, b.style)
     if jobs == 3:  # one page: the planned bullets, at most one trimmed for the page in either plan
-        assert a.page_target == b.pages == 1 and asked[0] == ([7, 3, 3] if paper == "A4" else [6, 3, 3])
+        assert a.page_target == b.pages == 1 and asked[0] == ([8, 5, 5] if paper == "A4" else [8, 4, 4])
         assert all(sum(asked[0]) - sum(count) <= 1 for count in counts)
-    else:  # page 1 the two newest (8 and 5, 6 on A4), page 2 from job 3: 3, 2, 2 ...
+    else:  # page 1 the two newest (8 and 6 in the new design), page 2 from job 3: 3, 2, 2 ...
         assert a.page_target == 2 and a.style.break_before_job == 2
-        assert asked[0][:5] == [8, 6 if paper == "A4" else 5, 3, 2, 2]
+        assert asked[0][:5] == [8, 6, 3, 2, 2]
         assert counts[0] == counts[1] == asked[0]
 
 
@@ -338,7 +338,7 @@ def test_the_original_bullets_figures_are_the_persons_own(router, db):
     assert "'300'" not in estimates and "'40%'" not in estimates and "'120'" not in estimates
 
 
-def test_the_latest_job_is_the_most_tailored(router, db):
+def test_the_latest_job_is_the_most_tailored(router, db, layout_three):
     """The demo, as the prompt asks: the most recent job says its projects in the post's terms, jobs 2-3 keep their
     own words with a term worked in, and older jobs keep their bullets as written. Measured under "No figures": in
     estimate mode an older job whose own bullets give no figure also gets its size and its result after its first
@@ -462,13 +462,16 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # below what a wrapped line holds; the bullets shown as the ones to follow, BULLETS' three "Strong" examples and the
 # METRICS rule's first bullet, each on two full lines on both papers: tests/test_full_lines.py). The user prompt is
 # unchanged.
+# Item 18 (the new design, layout 4) changed only the line targets the system prompt gives (prompts.line_targets: a
+# line of EB Garamond at 10.5 pt holds more characters than one of Inter), in the system prompt and the revision;
+# the prompt files are unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "dd2186a206b4b1a1", ("estimate", "us", False): "34c04ded5c71a97b",
-    ("estimate", "eu", True): "fef9863c065cee77", ("estimate", "eu", False): "30c410d530e27537",
-    ("hints_only", "us", True): "050cf25d5b4494ee", ("hints_only", "us", False): "d8f1e4d56d290832",
-    ("hints_only", "eu", True): "6bcafcd0bbbcfbce", ("hints_only", "eu", False): "a6ad06a7f42db0d1",
+    ("estimate", "us", True): "ed40b9cccd42d3c1", ("estimate", "us", False): "f1dd6d26e6cb32e1",
+    ("estimate", "eu", True): "55d8ea0699797d12", ("estimate", "eu", False): "80b4b769a632a0d1",
+    ("hints_only", "us", True): "996449b92ccf4fad", ("hints_only", "us", False): "626382a1ad76d493",
+    ("hints_only", "eu", True): "ea5ca4fa3331a168", ("hints_only", "eu", False): "d06af718dac0be17",
 }
-PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "860b6dae606ff3ac"
+PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "944d92576a2bef0e"  # the revision gives the line targets too
 SAMPLE_JOBS = [
     Company(name="Northwind Labs", job_title="Senior Data Engineer", start="Mar 2022", end="Present", mode="Remote",
             bullets=["Built streaming pipelines in Python."], projects="Order tracking app: rebuilt its API"),

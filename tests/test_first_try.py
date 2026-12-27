@@ -626,7 +626,7 @@ LATER_FIGURES = [  # the person's own figures, each in a later bullet of an olde
 ]
 
 
-def test_a_job_with_room_for_fewer_projects_keeps_the_persons_own_figure(router, registry):
+def test_a_job_with_room_for_fewer_projects_keeps_the_persons_own_figure(router, registry, layout_three):
     """Fabrikam's own second bullet gives a figure ('4,812 invoices'), and the page has room for 1 of its 2 projects:
     the demo keeps that one, as written, rather than inventing a size and a result for the other (prompt v55: a job
     with room for fewer projects prefers one that gives the person's own figure)."""
@@ -679,7 +679,7 @@ def test_a_job_led_by_the_persons_own_figure_keeps_it_as_written(router, registr
     assert validate.first_bullet_problems(result.resume, "B") == []
 
 
-def test_a_project_carried_into_a_second_bullet_never_repeats_the_persons_own_figure(router, registry):
+def test_a_project_carried_into_a_second_bullet_never_repeats_the_persons_own_figure(router, registry, layout_three):
     """Bluefin Commerce and Contoso have 2 projects each and room for 3 bullets, so one project carries a second
     bullet: one with no figure of the person's own. Their own figures ('37 broken loads', '274 stores') are each one
     result of one project, said once."""
@@ -714,7 +714,7 @@ def own_figure_second(data: dict) -> None:
             exp["bullets"].sort(key=validate.has_figure)
 
 
-def test_the_first_bullet_line_keeps_the_persons_own_figures(router, registry, db):
+def test_the_first_bullet_line_keeps_the_persons_own_figures(router, registry, db, layout_three):
     """Plan B in estimate mode: two older jobs open without a figure. The rewrite's line asks for each first bullet's
     size and result, keeps a bigger figure from other work in its later bullet and says the METRICS rule's counts (1
     bullet with figures in every older job): it also says the person's own figures stay, so the three never add up to

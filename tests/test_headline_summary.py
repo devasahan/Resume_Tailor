@@ -66,6 +66,11 @@ from .test_api import tailor as tailor_request
 from .test_checks_v38 import Rewrites, Stubborn
 from .test_posting_voice import CopiesThePosting
 
+# These tests lay new runs out in layout 3 (the layout_three fixture): their texts and careers were written to fill, or
+# overflow, the lines and pages of that design. The rules they check are the same in the new design (layout 4), whose
+# own measures are checked in tests/test_new_design.py.
+pytestmark = pytest.mark.usefixtures("layout_three")
+
 
 def person() -> Profile:
     return Profile(

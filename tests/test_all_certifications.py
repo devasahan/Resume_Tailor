@@ -120,6 +120,21 @@ def written(certifications: list[Certification], jobs: int = 3) -> Resume:
                   certifications=[cert.model_copy() for cert in certifications])
 
 
+def credential_style(paper: str) -> FitStyle:
+    """The design's own sizes in layout 3 (Item 17), whose lines print 'Name \u00b7 Issuer' and 'Credential': a run
+    saved in it still prints so. Every new run is in the new design (layout 4, tests/test_new_design.py), which prints
+    every name on one 'Certifications:' line (new_design_names)."""
+    return styles(paper, 3)[0]
+
+
+def new_design_names(pdf: bytes) -> str:
+    """The new design's Certifications line, its wrapped lines joined: 'Certifications: Name, Name, ...'."""
+    lines = [line for _page, line in page_lines(pdf)]
+    start = next(i for i, line in enumerate(lines) if line.startswith("Certifications:"))
+    end = lines.index("SKILLS", start) if "SKILLS" in lines[start:] else len(lines)
+    return " ".join(lines[start:end])
+
+
 def tailored(router, db, profile: Profile, model: str = DEMO):
     return asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=SAMPLE_JD, model_id=model,
                                   save=False))
@@ -206,15 +221,15 @@ def test_a_new_run_prints_every_saved_certification_that_has_not_expired(router,
     result = tailored(router, db, profile)
     assert result.status == "ok" and result.fits, result.error
     assert result.resume.certifications == PRINTED and result.certifications == []
-    assert result.style.layout == page_fit.LAYOUT == 3 and result.style.paper == paper
+    assert result.style.layout == page_fit.LAYOUT == 4 and result.style.paper == paper
     assert result.pages == result.page_target == (1 if jobs < 5 else 2)
     assert profile == before and result.resume.profile == before  # the saved text never changes, the issuer too
     pdf = render_resume_pdf(result.resume, result.style)[0]
-    assert section(pdf) == PRINTED_LINES
+    assert new_design_names(pdf) == "Certifications: " + ", ".join(cert.name for cert in PRINTED)
     lines = page_lines(pdf)
-    headings = [(page, line) for page, line in lines if line in ("EXPERIENCE", "CERTIFICATIONS", "EDUCATION")]
+    headings = [(page, line) for page, line in lines if line in ("EDUCATION AND CERTIFICATIONS", "SKILLS")]
     on = 1 if jobs < 5 else 2
-    assert headings[-2:] == [(on, "CERTIFICATIONS"), (on, "EDUCATION")]  # before Education, on page 2 for 6 jobs
+    assert headings == [(on, "EDUCATION AND CERTIFICATIONS"), (on, "SKILLS")]  # on page 2 for 6 jobs
     text = "\n".join(line for _page, line in lines)
     assert EXPIRED.name not in text and "Fabrikam Certified" not in text  # the expired one is never printed
     for other in ("Databricks", "Solutions Architect", "ScrumMaster", "Verify", "Microsoft and LinkedIn",
@@ -226,7 +241,7 @@ def test_each_line_is_name_and_issuer_with_an_underlined_credential_link_on_the_
     """'Credential' sits where the dates were: right-aligned, in the dates' gray, underlined, a link to the
     certification's own link. No dates and no 'Verify'. A certification without a link, or with one no browser
     should open ('javascript:...'), has nothing on the right."""
-    style = page_fit.design_style("Letter")
+    style = credential_style("Letter")
     pdf = render_resume_pdf(written(PRINTED), style)[0]
     assert section(pdf) == PRINTED_LINES
     for date_part in ("2024", "2025", "2029", "2030", "2023", "2022", "Expires", "\u2013"):
@@ -276,7 +291,7 @@ def test_the_printed_issuer_is_only_the_issuing_company(saved, printed):
 def test_the_issuer_changes_only_where_it_is_printed():
     """The resume's own data and its profile keep the issuer as saved; only the line shows the issuing company."""
     resume = written([AZURE, PROMPTING])
-    pdf = render_resume_pdf(resume, page_fit.design_style("Letter"))[0]
+    pdf = render_resume_pdf(resume, credential_style("Letter"))[0]
     assert section(pdf)[:2] == PRINTED_LINES[:2]
     assert [c.issuer for c in resume.certifications] == ["Microsoft and LinkedIn", "LinkedIn Learning"]
     assert [c.issuer for c in resume.profile.certifications] == ["Microsoft and LinkedIn", "LinkedIn Learning"]
@@ -288,7 +303,7 @@ def test_a_long_name_and_issuer_wrap_on_the_left_beside_credential():
     long = Certification(name=("Contoso Certified Machine Learning and Generative AI Solutions Engineer \u2013 "
                                "Professional"), issuer="Contoso Academy of Applied Cloud Engineering",
                          url=LINK + "contoso-long")
-    style = page_fit.design_style("Letter")
+    style = credential_style("Letter")
     one, two = resume_sheet(written([NO_LINK]), style), resume_sheet(written([NO_LINK, long]), style)
     line = one.size * one.line
     assert two.y == pytest.approx(one.y + 2 * line + pdf_module.ENTRY_GAP * one.gap_unit)
@@ -301,7 +316,7 @@ def test_a_long_name_and_issuer_wrap_on_the_left_beside_credential():
 
 
 def test_the_word_file_prints_the_same_lines_with_credential_as_a_hyperlink():
-    doc = resume_docx(written(PRINTED), page_fit.design_style("Letter"))
+    doc = resume_docx(written(PRINTED), credential_style("Letter"))
     rows = word_rows(doc)
     assert [p.text for p in rows] == WORD_ROWS
     for row, cert in zip(rows, PRINTED):
@@ -329,7 +344,7 @@ def test_the_word_file_keeps_the_room_of_credential_free_as_the_pdf_does(paper):
     margin: the paragraph's right indent is the word's width and the gap before it (the room the PDF keeps, Sheet.row),
     and the word's right tab stop stays at the margin, past the indent. The text is as before, so the file reads back
     the same. A line with nothing on the right keeps the whole width."""
-    style = page_fit.design_style(paper)
+    style = credential_style(paper)
     body = style.font_pt
     resume = written([LONG_LINE, NO_LINK])
     assert len(section(render_resume_pdf(resume, style)[0])) == 3  # the long one on 2 lines on the PDF
@@ -358,7 +373,7 @@ def test_a_word_processor_puts_credential_beside_the_wrapped_text_inside_the_mar
     font = subprocess.run(["fc-match", "Inter"], capture_output=True, text=True, check=False).stdout
     if not font.startswith("Inter"):
         pytest.skip("the Inter font is not installed: the word processor would lay the file out in another font")
-    papers = {paper: page_fit.design_style(paper) for paper in ("Letter", "A4")}
+    papers = {paper: credential_style(paper) for paper in ("Letter", "A4")}
     for paper, style in papers.items():
         (tmp_path / f"{paper}.docx").write_bytes(resume_docx(written([LONG_LINE]), style))
     subprocess.run(["soffice", f"-env:UserInstallation={(tmp_path / 'profile').as_uri()}", "--headless",
@@ -391,7 +406,7 @@ def test_a_word_processor_puts_credential_beside_the_wrapped_text_inside_the_mar
 def test_an_upload_of_a_new_resume_reads_credential_as_its_link(kind):
     """The Base-resume reader takes the address behind 'Credential', as behind 'Verify': a new resume uploaded again
     keeps each certification's link, with its issuer as printed (it prints no dates)."""
-    resume, style = written(PRINTED), page_fit.design_style("Letter")
+    resume, style = written(PRINTED), credential_style("Letter")
     data = render_resume_pdf(resume, style)[0] if kind == "pdf" else resume_docx(resume, style)
     read = parse_resume_text(extract_text(data, f"resume.{kind}")).certifications
     assert [(c.name, c.issuer, c.year, c.expires, c.url) for c in read] == [
@@ -403,7 +418,7 @@ def test_an_upload_of_a_new_resume_reads_credential_as_its_link(kind):
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
 def test_the_word_file_of_a_long_line_reads_back_as_one_certification(paper):
     """The Word file keeps a wrapped line in one paragraph, so an upload of it reads one certification, as saved."""
-    resume, style = written([LONG_LINE, NO_LINK]), page_fit.design_style(paper)
+    resume, style = written([LONG_LINE, NO_LINK]), credential_style(paper)
     read = parse_resume_text(extract_text(resume_docx(resume, style), "resume.docx")).certifications
     assert [(c.name, c.issuer, c.url) for c in read] == [(LONG_LINE.name, LONG_LINE.issuer, LONG_LINE.url),
                                                          (NO_LINK.name, NO_LINK.issuer, "")]
@@ -461,7 +476,8 @@ def test_a_stored_switch_changes_nothing(router, db, registry, stored):
         assert call["context"].get("certifications_section", False) is False
         if call["schema_name"] == "tailor_output":
             assert call["answer"]["certifications"] == []  # the job post names none, so the demo lists none
-    assert section(render_resume_pdf(result.resume, result.style)[0]) == PRINTED_LINES
+    assert new_design_names(render_resume_pdf(result.resume, result.style)[0]) == "Certifications: " + ", ".join(
+        cert.name for cert in PRINTED)
 
 
 def test_the_persons_certifications_stay_out_of_the_text(router, db):
@@ -485,9 +501,10 @@ def test_a_new_run_through_the_app_prints_every_one_and_has_no_rows(client):
     assert run["status"] == "ok" and run["certifications"] == []
     assert [c["name"] for c in run["resume"]["certifications"]] == [c.name for c in PRINTED if c is not UNSAFE]
     pdf = client.get(f"/api/runs/{run['run_id']}/resume.pdf").content
-    assert section(pdf) == PRINTED_LINES[:4]
+    names = ", ".join(cert.name for cert in PRINTED[:4])
+    assert new_design_names(pdf) == "Certifications: " + names  # the new design's one line
     docx = client.get(f"/api/runs/{run['run_id']}/resume.docx").content
-    assert [p.text for p in word_rows(docx)] == WORD_ROWS[:4]
+    assert "Certifications: " + names in [p.text for p in Document(io.BytesIO(docx)).paragraphs]
     assert client.put(f"/api/runs/{run['run_id']}/certifications", json={"have": []}).status_code == 409
     profile = client.get("/api/resumes").json()["resumes"][0]["profile"]
     assert [c["issuer"] for c in profile["certifications"]][:2] == ["Microsoft and LinkedIn", "LinkedIn Learning"]
@@ -591,11 +608,11 @@ def test_many_certifications_still_fit_and_none_is_dropped(router, db, jobs):
     else:
         assert removed == [], result.notes
     pdf = render_resume_pdf(result.resume, result.style)[0]
-    assert section(pdf) == [f"{cert.name} \u00b7 Contoso Credential" for cert in EIGHT]
-    assert [text for _page, text, *_rest in links_below_the_header(pdf)] == ["Credential"] * 8
+    assert new_design_names(pdf) == "Certifications: " + ", ".join(cert.name for cert in EIGHT)
     lines = page_lines(pdf)
     assert max(page for page, _line in lines) == pages
-    assert [page for page, line in lines if line == "CERTIFICATIONS"] == [pages]  # page 2 for 6 jobs, as Education
+    # on page 2 for 6 jobs, with Education
+    assert [page for page, line in lines if line == "EDUCATION AND CERTIFICATIONS"] == [pages]
 
 
 def test_the_plan_keeps_room_for_every_unexpired_certification():

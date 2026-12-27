@@ -434,10 +434,10 @@ def guess_role(jd: str) -> tuple[str, str]:
 def summary_lines(summary: str, paper: str = "Letter") -> int:
     """The lines the summary takes on the run's paper at the design's sizes, as the app measures it."""
     from ..pipeline.page_fit import design_style  # late, as in fits_era
-    from ..render.pdf import Run, _resume_page
+    from ..render.pdf import _resume_page
 
     sheet = _resume_page(design_style(paper))
-    return len(sheet.wrap([Run(summary)], sheet.width, sheet.size))
+    return len(sheet.wrap([sheet.text_run(summary)], sheet.width, sheet.size))
 
 
 def _listed(terms: list[str]) -> str:
@@ -576,9 +576,10 @@ def _tail_options() -> tuple[tuple[str, int, frozenset[str], tuple[str, ...]], .
 def _tail_width(tail: str, paper: str) -> float:
     """A tail's width in points at the design's size for `paper`, as the renderer measures it."""
     from ..pipeline import rules  # late, as in fits_era
-    from ..render.pdf import REGULAR, text_width
+    from ..render.pdf import text_width
 
-    return text_width(tail, REGULAR, rules._widths(paper)[2])
+    _bullet, _summary, size, weight = rules._widths(paper)
+    return text_width(tail, weight, size)
 
 
 class Fill(NamedTuple):

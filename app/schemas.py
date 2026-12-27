@@ -45,8 +45,9 @@ class Contact(BaseModel):
 
 MAX_PROJECT_CHARS = 4000  # one employer's project notes (Profile page), sources included: the model reads fewer
 # The most a job keeps of the uploaded resume (and the Profile page's Jobs box saves): its title's characters, its
-# bullets and each bullet's characters
+# bullets and each bullet's characters, and its company line's characters (Company.about)
 MAX_JOB_TITLE_CHARS, MAX_JOB_BULLETS, MAX_BULLET_CHARS = 80, 12, 400
+MAX_JOB_ABOUT_CHARS = 120
 # A list mark before a bullet: '• ', '●', '- ', '* ' (and Word's own bullet, U+F0B7); never the '-' of a name, nor
 # the '>' or '*' of a bullet's own text ('>99.9% uptime', '*Nix servers'): those need a space after them. The rules
 # reader (app/parsing/heuristic.py) knows a bullet by it, and the Jobs box route takes it off.
@@ -87,6 +88,12 @@ class Company(BaseModel):
     # from these; Plan A does not use them. Both are "" and [] in profiles saved before; the Profile page's Jobs box
     # changes them.
     job_title: str = Field("", description="this job's title, exactly as written; \"\" when not stated")
+    # The short line about the company that the uploaded resume writes after its name on the job line, after a '|' or
+    # a spaced dash ('Northwind Labs | Patient intake software \u00b7 300 clinics'): printed after the company's name in
+    # the new design (FitStyle.layout 4), exactly as written. Never rewritten by the AI and never sent in the tailoring
+    # prompts or the cover letter. "" in profiles saved before; the Profile page's Jobs box changes it.
+    about: str = Field("", description="a short line about the company printed after its name, exactly as written; "
+                                       "\"\" when none")
     start: str = ""  # e.g. "Jan 2021"
     end: str = ""  # e.g. "Mar 2023" or "Present"
     mode: str = ""  # "Remote" | "Onsite" | "Hybrid" (blank when the base resume does not say)
@@ -97,15 +104,16 @@ class Company(BaseModel):
     # employer's bullets are written about this work. Never printed. SkipJsonSchema keeps it out of the resume
     # reader's schema (strict_json_schema makes every property it sees required); "" in profiles saved before.
     projects: SkipJsonSchema[str] = ""
-    # The title and bullets as the upload read them, before any change in the Jobs box: a resume uploaded again whose
-    # file reads the same keeps what the person typed there (main.carry_jobs). Set by the upload only; "" and [] in
-    # profiles saved before. Out of the reader's schema, as `projects`.
+    # The title, company line and bullets as the upload read them, before any change in the Jobs box: a resume
+    # uploaded again whose file reads the same keeps what the person typed there (main.carry_jobs). Set by the upload
+    # only; "" and [] in profiles saved before. Out of the reader's schema, as `projects`.
     read_title: SkipJsonSchema[str] = ""
+    read_about: SkipJsonSchema[str] = ""
     read_bullets: SkipJsonSchema[list[str]] = Field(default_factory=list)
     # (bullets read, bullets shortened) before the limits, for the upload's note (bullet_cuts); never saved
     _cuts: tuple[int, int] = PrivateAttr(default=(0, 0))
 
-    @field_validator("job_title", mode="before")
+    @field_validator("job_title", "about", mode="before")
     @classmethod
     def _title_text(cls, value):
         return " ".join(str(value or "").split()) if isinstance(value, (str, int, float)) or value is None else value
@@ -117,9 +125,10 @@ class Company(BaseModel):
 
     @model_validator(mode="after")
     def _job_limits(self) -> Company:
-        """The title and bullets as kept, within the limits (a reader's answer may hold more): MAX_JOB_TITLE_CHARS,
-        MAX_JOB_BULLETS of MAX_BULLET_CHARS, each cut after a whole word."""
+        """The title, company line and bullets as kept, within the limits (a reader's answer may hold more):
+        MAX_JOB_TITLE_CHARS, MAX_JOB_ABOUT_CHARS, MAX_JOB_BULLETS of MAX_BULLET_CHARS, each cut after a whole word."""
         self.job_title = _cut(self.job_title, MAX_JOB_TITLE_CHARS)
+        self.about = _cut(self.about, MAX_JOB_ABOUT_CHARS)
         # what the reader gave: kept when the model is checked again (a Profile runs this on the Company it is given)
         self._cuts = max(self._cuts, bullet_cuts(self.bullets))
         self.bullets = job_bullets(self.bullets)
@@ -452,13 +461,18 @@ class FitStyle(BaseModel):
     with 0. `layout` 3 (every new run since Item 17) is layout 2 with a new Certifications section: every certification
     the person saved that has not expired, in the Profile page's order, each line the name and the issuing company
     (app/render/pdf.py printed_issuer) on the left and an underlined 'Credential' on the right that opens its link
-    (credential_line), with no dates and no 'Verify'."""
+    (credential_line), with no dates and no 'Verify'. `layout` 4 (every new run since Item 18) is the owner's own
+    one-page design: EB Garamond in black, the sections in the order Summary, Professional Experience, Education and
+    Certifications, Skills, each job's company line (Company.about) after its name, and every certification's name on
+    one 'Certifications:' line (app/render/pdf.py classic_sheet). Everything else (the page plan, a whole job on one
+    page, the page break of a two-page run) is as in layout 3. Its size ladder has its own sizes
+    (fit.CLASSIC_LADDER)."""
     font_pt: float = 9.1
     margin_in: float = 0.67
     paper: Literal["Letter", "A4"] = "Letter"
     spacing: float = Field(1.0, gt=0, le=1)
     inline_skills: bool = False
-    layout: int = Field(0, ge=0, le=3)
+    layout: int = Field(0, ge=0, le=4)
     break_before_job: int = Field(0, ge=0)
 
 

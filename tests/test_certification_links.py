@@ -329,7 +329,7 @@ def test_a_line_that_wraps_with_verify_is_measured_and_planned_for(profile, pape
 BESIDE = LONG.model_copy(update={"name": LONG.name + " Data Platform Track"})  # two lines beside 'Credential'
 
 
-def test_the_page_plan_leaves_room_for_the_lines_a_link_wraps():
+def test_the_page_plan_leaves_room_for_the_lines_a_link_wraps(layout_three):
     """Three certifications whose lines wrap beside 'Credential' (one line each without a link) take three more lines:
     the one-page plan of a career of 3 jobs that fills its page gives one bullet fewer ([4, 2, 2], not [5, 2, 2])."""
     links = [BESIDE.model_copy(update={"url": BADGE + str(n)}) for n in (1, 2, 3)]
@@ -394,20 +394,22 @@ def ticks(client, run_id, have):
 
 
 def test_a_run_carries_the_link_and_a_tick_never_drops_or_changes_it(client):
-    """A new run prints each certification with its link (an underlined 'Credential'); on a run made before, with its
-    "I have it" ticks, a tick never drops or changes a saved link."""
+    """A new run prints each certification with its link (a link over its name in the new design); on a run made
+    before, with its "I have it" ticks, a tick never drops or changes a saved link."""
     resume_id = save_profile(client, text=LINKED_RESUME)["id"]
     assert [(c["name"], c["url"]) for c in stored(client, resume_id)] == [(PRO, BADGE + "6"), (CSM.name, "")]
     new = tailor(client, profile_id=resume_id).json()
     assert [(c["name"], c["url"]) for c in new["resume"]["certifications"]] == [(PRO, BADGE + "6"), (CSM.name, "")]
     pdf = client.get(f"/api/runs/{new['run_id']}/resume.pdf").content
-    assert [(text, uri) for text, uri, *_edges in verify_links(pdf)] == [("Credential", BADGE + "6")]
+    linked = [(text, uri) for text, uri, *_edges in verify_links(pdf)]
+    assert linked == [(PRO.replace(" ", ""), BADGE + "6")] or linked == [(PRO, BADGE + "6")]
     run = made_before(client, tailor(client, profile_id=resume_id).json()["run_id"])
     assert [(r["name"], r["have"], r["url"]) for r in run["certifications"]][:2] == [
         (PRO, True, BADGE + "6"), (CSM.name, True, "")]
     assert [(c["name"], c["url"]) for c in run["resume"]["certifications"]] == [(PRO, BADGE + "6"), (CSM.name, "")]
     pdf = client.get(f"/api/runs/{run['run_id']}/resume.pdf").content
-    assert BADGE + "6" in [str(a.get_object()["/A"]["/URI"]) for a in PdfReader(io.BytesIO(pdf)).pages[0]["/Annots"]]
+    assert BADGE + "6" in [str(a.get_object()["/A"]["/URI"]) for page in PdfReader(io.BytesIO(pdf)).pages
+                           for a in page.get("/Annots", [])]
 
     def saved_links():
         return {c["name"]: c["url"] for c in stored(client, resume_id)}

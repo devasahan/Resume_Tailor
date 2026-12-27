@@ -26,6 +26,8 @@ from datetime import date
 from functools import lru_cache
 
 from ..render.pdf import (
+    CLASSIC_MARGIN,
+    CLASSIC_SIZE,
     DESIGN_MARGIN,
     DESIGN_SIZE,
     Sheet,
@@ -72,6 +74,12 @@ LADDER = [
 # label's line, it moves whole to the next line, where the column splits it. So when no step fits, whichever of the two
 # last steps holds more is the floor: trim_to_fit, render_smallest and saved_resume_pdf try both.
 COMPACT = 0.75
+# The owner's own design (FitStyle.layout 4, every new run since Item 18): EB Garamond at its own sizes, the same number
+# of steps as LADDER, each a little smaller. EB Garamond is narrower than Inter, so 10.5 pt holds about as much text per
+# line as Inter's 9.1 pt. No step is a pair of OLD_LADDER, so current_style never takes one for a run saved before the
+# restyle.
+CLASSIC_LADDER = [(CLASSIC_SIZE, CLASSIC_MARGIN), (10.25, 0.67), (10.0, 0.63), (9.75, 0.59), (9.5, 0.55), (9.25, 0.52)]
+assert len(CLASSIC_LADDER) == len(LADDER) and not set(CLASSIC_LADDER) & {(10.5, 0.65), (10.25, 0.6), (10.0, 0.55)}
 CALIBRATED = 1  # LADDER[CALIBRATED + i] holds about as much as OLD_LADDER[i]: only a step below it is noted
 OLD_LADDER = [(10.5, 0.65), (10.25, 0.6), (10.0, 0.55), (9.75, 0.5), (9.5, 0.5)]  # (pt, in) before the restyle
 MAX_PAGES = 2
@@ -81,12 +89,13 @@ MIN_LAST_PAGE_FILL = 0.25  # a second page less full than this looks unfinished:
 def styles(paper: str, layout: int = 0, break_before_job: int = 0) -> list[FitStyle]:
     """The size ladder, largest first: the LADDER steps, then the compact step (the floor's sizes, closer gaps), then
     the compact step with the skills in line. `layout`: FitStyle.layout of every step (1 for runs made since the
-    one-page rule, 2 since the two-page layout, 3 since every saved certification is printed, see page_fit.py), and
-    `break_before_job` its page break (a two-page run of 5 or more jobs: 2), so a smaller step keeps the run's own
-    layout."""
+    one-page rule, 2 since the two-page layout, 3 since every saved certification is printed, 4 since the owner's own
+    design, see page_fit.py), and `break_before_job` its page break (a two-page run of 5 or more jobs: 2), so a smaller
+    step keeps the run's own layout. Layout 4 has its own sizes (CLASSIC_LADDER)."""
+    ladder = CLASSIC_LADDER if layout >= 4 else LADDER
     plain = [FitStyle(font_pt=f, margin_in=m, paper=paper, layout=layout,  # type: ignore[arg-type]
-                      break_before_job=break_before_job) for f, m in LADDER]
-    font_pt, margin_in = LADDER[-1]
+                      break_before_job=break_before_job) for f, m in ladder]
+    font_pt, margin_in = ladder[-1]
     compact = FitStyle(font_pt=font_pt, margin_in=margin_in, paper=paper, spacing=COMPACT,  # type: ignore[arg-type]
                        layout=layout, break_before_job=break_before_job)
     return plain + [compact, compact.model_copy(update={"inline_skills": True})]
@@ -392,10 +401,10 @@ def trim_to_fit(resume: Resume, paper: str = "Letter",
 # ---------------------------------------------------------------------- runs saved before the restyle
 def current_style(style: FitStyle) -> FitStyle:
     """A saved run's style in the current design. A step of the old ladder (a run saved before the restyle, or an
-    error run's FitStyle() of then) becomes the calibrated step that holds as much text per page; any other style is
-    the current design's already."""
+    error run's FitStyle() of then) becomes the calibrated step that holds as much text per page; any other style (and
+    every layout 4 style) is the current design's already."""
     pair = (style.font_pt, style.margin_in)
-    if pair not in OLD_LADDER:
+    if pair not in OLD_LADDER or style.layout >= 4:
         return style
     font_pt, margin_in = LADDER[CALIBRATED + OLD_LADDER.index(pair)]
     return style.model_copy(update={"font_pt": font_pt, "margin_in": margin_in})

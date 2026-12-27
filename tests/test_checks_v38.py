@@ -45,6 +45,11 @@ from app.schemas import (
 from .conftest import SAMPLE_JD
 from .test_reviewer_rules import analysis, resume_of
 
+# These tests lay new runs out in layout 3 (the layout_three fixture): their texts and careers were written to fill, or
+# overflow, the lines and pages of that design. The rules they check are the same in the new design (layout 4), whose
+# own measures are checked in tests/test_new_design.py.
+pytestmark = pytest.mark.usefixtures("layout_three")
+
 SYSTEM_MD = (Path(__file__).parent.parent / "app" / "prompts" / "system.md").read_text(encoding="utf-8")
 
 

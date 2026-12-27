@@ -6,7 +6,12 @@ page break before that job's line. SemiBold and Bold text is bold here, Medium t
 contact line's email and its words for LinkedIn, GitHub and the website ('LinkedIn', 'GitHub', 'Portfolio'), and a
 certification's 'Credential' (since layout 3, on the right of its line) or 'Verify' (a run made before), are real
 hyperlinks in the line's own gray, as they are links on the PDF: the email without an underline, each word underlined
-in its own colour, never Word's blue Hyperlink style."""
+in its own colour, never Word's blue Hyperlink style.
+
+Since layout 4 (every new resume) the Word copy mirrors the owner's own design (classic_docx): EB Garamond named as the
+font (a computer without it shows another serif font), black text, the same order and texts as the PDF, a bottom border
+under each heading, the dates on a right tab, the 'Certifications:' line with each name a black hyperlink without an
+underline, and each skills row its label, a tab and its items with a hanging indent."""
 from __future__ import annotations
 
 import math
@@ -25,15 +30,31 @@ from lxml import etree
 from ..schemas import Contact, CoverLetter, FitStyle, Resume
 from .pdf import (
     ACCENT,
+    BLACK,
     BOLD,
     BULLET_GAP,
     BULLETS_GAP,
+    C_ENTRY_GAP,
+    C_HEADER_GAP,
+    C_HEADING_AFTER,
+    C_HEADING_SIZE,
+    C_JOB_GAP,
+    C_NAME_LINE,
+    C_NAME_SIZE,
+    C_RULE_DROP,
+    C_SECTION_GAP,
+    CLASSIC_INDENT,
+    CLASSIC_LINE,
+    CLASSIC_TOP,
     CONTACT_SIZE,
     COVER_STYLES,
     DATE_GAP,
     DATE_SIZE,
     DESIGN_SIZE,
     ENTRY_GAP,
+    G_ITALIC,
+    G_REGULAR,
+    G_SMALL_CAPS,
     HEADER_GAP,
     HEADING_GAP,
     HEADING_SIZE,
@@ -60,25 +81,36 @@ from .pdf import (
     TOP_MARGIN,
     Run,
     certification_dates,
+    certification_names,
+    classic_contact_runs,
+    classic_skills_column,
+    classic_title_line,
+    company_runs,
     contact_runs,
     credential_line,
     education_dates,
+    education_heading,
     education_runs,
     fit_size,
     fmt_dates,
     page_break_job,
     person_name,
+    school_runs,
     skills_column,
+    skills_label,
     split_certification_line,
     split_job_line,
     text_width,
     title_line,
+    title_place_runs,
 )
 
 PAPER = {"Letter": (Inches(8.5), Inches(11)), "A4": (Inches(8.27), Inches(11.69))}
 FONT = "Inter"
 FALLBACK_FONT = "Arial"  # named in the font table: what Word uses where Inter is not installed
 WORD_LINE = (1984 + 494) / 2048  # Word's single line for Inter (its ascender and descender), as a share of the size
+CLASSIC_FONT, CLASSIC_FALLBACK = "EB Garamond", "Garamond"  # the new design's font, and the one Word shows without it
+CLASSIC_WORD_LINE = (1007 + 298) / 1000  # Word's single line for EB Garamond, as a share of the size
 # the run properties that follow w:spacing, in the order the schema keeps them
 _AFTER_SPACING = ("w:w", "w:kern", "w:position", "w:sz", "w:szCs", "w:highlight", "w:u", "w:effect", "w:bdr", "w:shd",
                   "w:fitText", "w:vertAlign", "w:rtl", "w:cs", "w:em", "w:lang", "w:eastAsianLayout", "w:specVanish",
@@ -100,6 +132,10 @@ def _add_run(paragraph, run: Run, size: float):
     """`run` in its weight, colour and letter spacing, at `size` points."""
     added = paragraph.add_run(run.text)
     added.bold = run.bold or None  # SemiBold and Bold read as bold; Medium and Regular as regular
+    if run.weight == G_ITALIC:  # the company line of the new design
+        added.italic = True
+    if run.weight == G_SMALL_CAPS:  # the name of the new design: Word draws the small letters as small capitals
+        added.font.small_caps = True
     added.font.size = _size(size)
     added.font.color.rgb = _rgb(run.color)
     if run.tracking:  # w:spacing, in twentieths of a point
@@ -123,17 +159,18 @@ def _add_link(paragraph, run: Run, size: float):
     return added
 
 
-def _fallback_font(doc) -> None:
+def _fallback_font(doc, name: str = FONT, alternative: str = FALLBACK_FONT, family: str = "swiss") -> None:
     """Name Arial as Inter's alternative in the font table, so Word shows a similar sans serif where Inter is not
-    installed. Only a hint: a template without a font table is left as it is."""
+    installed (or, for the new design, Garamond as EB Garamond's, a serif). Only a hint: a template without a font
+    table is left as it is."""
     try:
         part = doc.part.part_related_by(RELATIONSHIP_TYPE.FONT_TABLE)
     except KeyError:
         return
     fonts = parse_xml(part.blob)
     font = OxmlElement("w:font")
-    font.set(qn("w:name"), FONT)
-    for tag, value in (("w:altName", FALLBACK_FONT), ("w:family", "swiss"), ("w:pitch", "variable")):
+    font.set(qn("w:name"), name)
+    for tag, value in (("w:altName", alternative), ("w:family", family), ("w:pitch", "variable")):
         child = OxmlElement(tag)
         child.set(qn("w:val"), value)
         font.append(child)
@@ -142,7 +179,9 @@ def _fallback_font(doc) -> None:
 
 
 def _setup(style: FitStyle, margin_in: float, font_pt: float, *, author: str, title: str,
-           lang: str = "en-US", top_in: float | None = None) -> Document:
+           lang: str = "en-US", top_in: float | None = None, classic: bool = False) -> Document:
+    """A new document of the style's paper and margins with its Normal style: Inter, or with `classic` (the new design,
+    layout 4) EB Garamond in black with its tighter lines and its own top and bottom margins (CLASSIC_TOP)."""
     doc = Document()
     # python-docx's template says "python-docx" and a 2013 date; use the candidate's own details instead
     props, now = doc.core_properties, datetime.now(UTC).replace(microsecond=0)
@@ -159,20 +198,25 @@ def _setup(style: FitStyle, margin_in: float, font_pt: float, *, author: str, ti
         language.set(qn("w:val"), lang)
     section = doc.sections[0]
     section.page_width, section.page_height = PAPER[style.paper]
-    top = TOP_MARGIN * margin_in if top_in is None else top_in
+    top = (CLASSIC_TOP if classic else TOP_MARGIN) * margin_in if top_in is None else top_in
     section.left_margin = section.right_margin = Inches(margin_in)
     section.top_margin = section.bottom_margin = Inches(top)
     normal = doc.styles["Normal"]
-    normal.font.name = FONT
+    font = CLASSIC_FONT if classic else FONT
+    normal.font.name = font
     fonts = normal.element.rPr.rFonts
     for key in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
-        fonts.set(qn(key), FONT)
+        fonts.set(qn(key), font)
     normal.font.size = _size(font_pt)
-    normal.font.color.rgb = _rgb(TEXT)
+    normal.font.color.rgb = _rgb(BLACK if classic else TEXT)
     normal.paragraph_format.space_after = Pt(0)
     normal.paragraph_format.space_before = Pt(0)
-    normal.paragraph_format.line_spacing = LINE / WORD_LINE  # the PDF's line height (1.42 x the size)
-    _fallback_font(doc)
+    # the PDF's line height (1.42 x the size; 1.17 in the new design)
+    normal.paragraph_format.line_spacing = CLASSIC_LINE / CLASSIC_WORD_LINE if classic else LINE / WORD_LINE
+    if classic:
+        _fallback_font(doc, CLASSIC_FONT, CLASSIC_FALLBACK, "roman")
+    else:
+        _fallback_font(doc)
     return doc
 
 
@@ -181,13 +225,14 @@ def _text_width(style: FitStyle, margin_in: float) -> float:
     return PAPER[style.paper][0].pt - 2 * 72 * margin_in
 
 
-def _bottom_border(paragraph, space: float) -> None:
-    """A thin gray rule under the paragraph, `space` points below its text."""
+def _bottom_border(paragraph, space: float, color: str = RULE) -> None:
+    """A thin rule under the paragraph (gray, or black under a heading of the new design), `space` points below its
+    text."""
     pPr = paragraph._p.get_or_add_pPr()
     border = OxmlElement("w:pBdr")
     bottom = OxmlElement("w:bottom")
     for key, value in (("w:val", "single"), ("w:sz", "6"), ("w:space", str(min(31, round(space)))),
-                       ("w:color", RULE.lstrip("#"))):
+                       ("w:color", color.lstrip("#"))):
         bottom.set(qn(key), value)
     border.append(bottom)
     pPr.insert_element_before(border, "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap",
@@ -314,6 +359,9 @@ def _bullet(doc, text: str, body: float, last: bool, unit: float, whole_job: boo
 
 
 def resume_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> bytes:
+    """The resume's Word copy at `style`, in its layout's look: the owner's own design since layout 4 (classic_docx)."""
+    if style.layout >= 4:
+        return classic_docx(resume, style, document)
     p = resume.profile
     body = style.font_pt
     unit = body * style.spacing  # the gaps between the body's parts, as on the PDF (exactly `body` at spacing 1)
@@ -376,6 +424,137 @@ def resume_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> by
     for entries, draw in sections if style.layout >= 2 else sections[::-1]:
         if entries:
             draw()
+
+    buffer = BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()
+
+
+def _runs(paragraph, runs: list[Run], size: float) -> None:
+    """Each run at `size`, a run with a link inside a hyperlink (_add_link: underlined only when the run is)."""
+    for run in runs:
+        if run.text:
+            (_add_link if run.link else _add_run)(paragraph, run, size)
+
+
+def classic_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> bytes:
+    """The Word copy of the owner's own design (FitStyle.layout 4), mirroring the PDF (pdf.classic_sheet): the
+    centred header (the name in bold small capitals), then SUMMARY, PROFESSIONAL EXPERIENCE, EDUCATION AND
+    CERTIFICATIONS and SKILLS, each heading with a black bottom border; each job's company line and dates on a right
+    tab, its title line and its bullets (a hanging indent); the 'Certifications:' line with each name a black
+    hyperlink without an underline; each skills row its bold label, a tab and its items with a hanging indent (in line
+    at the ladder's very last step, or when the labels are too wide for a column)."""
+    p = resume.profile
+    body = style.font_pt
+    unit = body * style.spacing
+    doc = _setup(style, style.margin_in, body, author=p.name, title=f"{p.name} - {document}",
+                 lang="en-GB" if document == "CV" else "en-US", classic=True)
+    width = _text_width(style, style.margin_in)
+    doc.styles["Normal"].paragraph_format.widow_control = True
+    bullets = doc.styles["List Bullet"].element.pPr  # its contextual spacing would drop the gap between two bullets
+    for flag in [] if bullets is None else bullets.findall(qn("w:contextualSpacing")):
+        bullets.remove(flag)
+
+    def centred(runs: list[Run], size: float, before: float = 0.0, line: float = CLASSIC_LINE):
+        paragraph = doc.add_paragraph()
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        paragraph.paragraph_format.space_before = Pt(before)
+        paragraph.paragraph_format.line_spacing = line / CLASSIC_WORD_LINE
+        _runs(paragraph, runs, size)
+        return paragraph
+
+    name = person_name(p.name)
+    centred([Run(name, weight=G_SMALL_CAPS, color=BLACK)], fit_size(name, G_SMALL_CAPS, C_NAME_SIZE * body, width),
+            line=C_NAME_LINE)
+    if resume.headline:
+        line, size = classic_title_line(resume.headline, resume.specialties, body, width)
+        centred([Run(line, weight=G_REGULAR, color=BLACK)], size, C_HEADER_GAP * body)
+    for index, runs in enumerate(classic_contact_runs(p.contact, body, width)):
+        centred(runs, body, C_HEADER_GAP * body if index == 0 else 0.0)
+
+    def heading(text: str) -> None:
+        paragraph = doc.add_paragraph()
+        fmt = paragraph.paragraph_format
+        fmt.space_before, fmt.space_after = Pt(C_SECTION_GAP * unit), Pt(C_HEADING_AFTER * unit)
+        fmt.keep_with_next = True  # never alone at the bottom of a page
+        _add_run(paragraph, Run(text.upper(), weight=BOLD, color=BLACK), C_HEADING_SIZE * body)
+        _bottom_border(paragraph, C_RULE_DROP * body, BLACK)
+
+    def row(left: list[Run], right: str, before: float = 0.0):
+        paragraph = doc.add_paragraph()
+        paragraph.paragraph_format.keep_together = True
+        paragraph.paragraph_format.space_before = Pt(before)
+        paragraph.paragraph_format.tab_stops.add_tab_stop(Pt(width), WD_TAB_ALIGNMENT.RIGHT)
+        _runs(paragraph, left, body)
+        if right:
+            _add_run(paragraph, Run("\t" + right, weight=G_REGULAR, color=BLACK), body)
+        return paragraph
+
+    def plain(runs: list[Run], before: float = 0.0):
+        paragraph = doc.add_paragraph()
+        paragraph.paragraph_format.space_before = Pt(before)
+        _runs(paragraph, runs, body)
+        return paragraph
+
+    if resume.summary.strip():
+        heading("SUMMARY")
+        plain([Run(resume.summary, weight=G_REGULAR, color=BLACK)])
+
+    if resume.experience:
+        heading("PROFESSIONAL EXPERIENCE")
+    page_two = page_break_job(style, len(resume.experience))
+    text_x = CLASSIC_INDENT * body
+    for index, exp in enumerate(resume.experience):
+        company = p.companies[exp.company_index]
+        first = row(company_runs(company), fmt_dates(company.start, company.end),
+                    C_JOB_GAP * unit if index and index != page_two else 0.0)
+        first.paragraph_format.keep_with_next = True  # a whole job on one page, as on the PDF
+        if index == page_two:  # page 2 starts here, at its top, as on the PDF
+            first.paragraph_format.page_break_before = True
+        second = title_place_runs(company, exp.job_title)
+        if second:
+            plain(second).paragraph_format.keep_with_next = bool(exp.bullets)
+        for number, bullet in enumerate(exp.bullets):
+            paragraph = doc.add_paragraph(style="List Bullet")
+            _add_run(paragraph, Run(bullet, weight=G_REGULAR, color=BLACK), body)
+            fmt = paragraph.paragraph_format
+            fmt.left_indent, fmt.first_line_indent = Pt(text_x), Pt(-text_x)  # the marker at the margin
+            fmt.keep_together = True
+            fmt.keep_with_next = number < len(exp.bullets) - 1
+            mark = OxmlElement("w:rPr")  # the paragraph mark's colour, which Word gives the bullet
+            color = OxmlElement("w:color")
+            color.set(qn("w:val"), BLACK.lstrip("#"))
+            mark.append(color)
+            paragraph._p.get_or_add_pPr().insert_element_before(mark, "w:sectPr", "w:pPrChange")
+
+    names = certification_names(resume.certifications, label=bool(p.education)) if resume.certifications else []
+    if p.education or names:
+        heading(education_heading(bool(p.education), bool(names)))
+        for index, edu in enumerate(p.education):
+            school = row(school_runs(edu, style.layout), education_dates(edu, style.layout),
+                         C_ENTRY_GAP * unit if index else 0.0)
+            school.paragraph_format.keep_with_next = bool(edu.details or names)
+            if edu.details:
+                plain([Run(edu.details, weight=G_REGULAR, color=BLACK)])
+        if names:
+            plain(names, C_ENTRY_GAP * unit if p.education else 0.0)
+
+    if resume.skills:
+        heading("SKILLS")
+        values_x = None if style.inline_skills else classic_skills_column(resume.skills, body, width)
+        for index, group in enumerate(resume.skills):
+            paragraph = doc.add_paragraph()
+            fmt = paragraph.paragraph_format
+            fmt.space_before = Pt(C_ENTRY_GAP * unit if index else 0.0)
+            fmt.keep_together = True
+            _add_run(paragraph, Run(skills_label(group), weight=BOLD, color=BLACK), body)
+            values = ", ".join(group.skills)
+            if values_x is None:
+                _add_run(paragraph, Run(" " + values, weight=G_REGULAR, color=BLACK), body)
+                continue
+            fmt.tab_stops.add_tab_stop(Pt(values_x))
+            fmt.left_indent, fmt.first_line_indent = Pt(values_x), Pt(-values_x)
+            _add_run(paragraph, Run("\t" + values, weight=G_REGULAR, color=BLACK), body)
 
     buffer = BytesIO()
     doc.save(buffer)

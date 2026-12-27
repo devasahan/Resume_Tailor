@@ -19,8 +19,10 @@ def fresh_follow_up_times(monkeypatch):
     monkeypatch.setattr(generate, "_FOLLOW_UP_SECONDS", {})
 
 
+# 37 words whose last line is full in the new design (layout 4: its lines hold more than layout 3's)
 THIN_SUMMARY = ("Data engineer who builds ETL pipelines in Python and SQL on AWS and Snowflake for the finance and "
-                "claims teams, with tests on every nightly load and an alert for each failed run.")
+                "claims teams, with tests on every nightly load, cost dashboards for every pipeline and alerts for "
+                "each failed run.")
 
 
 class SlowRewrite(LLMClient):

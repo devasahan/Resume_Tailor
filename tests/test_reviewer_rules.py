@@ -504,7 +504,7 @@ def test_so_endings_more_than_one_in_a_job(profile):
     assert rules.so_endings(resume) == [("Northwind Labs", many[:2])]
 
 
-def test_long_bullets_and_a_long_summary_are_measured_in_lines(profile):
+def test_long_bullets_and_a_long_summary_are_measured_in_lines(profile, layout_three):
     two_lines = ("Rebuilt the order sync service behind the partner REST API in Go, adding retries and rate limits for "
                  "partners")
     three_lines = two_lines + (" and a nightly reconciliation job that compares every order with the ledger and "

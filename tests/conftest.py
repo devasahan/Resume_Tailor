@@ -134,3 +134,29 @@ def user_client(client):
     """A second browser on the same app, logged in as an approved user."""
     add_user(client)
     return log_in(TestClient(client.app), "user@example.com", USER_PASSWORD)
+
+
+def _forget_measures() -> None:
+    """Empty the caches that hold measures of the design new runs are laid out in (the page plan, the line widths, the
+    demo model's tail widths)."""
+    from app.llm import fake_client
+    from app.pipeline import page_fit, rules
+
+    page_fit._plan.cache_clear()
+    page_fit._PLANNED.clear()
+    rules._widths.cache_clear()
+    fake_client._tail_width.cache_clear()
+    fake_client._ending.cache_clear()
+
+
+@pytest.fixture
+def layout_three(monkeypatch):
+    """New runs laid out in layout 3 (the Inter design before Item 18) for the length of a test: for tests of the page
+    plan's and the trimming's own rules, whose drafts were made to fill or overflow that design's pages. The rules are
+    the same in every layout; only how much a page holds differs (tests/test_new_design.py checks the new design)."""
+    from app.pipeline import page_fit
+
+    _forget_measures()
+    monkeypatch.setattr(page_fit, "LAYOUT", 3)
+    yield
+    _forget_measures()

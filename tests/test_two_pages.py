@@ -97,12 +97,17 @@ def drawn(resume: Resume, style: FitStyle) -> list[tuple[int, str]]:
 
 
 def pages_of_jobs(resume: Resume, style: FitStyle) -> list[int]:
-    """The page each job's line is drawn on, read from what the PDF draws."""
+    """The page each job's line is drawn on, read from what the PDF draws: 'Title, a middle dot, Company' in layouts
+    before 4, the company's name (and ' | ' its company line) on the first line of a job in the new design."""
     lines = drawn(resume, style)
     found = []
     for exp in resume.experience:
-        line = f"{exp.job_title} · {resume.profile.companies[exp.company_index].name}"
-        found.append(next(page for page, text in lines if text == line or text.startswith(line + " · ")))
+        name = resume.profile.companies[exp.company_index].name
+        line = f"{exp.job_title} \u00b7 {name}"
+        if style.layout >= 4:
+            found.append(next(page for page, text in lines if text == name or text.startswith(name + " | ")))
+        else:
+            found.append(next(page for page, text in lines if text == line or text.startswith(line + " \u00b7 ")))
     return found
 
 
@@ -114,21 +119,21 @@ def counts_of(resume: Resume) -> list[int]:
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
 @pytest.mark.parametrize("certifications", [0, 1, 3, 5])
 def test_five_jobs_get_two_pages_with_the_two_most_recent_on_page_one(paper, certifications):
-    """The owner's numbers for a career like theirs: page 1 the current job 8 and the second 5 on Letter, 6 on the
-    taller A4; page 2 exactly 3, 2 and 2: 20 bullets (21 on A4). The certifications are on page 2, so page 1 does not
-    change with them."""
-    second = 5 if paper == "Letter" else 6
+    """The owner's numbers for a career like theirs: page 1 the current job 8 and the second 6 (in the new design,
+    layout 4, both fit on Letter too: 5 on Letter in layout 3); page 2 exactly 3, 2 and 2: 21 bullets. The
+    certifications are on page 2, so page 1 does not change with them."""
+    second = 6
     assert page_fit.plan_pages(career(5, certifications), paper, TODAY) == (2, [8, second, 3, 2, 2])
     style = page_fit.plan_style(paper, 2, 5)
-    assert style.layout == page_fit.LAYOUT == 3 and style.break_before_job == page_fit.PAGE_ONE_JOBS == 2
+    assert style.layout == page_fit.LAYOUT == 4 and style.break_before_job == page_fit.PAGE_ONE_JOBS == 2
     assert page_fit.plan_style(paper, 1, 4).break_before_job == 0  # 1-4 jobs: one page, no break
     assert page_fit.plan_style(paper, 2, 4).break_before_job == 0  # nor when the minimum of 1-4 jobs overflows one
 
 
-@pytest.mark.parametrize(("paper", "second"), [("Letter", 5), ("A4", 6)])
+@pytest.mark.parametrize(("paper", "second"), [("Letter", 6), ("A4", 6)])
 def test_page_one_is_filled_by_measure_the_current_job_first(paper, second):
-    """A second job of a year or more may hold 6: on Letter page 1 holds 8 + 5 (job 2 would not fit with 6), on the
-    taller A4 8 + 6. Page 1 is measured, not fixed: one more bullet there would push the second job to page 2."""
+    """A second job of a year or more may hold 6: in the new design page 1 holds 8 + 6 on Letter and on A4 (in layout
+    3 Letter held 8 + 5). Page 1 is measured, not fixed: one more bullet there would push the second job to page 2."""
     profile = career(5)  # an 18-month second job, like the owner's
     assert page_fit.two_page_caps(profile.companies, TODAY) == [8, 6, 3, 2, 2]
     pages, counts = page_fit.plan_pages(profile, paper, TODAY)
@@ -155,7 +160,7 @@ def test_page_one_caps_follow_the_stays():
     assert page_fit.plan_pages(career(5, stays=short_second), "A4", TODAY) == (2, [8, 3, 3, 2, 2])
     short_third = [*STAYS[:2], ("Jan 2024", "Apr 2024"), *STAYS[3:5]]  # 4 months at the third job
     assert page_fit.two_page_caps(career(5, stays=short_third).companies, TODAY) == [8, 6, 2, 2, 2]
-    assert page_fit.plan_pages(career(5, stays=short_third), "Letter", TODAY) == (2, [8, 5, 2, 2, 2])
+    assert page_fit.plan_pages(career(5, stays=short_third), "Letter", TODAY) == (2, [8, 6, 2, 2, 2])
 
 
 @pytest.mark.parametrize("jobs", [5, 6])
@@ -164,7 +169,7 @@ def test_page_two_is_fixed_never_filled(jobs):
     third job 3 and every older job 2."""
     profile = career(jobs, 3)
     pages, counts = page_fit.plan_pages(profile, "Letter", TODAY)
-    assert pages == 2 and counts[:3] == [8, 5, 3] and counts[3:] == [2] * (jobs - 3)
+    assert pages == 2 and counts[:3] == [8, 6, 3] and counts[3:] == [2] * (jobs - 3)
     style = page_fit.plan_style("Letter", 2, jobs)
     sheet = resume_sheet(page_fit._plan_resume(profile, counts), style)
     assert sheet.pdf.page == 2 and sheet.last_page_fill() < 0.75, sheet.last_page_fill()
@@ -183,13 +188,13 @@ def test_a_long_career_drops_the_oldest_jobs_to_one_bullet_first(paper):
     """Only when page 2 would overflow do the oldest jobs drop to 1 bullet, the oldest first and never below 1 (the
     third job last); page 1 still holds only the two most recent jobs. As few drop as page 2 needs: the plan fits
     two pages (unless even every older job at 1 does not) and one drop fewer would overflow page 2. 10 jobs drop some
-    on both papers (9 drop none on A4, 14 drop every one)."""
+    on both papers (9 drop none, 14 drop every one)."""
     ones, checked = {}, 0
     for jobs in (9, 10, 14):
         profile = career(jobs, 3)
         pages, counts = page_fit.plan_pages(profile, paper, TODAY)
         caps = page_fit.two_page_caps(profile.companies, TODAY)
-        assert pages == 2 and counts[:2] == [8, 5 if paper == "Letter" else 6] and min(counts) >= 1, counts
+        assert pages == 2 and counts[:2] == [8, 6] and min(counts) >= 1, counts
         drops, plan = page_two_drops(caps), list(caps[:2]) + list(caps[2:])
         for given in range(len(drops) + 1):  # the plan is the page-2 counts after the first few drops
             if plan[2:] == counts[2:]:
@@ -202,7 +207,7 @@ def test_a_long_career_drops_the_oldest_jobs_to_one_bullet_first(paper):
         assert sheet.job_pages[:3] == [1, 1, 2], sheet.job_pages
         assert sheet.pdf.page == 2 or counts[2:] == [1] * (jobs - 2), counts  # 3 pages only with every older job at 1
         if given and sheet.pdf.page == 2:  # one drop fewer would overflow page 2
-            fewer = [*counts[:2], *caps[2:]]  # page 1 as planned, not at its caps (8 + 6 overflows Letter)
+            fewer = [*counts[:2], *caps[2:]]  # page 1 as planned
             for index, level in drops[:given - 1]:
                 fewer[index] = level
             fuller = resume_sheet(page_fit._plan_resume(profile, fewer), style)
@@ -215,18 +220,19 @@ def test_a_long_career_drops_the_oldest_jobs_to_one_bullet_first(paper):
     assert checked  # a career that drops some, not every one, so 'one drop fewer' is checked on this paper
 
 
-# plans of 1-4 job careers on the code before this layout (16ec024), Letter and A4, with 0, 1 and 3 certifications
+# plans of 1-4 job careers in the new design (layout 4, Item 18), Letter and A4, with 0, 1 and 3 certifications: the
+# design holds more on a page than layout 3, so most jobs get their caps
 ONE_PAGE_PLANS = {
     ("one", "Letter", 0): [5], ("one", "A4", 3): [5],
-    ("two", "Letter", 0): [6, 5], ("two", "Letter", 1): [6, 5], ("two", "Letter", 3): [6, 4],
+    ("two", "Letter", 0): [6, 5], ("two", "Letter", 1): [6, 5], ("two", "Letter", 3): [6, 5],
     ("two", "A4", 0): [6, 5], ("two", "A4", 3): [6, 5],
-    ("three", "Letter", 0): [6, 3, 3], ("three", "Letter", 1): [5, 3, 2], ("three", "Letter", 3): [5, 2, 2],
-    ("three", "A4", 0): [6, 4, 3], ("three", "A4", 1): [6, 3, 3], ("three", "A4", 3): [6, 3, 2],
-    ("four", "Letter", 0): [6, 2, 2, 1], ("four", "Letter", 1): [5, 2, 1, 1], ("four", "Letter", 3): [4, 2, 1, 1],
-    ("four", "A4", 0): [6, 3, 2, 1], ("four", "A4", 1): [6, 2, 2, 1], ("four", "A4", 3): [5, 2, 2, 1],
-    ("four long", "Letter", 0): [6, 2, 2, 1], ("four long", "A4", 0): [6, 3, 2, 1],
-    ("four long", "A4", 3): [5, 2, 2, 1],
-    ("four short", "Letter", 1): [5, 2, 1, 1], ("four short", "A4", 0): [6, 3, 2, 1],
+    ("three", "Letter", 0): [6, 5, 5], ("three", "Letter", 1): [6, 5, 4], ("three", "Letter", 3): [6, 5, 4],
+    ("three", "A4", 0): [6, 5, 5], ("three", "A4", 1): [6, 5, 5], ("three", "A4", 3): [6, 5, 5],
+    ("four", "Letter", 0): [6, 4, 3, 2], ("four", "Letter", 1): [6, 3, 3, 2], ("four", "Letter", 3): [6, 3, 3, 2],
+    ("four", "A4", 0): [6, 4, 4, 3], ("four", "A4", 1): [6, 4, 4, 2], ("four", "A4", 3): [6, 4, 4, 2],
+    ("four long", "Letter", 0): [8, 3, 2, 2], ("four long", "A4", 0): [8, 4, 3, 2],
+    ("four long", "A4", 3): [8, 3, 3, 2],
+    ("four short", "Letter", 1): [6, 3, 3, 2], ("four short", "A4", 0): [6, 3, 4, 4],
 }
 FOUR_LONG = [("Mar 2022", "Present"), ("Jun 2019", "Feb 2022"), ("Jul 2016", "May 2019"), ("Jan 2014", "Jun 2016")]
 FOUR_SHORT = [("Aug 2026", "Present"), ("Jan 2025", "Nov 2025"), ("Jan 2024", "Dec 2024"), ("Jan 2023", "Dec 2023")]
@@ -278,10 +284,10 @@ def test_the_third_job_always_starts_page_two_in_the_pdf(paper, counts):
     assert pages_of_jobs(resume, style) == [1, 1, 2, 2, 2]
     lines = drawn(resume, style)
     page_two = [text for page, text in lines if page == 2]
-    assert page_two[0].startswith("Senior Full-Stack Engineer · Contoso · ")
+    assert page_two[0] == "Contoso"  # the new design: the company's name first
     assert max(page for page, _text in lines) == 2
-    headings = [text for _page, text in lines if text in ("EXPERIENCE", "CERTIFICATIONS", "EDUCATION")]
-    assert headings == ["EXPERIENCE", "CERTIFICATIONS", "EDUCATION"]  # Certifications before Education
+    headings = [text for _page, text in lines if is_heading(text)]
+    assert headings == ["SUMMARY", "PROFESSIONAL EXPERIENCE", "EDUCATION AND CERTIFICATIONS", "SKILLS"]
     four = written(career(4, 3), [3, 2, 2, 1])
     assert set(pages_of_jobs(four, page_fit.plan_style(paper, 1, 4))) == {1}  # 1-4 jobs: no break
 
@@ -290,14 +296,12 @@ def test_word_breaks_the_page_before_the_third_job():
     style = page_fit.plan_style("Letter", 2, 5)
     doc = Document(io.BytesIO(resume_docx(written(career(5, 3), [8, 5, 3, 2, 2]), style)))
     breaks = [p.text for p in doc.paragraphs if p.paragraph_format.page_break_before]
-    assert len(breaks) == 1 and breaks[0].startswith("Senior Full-Stack Engineer · Contoso · "), breaks
-    [row] = [p for p in doc.paragraphs if p.text.startswith("Senior Full-Stack Engineer · Contoso · ")]
+    assert len(breaks) == 1 and breaks[0].startswith("Contoso\t"), breaks
+    [row] = [p for p in doc.paragraphs if p.text.startswith("Contoso\t")]
     assert not row.paragraph_format.space_before  # at the top of its page, as on the PDF
     texts = [p.text for p in doc.paragraphs]
-    certs = next(i for i, t in enumerate(texts) if t.startswith("CERTIFICATIONS"))
-    education = next(i for i, t in enumerate(texts) if t.startswith("EDUCATION"))
-    assert certs < education
-    assert "B.S. in Computer Science · Tailspin University · Austin, TX\tMay 2015" in texts
+    assert texts.index("EDUCATION AND CERTIFICATIONS") < texts.index("SKILLS")  # the new design's order
+    assert "Tailspin University, B.S. in Computer Science\tMay 2015" in texts
     four = Document(io.BytesIO(resume_docx(written(career(4, 3), [3, 2, 2, 1]), page_fit.plan_style("Letter", 1, 4))))
     assert not any(p.paragraph_format.page_break_before for p in four.paragraphs)
 
@@ -371,7 +375,7 @@ def test_a_draft_with_more_bullets_on_page_two_is_trimmed_to_the_plan():
     assert counts_of(kept.resume) == [8, 5, 5, 4, 4] and kept.removed == 0 and kept.notes == []
 
 
-def test_when_page_one_overflows_the_second_job_gives_first():
+def test_when_page_one_overflows_the_second_job_gives_first(layout_three):
     """Then the current job, never below the second job's count + 1 and never its lead; a current job over 8 (a draft
     that ignored its plan) gives its extras first."""
     profile = career(5)
@@ -394,7 +398,7 @@ def test_when_page_one_overflows_the_second_job_gives_first():
     assert left == [2, 1] and all(position < 2 for position, _index in order)
 
 
-def test_bullets_beyond_the_plan_and_bullets_the_pages_need_get_their_own_notes():
+def test_bullets_beyond_the_plan_and_bullets_the_pages_need_get_their_own_notes(layout_three):
     """A draft with more bullets on page 2 and a page 1 that runs over: the extra ones on page 2 go to fit the plan for
     page 2 (it has room for them), the second job's to fit two pages, each named in its own note."""
     profile = career(5)
@@ -412,7 +416,7 @@ def test_bullets_beyond_the_plan_and_bullets_the_pages_need_get_their_own_notes(
     assert page_fit.refitted_notes([*fitted.notes, tick], [], restored=True) == fitted.notes  # only the tick's goes
 
 
-def test_when_page_two_overflows_the_oldest_jobs_give_first():
+def test_when_page_two_overflows_the_oldest_jobs_give_first(layout_three):
     profile = career(9, 3)
     style = page_fit.plan_style("Letter", 2, 9)
     _pages, plan = page_fit.plan_pages(profile, "Letter", TODAY)
@@ -624,7 +628,8 @@ def test_saved_runs_refit_after_a_tick_and_an_edit_as_before(client, case, style
 
 # ------------------------------------------------------------------ whole runs with the demo models
 def is_heading(text: str) -> bool:
-    return text in ("SUMMARY", "SKILLS", "EXPERIENCE", "CERTIFICATIONS", "EDUCATION")
+    return text in ("SUMMARY", "SKILLS", "EXPERIENCE", "CERTIFICATIONS", "EDUCATION", "PROFESSIONAL EXPERIENCE",
+                    "EDUCATION AND CERTIFICATIONS")
 
 
 @pytest.mark.parametrize("model", ["demo-concise", "demo-detailed"])
@@ -632,8 +637,8 @@ def is_heading(text: str) -> bool:
 @pytest.mark.parametrize("paper", ["Letter", "A4"])
 def test_whole_demo_runs(router, db, model, jobs, paper):
     """End to end with the demo models: 1-4 jobs on one full page, 5 or more on two with only the two most recent on
-    page 1 and page 2 at 3, 2 and 2 at most; every certification of the person's, before Education, with no rows to
-    tick; Education's graduation date alone on the right."""
+    page 1 and page 2 at 3, 2 and 2 at most; every certification of the person's, on the Certifications line under
+    the school, with no rows to tick; Education's graduation date alone on the right; Skills last (the new design)."""
     db.set_settings({"paper_size": paper})
     profile = career(jobs, 3)
     result = asyncio.run(run_tailor(router, db, profile=profile, profile_id=None, jd=SAMPLE_JD, model_id=model,
@@ -641,12 +646,15 @@ def test_whole_demo_runs(router, db, model, jobs, paper):
     assert result.status == "ok" and result.fits, result.error
     counts = counts_of(result.resume)
     style = result.style
-    assert style.paper == paper and style.layout == 3 and style.font_pt == LADDER[0][0]
+    assert style.paper == paper and style.layout == 4 and style.font_pt == styles(paper, 4)[0].font_pt
     if jobs >= 5:
         _pages, plan = page_fit.plan_pages(profile, paper, date.today())
         assert result.page_target == result.pages == 2 and style.break_before_job == 2
         assert pages_of_jobs(result.resume, style) == [1, 1] + [2] * (jobs - 2)
-        assert counts[0] > counts[1] >= 1 and counts[0] <= 8
+        assert counts[1] >= 1 and counts[0] <= 8
+        if model == "demo-concise":  # the new design's page 1 holds the demo-detailed draft's 14 or more bullets at
+            # the second job, which keep page 1 within its page: only a draft at its plan keeps the current job ahead
+            assert counts[0] > counts[1]
         assert all(1 <= n <= limit for n, limit in zip(counts[2:], plan[2:])), (counts, plan)
         if model == "demo-concise":  # it writes the counts it is given: page 2 exactly as planned
             assert counts[2:] == plan[2:], (counts, plan)
@@ -655,7 +663,7 @@ def test_whole_demo_runs(router, db, model, jobs, paper):
     lines = [text for _page, text in drawn(result.resume, style)]
     headings = [text for text in lines if is_heading(text)]
     assert result.resume.certifications == profile.certifications and result.certifications == []
-    assert headings[-2:] == ["CERTIFICATIONS", "EDUCATION"]
+    assert headings[-2:] == ["EDUCATION AND CERTIFICATIONS", "SKILLS"]
     assert "May 2015" in lines and "Aug 2011 – May 2015" not in lines
 
 

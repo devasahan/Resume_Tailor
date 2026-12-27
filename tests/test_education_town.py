@@ -369,10 +369,11 @@ def test_a_row_without_its_school_prints_no_empty_place(client):
     pdf = client.get(f"/api/runs/{run_id}/resume.pdf")
     lines = "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.content)).pages).splitlines()
     [printed] = [line for line in lines if "Computer Science" in line and "2016" in line]
-    assert printed.startswith("B.S. in Computer Science · Austin, TX ") and "· ·" not in printed
+    # the new design prints the school and the degree (the degree alone without a school), no town
+    assert printed.startswith("B.S. in Computer Science ") and "\u00b7 \u00b7" not in printed and ", ," not in printed
     word = Document(io.BytesIO(client.get(f"/api/runs/{run_id}/resume.docx").content))
     assert [p.text for p in word.paragraphs if "Computer Science" in p.text and "2016" in p.text] == [
-        "B.S. in Computer Science · Austin, TX\t2016"]  # only the graduation date since the two-page layout (v49)
+        "B.S. in Computer Science\t2016"]  # only the graduation date since the two-page layout (v49)
 
 
 def test_a_school_without_its_town_gets_a_warning():

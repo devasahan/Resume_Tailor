@@ -85,6 +85,7 @@ from .schemas import (
     LIST_MARK,
     MAX_BULLET_CHARS,
     MAX_CERTIFICATIONS,
+    MAX_JOB_ABOUT_CHARS,
     MAX_JOB_BULLETS,
     MAX_JOB_TITLE_CHARS,
     MAX_PROJECT_CHARS,
@@ -203,6 +204,9 @@ class JobList(BaseModel):
     titles: list[Annotated[str, Field(max_length=4 * MAX_JOB_TITLE_CHARS)]] = Field(max_length=100)
     bullets: list[Annotated[str, Field(max_length=4 * MAX_JOB_BULLETS * MAX_BULLET_CHARS)]] = Field(max_length=100)
     names: list[str] = Field(max_length=100)
+    # each employer's company line (Company.about), one text per employer; None (a page opened before the company
+    # line) keeps the saved ones
+    abouts: list[Annotated[str, Field(max_length=4 * MAX_JOB_ABOUT_CHARS)]] | None = Field(None, max_length=100)
 
 
 # What the upload readers store and the Profile page's Education box saves (the page checks the same): the schools an
@@ -556,8 +560,13 @@ def carry_jobs(profile: Profile, earlier: list[Profile], replaced: list[str] | N
     read_bullets: the same file), what the person typed in the Jobs box stays, both of them. Otherwise the new file's
     own win, and the earlier ones are kept only where it has none, the title and the bullets each on its own; an
     employer whose typed title or bullets the new file replaces is added to `replaced`. Returns the names of the
-    employers given any."""
+    employers given any. The company line (Company.about) is kept the way the title is (carry_about), without a note
+    of its own."""
     def take(company: Company, old: Company) -> bool:
+        carry_about(company, old)
+        return take_job(company, old)
+
+    def take_job(company: Company, old: Company) -> bool:
         if (company.job_title, company.bullets) == (old.read_title, old.read_bullets):  # the same read
             took = (old.job_title, old.bullets) != (company.job_title, company.bullets)
             company.job_title, company.bullets = old.job_title, list(old.bullets)
@@ -574,6 +583,20 @@ def carry_jobs(profile: Profile, earlier: list[Profile], replaced: list[str] | N
         return took
 
     return _carry(profile, earlier, take)
+
+
+def carry_about(company: Company, old: Company) -> bool:
+    """A job's company line (Company.about) on a new upload, as carry_jobs keeps a title: where the new file reads it
+    as the earlier upload did (Company.read_about), the one typed in the Jobs box stays; else the new file's own wins,
+    and the earlier one is kept only where the new file has none. True when the earlier one was taken."""
+    if old.read_about and company.about == old.read_about:  # the same read: what was typed (or cleared) stays
+        took = old.about != company.about
+        company.about = old.about
+        return took
+    if not company.about and old.about:
+        company.about = old.about
+        return True
+    return False
 
 
 def _school_name(name: str) -> str:
@@ -1476,6 +1499,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             raise PlainError(422, f"Could not find {missing} in {filename}, so it was not saved.{tip}")
         for company in profile.companies:  # what the file reads, before the Jobs box of an earlier upload
             company.read_title, company.read_bullets = company.job_title, list(company.bullets)
+            company.read_about = company.about
         notes += bullet_cut_notes(profile)  # what did not fit
         earlier = [entry["profile"] for entry in db.list_profiles(user_id=user.id)]
         kept = carry_project_notes(profile, earlier)
@@ -1587,11 +1611,15 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
 
     @app.put("/api/resumes/{profile_id}/jobs")
     def api_resume_jobs(profile_id: int, body: JobList, user: Annotated[auth.User, Depends(current_user)]):
-        """Each job's title and bullets, as the Profile page's Jobs box shows them (a bullet per line; "" clears).
-        The upload reads them from the file; Plan B keeps the titles and builds the bullets from these."""
-        if not body.names or not len(body.titles) == len(body.bullets) == len(body.names):
+        """Each job's title, company line and bullets, as the Profile page's Jobs box shows them (a bullet per line; ""
+        clears). The upload reads them from the file; Plan B keeps the titles and builds the bullets from these, and
+        every new resume prints the company line after the company's name. A page that sends no company lines (opened
+        before them) keeps the saved ones."""
+        if not body.names or not len(body.titles) == len(body.bullets) == len(body.names) or (
+                body.abouts is not None and len(body.abouts) != len(body.names)):
             raise PlainError(422, "The jobs list is incomplete. Reload this page.")
         titles = [" ".join(title.split()) for title in body.titles]
+        abouts = None if body.abouts is None else [" ".join(about.split()) for about in body.abouts]
         bullets = [[" ".join(LIST_MARK.sub("", line.strip()).split()) for line in text.splitlines()]
                    for text in body.bullets]
         bullets = [[line for line in lines if line] for lines in bullets]
@@ -1600,6 +1628,10 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             if len(title) > MAX_JOB_TITLE_CHARS:
                 raise PlainError(422, f"{name}: the title has {len(title)} characters. A title can have up to "
                                       f"{MAX_JOB_TITLE_CHARS}.")
+            about = abouts[index] if abouts is not None else ""
+            if len(about) > MAX_JOB_ABOUT_CHARS:
+                raise PlainError(422, f"{name}: the company line has {len(about)} characters. A company line can have "
+                                      f"up to {MAX_JOB_ABOUT_CHARS}.")
             if len(lines) > MAX_JOB_BULLETS:
                 raise PlainError(422, f"{name}: {len(lines)} bullets. A job can have up to {MAX_JOB_BULLETS}.")
             longest = max((len(line) for line in lines), default=0)
@@ -1611,8 +1643,10 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             names = [c.name for c in profile.companies]
             if names != body.names or len(titles) != len(names) or len(bullets) != len(names):
                 raise StaleList
-            for company, title, lines in zip(profile.companies, titles, bullets):
+            for index, (company, title, lines) in enumerate(zip(profile.companies, titles, bullets)):
                 company.job_title, company.bullets = title, lines
+                if abouts is not None:
+                    company.about = abouts[index]
 
         try:
             changed = db.change_profile(profile_id, user_id=user.id, change=replace)

@@ -162,17 +162,18 @@ def test_new_resumes_print_the_saved_phone_and_saved_runs_keep_theirs(client):
     assert before.status_code == 200, before.text
     old_run = before.json()["run_id"]
     old_pdf = client.get(f"/api/runs/{old_run}/resume.pdf").content
-    assert contact_text(old_pdf) == f"{TOWN} · {EMAIL}"
+    assert contact_text(old_pdf) == f"{TOWN} \u2022 {EMAIL}"  # the new design joins them with bullets
     assert put(client, entry, phone=PHONE).status_code == 200
     after = tailor_request(client, profile_id=entry["id"], cover_letter=True, company_name="Fabrikam")
     assert after.status_code == 200, after.text
     run = after.json()["run_id"]
-    assert contact_text(client.get(f"/api/runs/{run}/resume.pdf").content) == f"{TOWN} · {PHONE} · {EMAIL}"
-    for name in ("resume", "cover"):
-        assert word_contact(client.get(f"/api/runs/{run}/{name}.docx").content) == f"{TOWN} · {PHONE} · {EMAIL}"
+    dot = " \u2022 "  # the resume's contact line in the new design; the cover letter keeps its middle dots
+    assert contact_text(client.get(f"/api/runs/{run}/resume.pdf").content) == f"{TOWN}{dot}{PHONE}{dot}{EMAIL}"
+    assert word_contact(client.get(f"/api/runs/{run}/resume.docx").content) == f"{TOWN}{dot}{PHONE}{dot}{EMAIL}"
+    assert word_contact(client.get(f"/api/runs/{run}/cover.docx").content) == f"{TOWN} \u00b7 {PHONE} \u00b7 {EMAIL}"
     # the run made before the save prints what it did
     assert client.get(f"/api/runs/{old_run}/resume.pdf").content == old_pdf
-    assert word_contact(client.get(f"/api/runs/{old_run}/resume.docx").content) == f"{TOWN} · {EMAIL}"
+    assert word_contact(client.get(f"/api/runs/{old_run}/resume.docx").content) == f"{TOWN}{dot}{EMAIL}"
 
 
 # ------------------------------------------------------------------ a resume uploaded again

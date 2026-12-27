@@ -40,6 +40,11 @@ from app.schemas import (
 from .conftest import SAMPLE_JD
 from .test_checks_v38 import Rewrites
 
+# These tests lay new runs out in layout 3 (the layout_three fixture): their texts and careers were written to fill, or
+# overflow, the lines and pages of that design. The rules they check are the same in the new design (layout 4), whose
+# own measures are checked in tests/test_new_design.py.
+pytestmark = pytest.mark.usefixtures("layout_three")
+
 TODAY = date(2026, 12, 13)
 PRONOUNS = re.compile(r"\b(?:I|me|my|mine|we|us|our|you|your)\b", re.IGNORECASE)
 # the invented career of the demo runs, most recent first: (employer, start, end, own title, own bullets)

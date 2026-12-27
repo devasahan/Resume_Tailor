@@ -518,7 +518,9 @@ def test_the_upload_adds_each_line_with_its_link_save_keeps_it_and_a_new_resume_
     run = tailor(client, profile_id=resume_id).json()
     assert [(c["name"], c["url"]) for c in run["resume"]["certifications"]][:2] == [(CKAD, B1), (CSM, B2)]
     pdf = client.get(f"/api/runs/{run['run_id']}/resume.pdf").content
-    assert [(text, uri) for text, uri, *_edges in verify_links(pdf)][:2] == [("Credential", B1), ("Credential", B2)]
+    # the new design: a link over each name on the Certifications line
+    linked = [("".join(text.split()), uri) for text, uri, *_edges in verify_links(pdf)][:2]
+    assert linked == [("".join(CKAD.split()), B1), ("".join(CSM.split()), B2)]
 
 
 def test_a_pdf_upload_through_the_app_adds_each_line_with_its_link(client):

@@ -341,11 +341,12 @@ def test_a_demo_run_prints_only_the_persons_own(router, db, certified):
     assert result.status == "ok" and result.certifications == []  # no rows to tick: every one of theirs is printed
     assert result.resume.certifications == [AWS, CSM] and result.resume.profile == certified
     text = text_of(render_resume_pdf(result.resume, result.style)[0])
-    # before Education since the two-page layout (prompt v49)
-    assert text.index("CERTIFICATIONS") < text.index("Scrum Alliance") < text.index("EDUCATION")
+    # the new design: every name on the Certifications line under the school, no issuers and no dates
+    assert text.index("EDUCATION AND CERTIFICATIONS") < text.index("Certifications:") < text.index(CSM.name)
+    assert "Scrum Alliance" not in text
     assert "Databricks" not in text and "Azure Solutions Architect" not in text
     words = [p.text.strip() for p in Document(io.BytesIO(resume_docx(result.resume, result.style))).paragraphs]
-    assert words[words.index("CERTIFICATIONS") + 1] == f"{AWS.name} \u00b7 Amazon Web Services"  # no dates
+    assert f"Certifications: {AWS.name}, {CSM.name}" in words
 
 
 def test_no_certification_no_section(router, db, profile):
@@ -504,7 +505,7 @@ def test_a_tick_keeps_a_cover_letter_written_meanwhile_and_says_when_bullets_wen
                                  "certification to bring them back.") and ticked["message_kind"] == "warn"
 
 
-def test_unticking_brings_back_the_bullets_a_tick_removed(client, monkeypatch):
+def test_unticking_brings_back_the_bullets_a_tick_removed(client, monkeypatch, layout_three):
     from app import main
 
     resume_id = upload(client)["id"]

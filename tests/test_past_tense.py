@@ -223,7 +223,7 @@ NEW_CURRENT = [  # a v46 run's, in the past tense, with one bullet the app left 
 
 @pytest.mark.parametrize("version,current,named", [("v45", SAVED_CURRENT, LEFT_IN_THE_PAST),
                                                    ("v46", NEW_CURRENT, LEFT_IN_THE_PRESENT)])
-def test_a_run_is_checked_by_its_own_rule_after_an_edit_and_a_tick(client, version, current, named):
+def test_a_run_is_checked_by_its_own_rule_after_an_edit_and_a_tick(client, version, current, named, layout_three):
     """The admin's edit and a certification tick (a run made before layout 3) check the run again (run_checks): its
     text stays as it was, and so do its notes, by the rule of the prompt it was made with."""
     db = client.app.state.db

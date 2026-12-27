@@ -178,17 +178,18 @@ function resumeNote() {
 
 // The tick boxes (every account's): one for each link the chosen resume has saved (Profile page), as the files print
 // it. Only ticked links are printed on the resume and its cover letter; the choice goes with the request (chosenLinks),
-// so to change it after tailoring, tailor again. The boxes remember the last choice in this browser, per account: a
-// link unticked stays unticked for its address, so a link newly saved starts ticked, as every link does the first time.
+// so to change it after tailoring, tailor again. Every box starts unticked (the owner's choice since the new design):
+// a page nobody touches sends no link. The boxes remember the last choice in this browser, per account: a link ticked
+// stays ticked for its address, so a link newly saved starts unticked, as every link does the first time.
 // One saved in another tab while this page is open gets its box before a new resume is made (linksStillShown).
 const LINKS = [['linkedin', 'LinkedIn'], ['github', 'GitHub'], ['website', 'Website']];
-const MAX_UNTICKED = 30;  // addresses remembered as unticked, the newest first
+const MAX_TICKED = 30;  // addresses remembered as ticked, the newest first
 // The address as the files print it (app/render/pdf.py display_url): 'linkedin.com/in/taylorquinn'
 const shownLink = value => value.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
 const linkKey = (kind, value) => `${kind} ${shownLink(value).toLowerCase()}`;
-function untickedLinks() {
+function tickedLinks() {
   try {
-    const keys = JSON.parse(recallValue('untickedLinks') || '[]');
+    const keys = JSON.parse(recallValue('tickedLinks') || '[]');
     return Array.isArray(keys) ? keys.filter(key => typeof key === 'string') : [];
   } catch (err) { return []; }
 }
@@ -196,11 +197,11 @@ function untickedLinks() {
 function showLinks(kept = new Map()) {
   const r = resumes.find(x => x.id === chosenId());
   const contact = (r && r.profile.contact) || {};
-  const off = new Set(untickedLinks());
+  const on = new Set(tickedLinks());
   const rows = LINKS.filter(([kind]) => (contact[kind] || '').trim()).map(([kind, name]) => {
     const key = linkKey(kind, contact[kind]);
     const box = el('input', { type: 'checkbox', id: `link-${kind}`, 'data-link': kind, 'data-key': key,
-      checked: kept.get(key) ?? !off.has(key), disabled: working });
+      checked: kept.get(key) ?? on.has(key), disabled: working });
     box.addEventListener('change', rememberLinks);
     const named = el('span', { class: 'link-kind', text: name });
     const shown = el('span', { class: 'link-value', text: shownLink(contact[kind]) });
@@ -209,12 +210,12 @@ function showLinks(kept = new Map()) {
   $('#links').classList.toggle('hidden', !rows.length);
   $('#link-rows').replaceChildren(...rows);
 }
-function rememberLinks() {  // the boxes unticked now, then the others remembered before (another resume's)
+function rememberLinks() {  // the boxes ticked now, then the others remembered before (another resume's)
   const boxes = $$('#link-rows input');
   const shown = new Set(boxes.map(box => box.dataset.key));
-  const off = boxes.filter(box => !box.checked).map(box => box.dataset.key);
-  rememberValue('untickedLinks', JSON.stringify([...off, ...untickedLinks().filter(key => !shown.has(key))]
-    .slice(0, MAX_UNTICKED)));
+  const on = boxes.filter(box => box.checked).map(box => box.dataset.key);
+  rememberValue('tickedLinks', JSON.stringify([...on, ...tickedLinks().filter(key => !shown.has(key))]
+    .slice(0, MAX_TICKED)));
 }
 // The links the next resume prints, as the request names them ('linkedin', 'github', 'website'): the ticked ones, or
 // null when there are no boxes (a resume with no saved link): then every saved link is printed
@@ -233,7 +234,7 @@ function savedLinks(id) {
 // Just before a new resume is made (a letter for the resume already made keeps that resume's links): the chosen
 // resume's links as saved now. The server prints only the links the request names, so one saved in another tab since
 // this page read them ('github.com/taylorquinn' on the Profile page) had no box and would be left off unseen. When
-// they changed, the boxes are drawn again (a newly saved link ticked, the others as they are on screen) for the
+// they changed, the boxes are drawn again (a newly saved link unticked, the others as they are on screen) for the
 // person to check: false then, and when they could not be read (the message says why). The buttons wait while they
 // are read, so a double click makes one resume. A resume deleted meanwhile: true, and the server says so.
 const LINKS_CHANGED = 'Your links changed in another tab. Check the Your links boxes, then press the button again.';
@@ -310,7 +311,8 @@ function keepShown(view) {
 // and a press of either makes the resume again from the boxes. Before every account had the link boxes, the page
 // kept no links (null) for the runs of every account but the admin: such a run printed every link its resume had
 // saved, so its entry (one without `linkBoxes`) is taken as made with the links that resume has saved now, and the
-// letter is still for the resume on screen while all of them are ticked. A run that is gone or failed, or that this
+// letter is still for the resume on screen while all of them are ticked (the boxes start unticked, so a press of either
+// makes the resume again unless the person ticks them). A run that is gone or failed, or that this
 // account may not read, drops the address; with no answer from the server it stays, for a reload to try again.
 async function restoreShown() {
   const id = Number(new URLSearchParams(location.search).get('run'));

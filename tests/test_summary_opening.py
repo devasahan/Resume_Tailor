@@ -951,7 +951,7 @@ FIVE_LINES = ("Senior Data Engineer with 10+ years of experience building ETL pi
               "failures across AWS, Snowflake and Docker systems for the finance and claims teams.")
 
 
-def test_the_rewrite_line_asks_for_what_the_candidate_builds(router, db, registry):
+def test_the_rewrite_line_asks_for_what_the_candidate_builds(router, db, registry, layout_three):
     """A summary over its 4 lines is asked back in 3 sentences whose first gives the role with its years and what the
     candidate builds, and an industry only when it is the job's own or the post asks for it (prompt v54)."""
     def five_lines(sections):
@@ -974,7 +974,7 @@ def test_the_rewrite_line_asks_for_what_the_candidate_builds(router, db, registr
     assert "what the candidate builds and the industries" not in client.fix_round()
 
 
-def test_the_admins_note_stays_so_saved_runs_keep_theirs():
+def test_the_admins_note_stays_so_saved_runs_keep_theirs(layout_three):
     resume, _analysis, _post = post_resume("backend", FIVE_LINES)
     notes = {version: [w for w in tailor.reviewer_warnings(resume, prompt_version=version)
                        if w.startswith("The summary takes")] for version in (None, "v53", "v52")}

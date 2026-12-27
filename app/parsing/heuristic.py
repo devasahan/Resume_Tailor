@@ -591,8 +591,9 @@ def _section_layout(lines: list[str]) -> _Layout:
             vote = _plain_order(above[0], above[1]) if len(above) > 1 else 0
             dots, own = dots + vote, own + vote
             continue
-        kept, location, mode = _job_parts(dates[0]) if dates and dates[0] else ([], "", "")
-        dotted_line = bool(dates and _DOT.search(dates[0]))
+        text = _about_split(dates[0], under)[0] if dates and dates[0] else ""  # without a company line
+        kept, location, mode = _job_parts(text) if text else ([], "", "")
+        dotted_line = bool(text and _DOT.search(text))
         if dotted_line:
             dotted = True
             dots += _plain_order(kept[0], kept[1]) if len(kept) > 1 else 0
@@ -632,12 +633,12 @@ def _title_under(line: str | None, stacks: int, after: str | None = None) -> tup
     part, place, mode = parts[0].strip(" ,"), "", ""
     if len(parts) > 1:  # 'Senior Data Engineer | Austin, TX | Remote'
         _kept, place, mode = _job_parts(line)
+    found = MODE_RE.search(part)
+    if found and MODE_RE.sub("", part).strip(" ,()-"):  # 'Data Engineer (Remote)', 'Data Engineer, Austin, TX (Remote)'
+        mode, part = mode or _normalize_mode(found.group(1)), _MODE_WORD.sub("", part).strip(" ,-()")
     town = _TITLE_AND_TOWN.fullmatch(part)
     if town and LOCATION_RE.fullmatch(town.group("town").strip()):
         part, place = town.group("title").strip(), place or town.group("town").strip()
-    found = MODE_RE.search(part)
-    if found and MODE_RE.sub("", part).strip(" ,()-"):  # 'Data Engineer (Remote)'
-        mode, part = mode or _normalize_mode(found.group(1)), _MODE_WORD.sub("", part).strip(" ,-()")
     if (not part or part.endswith(".") or not _capitalized(part) or LOCATION_RE.fullmatch(part)
             or MODE_RE.fullmatch(part) or COMPANY_MARK_RE.search(part)):
         return "", "", ""
@@ -645,6 +646,31 @@ def _title_under(line: str | None, stacks: int, after: str | None = None) -> tup
     if _reads_as_title(part) or (stacks < 0 and _reads_as_name(part)) or over_bullet:
         return part, place, mode
     return "", "", ""
+
+
+# A company's name, then a '|' or a spaced dash, then the rest of its line ('Northwind Labs | Patient intake software
+# and 300 clinics', 'Bluefin Commerce - Online checkout'): the name holds no separator of its own (a bar, a bullet, a
+# middle dot, an em or en dash)
+_ABOUT_SPLIT = re.compile(r"(?P<name>[^|\u2022\u00b7\u2014\u2013]+?)(?:\s*\|\s*|\s+[\u2014\u2013-]\s+)(?P<about>\S.*)")
+
+
+def _about_split(text: str, under: str | None) -> tuple[str, str]:
+    """(the job line's text without its company line, the company line) for a company's name followed by a short line
+    about the company after a '|' or a spaced dash, as the owner's own resume writes it ('Northwind Labs | Patient
+    intake software, 300 clinics'), when the line under it is the job's title ('Senior Data Engineer, Austin, TX
+    (Remote)'). The company line is kept exactly as written. (text, "") for any other line: a part after the name
+    that reads as a title, a place or a work mode ('Northwind Labs | Data Engineer', 'Contoso - Remote'), a name that
+    reads as a title, or no title under it."""
+    found = _ABOUT_SPLIT.fullmatch(text.strip())
+    if not found:
+        return text, ""
+    name, about = found.group("name").strip(" ,"), found.group("about").strip()
+    parts = [part.strip(" ,()") for part in SEPARATOR_RE.split(about) if part.strip(" ,()")]
+    if (not parts or _reads_as_title(name) or MODE_RE.search(name) or MODE_RE.search(about)
+            or any(_reads_as_title(part) or LOCATION_RE.fullmatch(part) for part in parts)
+            or not _title_under(under, -1)[0]):
+        return text, ""
+    return name, about
 
 
 def _parse_company_line(line: str, previous: str | None, below: list[str], company_above: bool,
@@ -668,10 +694,11 @@ def _parse_company_line(line: str, previous: str | None, below: list[str], compa
     own_line = not remainder and bool(previous)
     if own_line:  # the date sits on its own line under the company name
         remainder, previous = previous.strip(" ,|-–—•·"), None
+    following = below[0] if below else None
+    remainder, about = _about_split(remainder, following)
     kept, location, mode = _job_parts(remainder)
     if not kept:
         return _JobLine(None)
-    following = below[0] if below else None
     dotted = bool(_DOT.search(remainder))
     if dotted and len(kept) == 1 and location:
         under = _rest_of_job_line(following, need_company=False)
@@ -691,7 +718,7 @@ def _parse_company_line(line: str, previous: str | None, below: list[str], compa
     else:
         title_first = _reads_as_title(kept[0])
         at = 1 if title_first and len(kept) > 1 and not _reads_as_title(kept[1]) else 0
-    company = Company(name=kept[at], start=start, end=end, mode=mode, location=location)
+    company = Company(name=kept[at], about=about, start=start, end=end, mode=mode, location=location)
     if len(kept) > 1:
         company.job_title = kept[1 - at]  # the other of the first two parts
         rest = _rest_of_job_line(following, need_company=False) if title_first else None

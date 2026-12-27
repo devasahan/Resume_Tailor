@@ -431,7 +431,8 @@ def test_a_letter_note_quotes_the_busy_answer_it_waited_out(router, registry, db
     assert letters == [(MAIN, "failed"), (BACKUP, "failed")]
 
 
-def test_a_shorter_draft_that_stays_busy_keeps_the_trimmed_draft(router, registry, db, profile, monkeypatch):
+def test_a_shorter_draft_that_stays_busy_keeps_the_trimmed_draft(router, registry, db, profile, monkeypatch,
+        layout_three):
     """No time limit, a first draft longer than its plan (bullets are removed to fit one page), and the shorter draft
     answered "busy" in every round: the trimmed first draft is kept, and the note says why."""
     monkeypatch.setattr(tailor, "plan_pages", lambda *args, **kwargs: (1, [8] * len(profile.companies)))

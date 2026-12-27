@@ -1668,11 +1668,11 @@ MIN_WEAK_OPENERS_FOR_RETRY = 2
 
 def text_lines(resume: Resume, paper: str = "Letter", style: FitStyle | None = None) -> tuple[int, list[list[int]]]:
     """(the summary's lines, each job's bullets' lines) at the design's own sizes, or at `style` (a saved run's own)."""
-    from ..render.pdf import Run, resume_sheet
+    from ..render.pdf import resume_sheet
 
     sheet = resume_sheet(resume, style or design_style(paper))
     line = sheet.size * sheet.line
-    summary = len(sheet.wrap([Run(resume.summary)], sheet.width, sheet.size))
+    summary = len(sheet.wrap([sheet.text_run(resume.summary)], sheet.width, sheet.size))
     return summary, [[round(sheet.bullet_height(bullet) / line) for bullet in exp.bullets]
                      for exp in resume.experience]
 
@@ -1728,14 +1728,15 @@ class Ending:
 
 
 def _ending(wrapped: list, text: str, width: float, size: float, company_index: int | None = None,
-            index: int | None = None) -> Ending:
-    """One text's Ending from its lines as the renderer wraps it at `width` and `size` (`wrapped`)."""
+            index: int | None = None, weight: str = "") -> Ending:
+    """One text's Ending from its lines as the renderer wraps it at `width` and `size` (`wrapped`), its words measured
+    in the body text's `weight` (the sheet's: EB Garamond since layout 4; Inter's regular when not given)."""
     from ..render.pdf import REGULAR, text_width
 
     lines = tuple("".join(piece.text for piece in line) for line in wrapped) or ("",)
     last = sum(piece.width for piece in wrapped[-1]) if wrapped else 0.0
     words = len(text.split())
-    average = text_width(text, REGULAR, size) / words if words else 0.0  # a word and its space
+    average = text_width(text, weight or REGULAR, size) / words if words else 0.0  # a word and its space
     add = max(0, math.ceil((FILL_AIM * width - last) / average)) if average else 0
     cut = max(math.ceil(last / average), len(lines[-1].split())) if average and len(lines) > 1 else 0
     return Ending(company_index, index, lines, last / width if width > 0 else 1.0, add, cut)
@@ -1745,12 +1746,13 @@ def text_endings(resume: Resume, paper: str = "Letter", style: FitStyle | None =
     """How the summary, then each bullet in order, ends as the PDF prints it (Ending), at the design's own sizes for
     `paper`, or at `style` (a saved run's own): the same sheet, wrap, widths and runs as text_lines and the renderer
     (resume_sheet and Sheet.wrap: the summary across the text's width, a bullet from its hanging indent)."""
-    from ..render.pdf import Run, resume_sheet
+    from ..render.pdf import resume_sheet
 
     sheet = resume_sheet(resume, style or design_style(paper))
 
     def ending(text: str, width: float, company_index: int | None = None, index: int | None = None) -> Ending:
-        return _ending(sheet.wrap([Run(text)], width, sheet.size), text, width, sheet.size, company_index, index)
+        return _ending(sheet.wrap([sheet.text_run(text)], width, sheet.size), text, width, sheet.size, company_index,
+                       index, sheet.body_weight)
 
     endings = [ending(resume.summary, sheet.width)]
     for exp in resume.experience:
@@ -1760,12 +1762,13 @@ def text_endings(resume: Resume, paper: str = "Letter", style: FitStyle | None =
 
 
 @lru_cache(maxsize=8)
-def _widths(paper: str) -> tuple[float, float, float]:
-    """(a bullet's width, the summary's width, the size) at the design's own sizes for `paper`."""
+def _widths(paper: str) -> tuple[float, float, float, str]:
+    """(a bullet's width, the summary's width, the size, the body text's weight) at the design's own sizes for
+    `paper`."""
     from ..render.pdf import _resume_page
 
     sheet = _resume_page(design_style(paper))
-    return sheet.width - sheet.text_x, sheet.width, sheet.size
+    return sheet.width - sheet.text_x, sheet.width, sheet.size, sheet.body_weight
 
 
 def text_ending(text: str, paper: str = "Letter", bullet: bool = True) -> Ending:
@@ -1774,9 +1777,9 @@ def text_ending(text: str, paper: str = "Letter", bullet: bool = True) -> Ending
     resume out: the demo model measures what it writes with it."""
     from ..render.pdf import Run, wrap_runs
 
-    bullet_width, summary_width, size = _widths(paper)
+    bullet_width, summary_width, size, weight = _widths(paper)
     width = bullet_width if bullet else summary_width
-    return _ending(wrap_runs([Run(text)], width, size), text, width, size)
+    return _ending(wrap_runs([Run(text, weight=weight)], width, size), text, width, size, weight=weight)
 
 
 def short_endings(resume: Resume, paper: str = "Letter", style: FitStyle | None = None) -> list[Ending]:
@@ -1798,10 +1801,10 @@ def line_chars(paper: str = "Letter", style: FitStyle | None = None) -> tuple[in
     (or `style`): the characters of a full line, with the space it breaks at, as the renderer wraps LINE_SAMPLE said 6
     times over (the average of its full lines). A line breaks between words, so it holds a little less than its width
     over the average character's."""
-    from ..render.pdf import Run, _resume_page, wrap_runs
+    from ..render.pdf import _resume_page, wrap_runs
 
     sheet = _resume_page(style or design_style(paper))
-    sample = [Run(" ".join([LINE_SAMPLE] * 6))]
+    sample = [sheet.text_run(" ".join([LINE_SAMPLE] * 6))]
 
     def held(width: float) -> int:
         full = wrap_runs(sample, width, sheet.size)[:-1]  # the last line is not full

@@ -10,7 +10,12 @@ later in the career, the summary gives the years in it from the "Years since" li
 narrower area (LLM agents) started later; "now" then introduces that narrower area. (c) "So many gaps at the end of the
 sentence": every bullet fills one full line or two full lines, and the summary's last line is nearly full. The app
 measures each text as the PDF prints it, and the rewrite pass names each one that ends short, with how many words to
-add or cut. Runs made before keep their own rules. Every person, employer, post and figure here is invented."""
+add or cut. Runs made before keep their own rules. Every person, employer, post and figure here is invented.
+
+The texts here were written to fill (or not) the lines of layout 3, the design before Item 18: these tests lay new runs
+out in it (the layout_three fixture), as the measures and the rewrite pass's rules are the same in every design. The new
+design's line targets are checked below (test_the_line_targets_come_from_the_lines_the_renderer_wraps) and in
+tests/test_new_design.py. The prompt's own example bullets (prompt v56, unchanged) were written for layout 3 too."""
 import asyncio
 import io
 import math
@@ -57,6 +62,7 @@ from .test_first_try import (  # noqa: F401 (the short_limit fixture)
 from .test_job_match import HEALTH_POST, run, taylor
 
 PAPERS = ("Letter", "A4")
+pytestmark = pytest.mark.usefixtures("layout_three")
 
 # ------------------------------------------------------------------ hand-built texts, measured on both papers
 # a bullet that ends its second line short (about a third of the line), one that fills both lines, a short one-line
@@ -569,17 +575,19 @@ def targets(paper: str) -> dict[str, str]:
 def test_the_line_targets_come_from_the_lines_the_renderer_wraps():
     """A line breaks between words, so it holds a little less than its width over the average letter: a line holds the
     characters of a full line, with the space it breaks at, as the renderer wraps LINE_SAMPLE (its full lines'
-    average), and each range ends at LINE_TOP of a line."""
-    letter, a4 = rules.line_chars("Letter"), rules.line_chars("A4")
-    assert 90 <= letter[0] <= 115 and 90 <= letter[1] <= 120
+    average), and each range ends at LINE_TOP of a line. In the new design (layout 4, every new run): EB Garamond at
+    10.5 pt holds 118 characters on a bullet's line and 122 on the summary's on Letter (layout 3 held 94 and 99)."""
+    new = {paper: styles(paper, 4)[0] for paper in PAPERS}
+    letter, a4 = rules.line_chars("Letter", new["Letter"]), rules.line_chars("A4", new["A4"])
+    assert letter == (118, 122) and a4 == (114, 118)
     assert a4[0] < letter[0] and a4[1] < letter[1]  # A4 is narrower
     assert letter[0] < letter[1]  # a bullet's text starts after its marker
     assert rules.LINE_TOP == 0.93
-    sheet = pdf_module._resume_page(design_style("Letter"))
-    average = text_width(rules.LINE_SAMPLE, REGULAR, sheet.size) / len(rules.LINE_SAMPLE)
+    sheet = pdf_module._resume_page(new["Letter"])
+    average = text_width(rules.LINE_SAMPLE, sheet.body_weight, sheet.size) / len(rules.LINE_SAMPLE)
     for width, chars in ((sheet.width - sheet.text_x, letter[0]), (sheet.width, letter[1])):
         full = ["".join(piece.text for piece in line)
-                for line in wrap_runs([Run(" ".join([rules.LINE_SAMPLE] * 6))], width, sheet.size)][:-1]
+                for line in wrap_runs([sheet.text_run(" ".join([rules.LINE_SAMPLE] * 6))], width, sheet.size)][:-1]
         assert chars == round(sum(len(line) + 1 for line in full) / len(full))
         assert chars < width / average
 

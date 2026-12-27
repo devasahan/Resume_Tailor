@@ -30,13 +30,15 @@ and two pages for a career of 5 or more jobs (the owner's layout since prompt v4
      the bullets removed that its smallest steps need for two pages; when page 2 of a two-page run cannot hold a very
      long career's older jobs even then, the same without the page break, rather than a third page
 
-A whole job always stays on one page (FitStyle.layout 1, 2 and 3: its title line and all its bullets), so two pages
+A whole job always stays on one page (FitStyle.layout 1 to 4: its title line and all its bullets), so two pages
 never split a job. Since the two-page layout (FitStyle.layout 2) a resume prints its Certifications before Education
 and only the graduation date on an education row, and a two-page one of 5 or more jobs starts page 2 at its third job
 (FitStyle.break_before_job). Since layout 3 (every new run, Item 17) the Certifications section holds every
 certification the person saved that has not expired, each one line as printed (two when its name and issuer wrap
 beside 'Credential'): the plan keeps room for every one, so a one-page resume with many of them gets fewer bullets, and
-none is ever dropped to fit (layout 2 printed at most 3). Every fit here takes the run's own style, so runs saved before
+none is ever dropped to fit (layout 2 printed at most 3). Since layout 4 (every new run, Item 18) the resume is drawn
+in the owner's own design (app/render/pdf.py classic_sheet): every plan and fit here measures that design, with its
+own size ladder (fit.CLASSIC_LADDER). Every fit here takes the run's own style, so runs saved before
 keep their own layout: layouts 1 and 2 are fitted, refitted and checked as before, and layout 0 keeps the old fitting
 (fit.py). They look exactly as they did.
 """
@@ -71,9 +73,9 @@ from .facts import (
 )
 from .fit import LADDER, render_smallest, styles, try_styles
 
-# Every saved certification printed (Item 17): the two-page layout (prompt v49) with every certification the person
-# saved that has not expired, see FitStyle.layout. What every new run is laid out in
-LAYOUT = 3
+# The owner's own design (Item 18): layout 3 (every saved certification that has not expired printed, Item 17) drawn in
+# the owner's one-page look, see FitStyle.layout. What every new run is laid out in
+LAYOUT = 4
 ONE_PAGE, TWO_PAGES = 1, 2
 # The two-page layout (a career of TWO_PAGE_JOBS or more): page 1 holds only the two most recent jobs, the current one
 # at most 8 bullets and the second at most 6 (RECENCY_CAPS); page 2 exactly 3 for the third job and 2 for every older

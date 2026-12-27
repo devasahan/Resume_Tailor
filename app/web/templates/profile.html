@@ -327,9 +327,11 @@ async function readCertificates(id, files) {
   }
 }
 
-// Each job's title and bullets, as the upload read them: a title box and the bullets (one per line) per employer. The
-// person fixes or types them here. Plan B keeps the titles and builds each job's bullets from these.
+// Each job's title, company line and bullets, as the upload read them: a title box, a company line box and the bullets
+// (one per line) per employer. The person fixes or types them here. Plan B keeps the titles and builds each job's
+// bullets from these; every new resume prints the company line after the company's name, exactly as typed.
 const MAX_JOB_TITLE = 80, MAX_JOB_BULLETS = 12, MAX_JOB_BULLET = 400;  // as app/schemas.py; checked on Save
+const MAX_JOB_ABOUT = 120;  // a company line's characters, as app/schemas.py MAX_JOB_ABOUT_CHARS
 // a bullet's own mark goes, as the server takes it off (LIST_MARK in app/schemas.py), before it is counted and measured
 const LIST_MARK = /^(?:[•·▪◦‣●○■□◆◇♦❖➢➤►▸✓✔\uf0b7\uf0a7]+|[-–—*>]+(?=\s))\s*/;
 const bulletLines = text => text.split('\n').map(line => line.trim().replace(LIST_MARK, '').replace(/\s+/g, ' ').trim())
@@ -341,11 +343,14 @@ function jobsBox(r) {
   const rows = jobs.map(job => {
     const title = el('input', { type: 'text', placeholder: 'Job title, as on your resume',
       'aria-label': `Job title at ${job.name}` });
+    const about = el('input', { type: 'text', placeholder: 'Company line, printed after the name (optional)',
+      'aria-label': `Company line for ${job.name}` });
+    about.value = about.dataset.saved = job.about || '';
     const area = el('textarea', { rows: 4, 'aria-label': `Bullets at ${job.name}`,
       placeholder: 'One bullet per line' });
     title.value = title.dataset.saved = job.job_title || '';
     area.value = area.dataset.saved = (job.bullets || []).join('\n');
-    return { title, area };
+    return { title, about, area };
   });
   const summary = el('summary');
   const label = () => {
@@ -358,9 +363,11 @@ function jobsBox(r) {
   save.addEventListener('click', async () => {
     const problems = jobs.flatMap((job, i) => {
       const title = rows[i].title.value.trim().replace(/\s+/g, ' '), lines = bulletLines(rows[i].area.value);
+      const about = rows[i].about.value.trim().replace(/\s+/g, ' ');
       const longest = Math.max(0, ...lines.map(line => line.length));
       return [
         title.length > MAX_JOB_TITLE ? `the title has ${title.length} characters (up to ${MAX_JOB_TITLE}).` : '',
+        about.length > MAX_JOB_ABOUT ? `the company line has ${about.length} characters (up to ${MAX_JOB_ABOUT}).` : '',
         lines.length > MAX_JOB_BULLETS ? `${lines.length} bullets (up to ${MAX_JOB_BULLETS}).` : '',
         longest > MAX_JOB_BULLET ? `a bullet has ${longest} characters (up to ${MAX_JOB_BULLET}).` : '',
       ].filter(Boolean).map(problem => `${job.name}: ${problem}`);
@@ -372,13 +379,15 @@ function jobsBox(r) {
     save.disabled = true;
     status.textContent = 'Saving…';
     try {
-      const body = { titles: rows.map(row => row.title.value.trim()), bullets: rows.map(row => row.area.value), names };
+      const body = { titles: rows.map(row => row.title.value.trim()), bullets: rows.map(row => row.area.value), names,
+        abouts: rows.map(row => row.about.value.trim()) };
       const data = await api(`/api/resumes/${r.id}/jobs`, { method: 'PUT', body });
       const saved = data.resume.profile.companies;
       names = saved.map(job => job.name);
       saved.forEach((job, i) => {
         if (!rows[i]) return;
         rows[i].title.value = rows[i].title.dataset.saved = job.job_title || '';
+        rows[i].about.value = rows[i].about.dataset.saved = job.about || '';
         rows[i].area.value = rows[i].area.dataset.saved = (job.bullets || []).join('\n');
       });
       label();
@@ -387,15 +396,18 @@ function jobsBox(r) {
     finally { save.disabled = false; }
   });
   return el('details', { class: 'job-list', 'data-resume': r.id }, summary,
-    helpText("Each job's title and bullets, as read from your resume. Fix them here if they are wrong.",
+    helpText("Each job's title, company line and bullets, as read from your resume. Fix them here if they are wrong.",
       `Put one bullet per line: up to ${MAX_JOB_BULLETS} bullets a job, each up to ${MAX_JOB_BULLET} characters. A `
-      + `title can have up to ${MAX_JOB_TITLE} characters. A new upload of this resume keeps them for a job its file `
+      + `title can have up to ${MAX_JOB_TITLE} characters. The company line is the short text after the company's name `
+      + `on your resume, like "Patient intake software". Every new resume prints it after the name, exactly as `
+      + `written. It can have up to ${MAX_JOB_ABOUT} characters. `
+      + `A new upload of this resume keeps them for a job its file `
       + 'has none for. Plan B on the Tailor page keeps these titles and builds the new bullets from these. It needs a '
       + 'title and bullets for every job.'),
     jobs.map((job, i) => el('div', { class: 'job-row' },
       el('span', { class: 'small' }, el('strong', { text: job.name }),
         ` · ${job.start || '?'} - ${job.end || 'Present'}`),
-      rows[i].title, rows[i].area)),
+      rows[i].title, rows[i].about, rows[i].area)),
     el('div', { class: 'row actions' }, save, status));
 }
 

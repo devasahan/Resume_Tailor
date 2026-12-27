@@ -695,7 +695,7 @@ def test_a_letter_quoting_the_posts_figure_keeps_it_as_written(router, db, regis
 
 
 @pytest.mark.parametrize("jobs", [2, 3, 4])
-def test_the_demos_detailed_bullets_stay_short_enough(router, db, jobs):
+def test_the_demos_detailed_bullets_stay_short_enough(router, db, jobs, layout_three):
     result = run(router, db, career(jobs), model="demo-detailed")
     assert result.status == "ok" and not [w for w in result.ats_warnings if "words long" in w]
 
