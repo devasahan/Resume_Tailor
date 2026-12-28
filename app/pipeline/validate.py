@@ -1615,6 +1615,11 @@ def _sentences(paragraph: str) -> list[str]:
     return [sentence for sentence in _sentence_pieces(paragraph)[0::2] if sentence]
 
 
+def sentence_count(paragraph: str) -> int:
+    """How many sentences the paragraph has (see _sentence_pieces)."""
+    return len(_sentences(paragraph))
+
+
 def cover_plain_problems(letter: CoverLetter, analysis: JDAnalysis | None = None) -> list[str]:
     """The same check on the cover letter, sentence by sentence, so a long paragraph is not read as one '-ing'
     chain."""
@@ -3319,7 +3324,7 @@ _LEVEL_WORD = r"(?:senior|sr|staff|lead|principal|junior|jr|associate|graduate|m
 _LEADING_LEVEL = re.compile(rf"^(?:{_LEVEL_WORD}\s+)+(?=\S)", re.IGNORECASE)
 
 
-# A posting title's leading level word, as seniority_of names it ('Sr.' -> 'Senior')
+# A posting title's level word, as seniority_of names it ('Sr.' -> 'Senior')
 _SENIORITY_WORDS = {
     "senior": "Senior", "sr": "Senior", "staff": "Staff", "lead": "Lead", "principal": "Principal",
     "junior": "Junior", "jr": "Junior", "associate": "Associate", "graduate": "Graduate", "mid-level": "Mid-level",
@@ -3329,13 +3334,14 @@ _SENIORITY_WORDS = {
 
 def seniority_of(role: str) -> str:
     """The level a posting's title names, which the cover letter's prompt gives as its seniority (prompt v57: read from
-    the title, no longer asked of the model): its leading level word ('Senior Data Engineer' -> 'Senior', 'Sr. Data
-    Engineer' -> 'Senior'), else its level number ('Software Engineer II' -> 'II'), else "" (the prompt then says it is
-    not stated)."""
-    words = role.strip().split()
-    first = words[0].rstrip(".").lower() if words else ""
-    if first in _SENIORITY_WORDS:
-        return _SENIORITY_WORDS[first]
+    the title, no longer asked of the model): its first level word wherever it stands ('Senior Data Engineer',
+    'Software Engineer, Senior', 'Software Engineer (Senior)' and 'Senior/Staff Platform Engineer' -> 'Senior';
+    'Sr. Data Engineer' -> 'Senior'; 'Mid Level Developer' -> 'Mid-level'), else its level number ('Software Engineer
+    II' -> 'II'), else "" (the prompt then says it is not stated)."""
+    low = re.sub(r"\b(mid|entry)[\s-]+level\b", r"\1-level", role.lower())
+    for word in re.findall(r"[a-z]+(?:-level)?", low):
+        if word in _SENIORITY_WORDS:
+            return _SENIORITY_WORDS[word]
     match = _ROLE_LEVEL.match(role.strip())
     return match.group("level") if match else ""
 

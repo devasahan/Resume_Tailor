@@ -513,8 +513,8 @@ class RunTiming(BaseModel):
     letter_seconds: float = 0.0  # how long the cover letter took, written alongside the layout (0: none asked for)
     calls: list[CallTime] = Field(default_factory=list)
     # why the draft was asked to be fixed (tailor.run_tailor's refine): "certification", "must-have", "language",
-    # "keywords" and "short endings" for a fix that runs past the time limit, else "polish"; [] when none was asked
-    # (and in runs saved before)
+    # "keywords" and "short endings" for a fix that runs past the time limit, else "polish"; [] when none was sent
+    # (a polish pass the time limit skipped) and in runs saved before
     rewrite: list[str] = Field(default_factory=list)
     total_seconds: float = 0.0  # from the start of the job until the run is saved (the saving itself not counted)
 

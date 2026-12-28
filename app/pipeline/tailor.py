@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 import time
+from collections import Counter
 from datetime import date
 
 from ..llm.base import CostCapError, LLMError
@@ -1436,21 +1437,42 @@ async def run_tailor(
             originals = bullets_block([company if index in jobs else company.model_copy(update={"bullets": []})
                                        for index, company in enumerate(profile.companies)]) if plan_b else ""
             copied = set(validate.copied_posting_spans(resume, jd, analysis))
+            # the rewrite pass's own checks: a version must add no problem that the draft did not have
+            checks = (lambda r: validate.thin_text_problems(r, plan, result.prompt_version),
+                      validate.posting_voice_problems, validate.repeated_word_problems,
+                      lambda r: validate.plain_word_problems(r, analysis),
+                      lambda r: validate.repeated_phrase_problems(r, analysis),
+                      lambda r: validate.era_problems(r, plan),
+                      lambda r: validate.specialty_problems(r, analysis, plan))
+            before = [Counter(check(resume)) for check in checks]
+            head = resume.headline.strip().lower()
 
             def passes(ref: str, text: str) -> bool:
                 """Whether a version of the text at `ref` may replace it: it ends on a full line (rules.text_ending,
                 the measure short_endings uses, at the run's paper; the page break of a two-page layout changes no
                 line's width) within its lines, gives exactly the text's figures, still shows every must-have phrase
-                and keyword the text showed, names no certification, adds no span copied from the job post; a bullet
-                is in the past tense, opens with no weak verb, says what changed (validate.weak_bullets) and ends on no
-                "so ..." clause, and the summary neither praises the candidate nor lists the skills again (the polish
-                lines polish_fixes sends)."""
+                and keyword the text showed, names no certification, adds no span copied from the job post and no
+                problem the rewrite pass would fix (`checks`: thin text, the posting's voice, a doubled word,
+                machine-sounding words, a posting phrase repeated, a tool its job could not have used, the
+                specialty); a bullet is in the past tense, opens with no weak verb, says what changed
+                (validate.weak_bullets) and ends on no "so ..." clause; the summary keeps its sentences, its words
+                (45-60, or the draft's own count when outside it) and its lines (three, or the draft's four), still
+                opens with the headline's title when it did, and neither praises the candidate nor lists the skills
+                again (the polish lines polish_fixes sends)."""
                 company_index, index, original = texts[ref]
                 bullet = company_index is not None
                 ending = rules.text_ending(text, paper, bullet)
-                if ending.fill < rules.FULL_LINE or len(ending.lines) > (rules.MAX_BULLET_LINES if bullet
-                                                                         else rules.MAX_SUMMARY_LINES):
+                most = (rules.MAX_BULLET_LINES if bullet else
+                        max(rules.SUMMARY_FULL_LINES, len(rules.text_ending(original, paper, False).lines)))
+                if ending.fill < rules.FULL_LINE or len(ending.lines) > most:
                     return False
+                if not bullet:
+                    fewest, most_words = validate.SUMMARY_WORDS
+                    words = validate.word_count(original)
+                    if (not min(fewest, words) <= validate.word_count(text) <= max(most_words, words)
+                            or validate.sentence_count(text) != validate.sentence_count(original)
+                            or (head and original.lower().startswith(head) and not text.lower().startswith(head))):
+                        return False
                 if validate.text_figures(text) != validate.text_figures(original):
                     return False
                 if any(validate.mentions(original, term) and not validate.mentions(text, term) for term in terms):
@@ -1460,6 +1482,8 @@ async def run_tailor(
                 probe = _with_text(resume, company_index, index, text)
                 if set(validate.copied_posting_spans(probe, jd, analysis)) - copied:
                     return False
+                if any(Counter(check(probe)) - had for check, had in zip(checks, before)):
+                    return False
                 if not bullet:
                     return not (rules.self_praise(text) or rules.summary_skill_list(probe))
                 return not (validate.opens_weakly(text) or text in rules.weak_openers(probe) or rules.ends_on_so(text)
@@ -1468,8 +1492,9 @@ async def run_tailor(
 
             def quick_parsed(data: dict):
                 """The versions that pass (passes), the first of each text's, applied as the full rewrite's answer is
-                (revised). Raises ValueError, so the full rewrite is asked instead, when the summary or a text that
-                names a certification has no version that passes, when 3 or more bullets would still end short, or
+                (revised). Raises ValueError, so the full rewrite is asked instead, when the summary, a text that
+                names a certification or a text sent with a polish line (`touched`: a weak verb, the present tense, a
+                "so ..." ending) has no version that passes, when 3 or more bullets would still end short, or
                 when the fixed draft, as built, still asks for a rewrite pass of its own (the summary or 3 or more
                 bullets end short, or a certification is named)."""
                 answer = FillLines.model_validate(data)
@@ -1484,7 +1509,7 @@ async def run_tailor(
                 left = [ref for ref in texts if ref not in chosen]
                 short_left = sum(ref != "summary" and ref in fixes and any("ends its" in fix for fix in fixes[ref])
                                  for ref in left)
-                if ("summary" in left or short_left >= SHORT_BULLETS_REQUIRED
+                if ("summary" in left or short_left >= SHORT_BULLETS_REQUIRED or any(ref in touched for ref in left)
                         or any(fix.startswith("Remove these certification") for ref in left for fix in fixes[ref])):
                     raise ValueError(f"no version passed the checks for {', '.join(left)}")
                 bullets = [{"company_index": texts[ref][0], "bullet_index": texts[ref][1], "text": text}
@@ -1724,7 +1749,10 @@ async def run_tailor(
     result.latency_ms = int((time.perf_counter() - started) * 1000)
     result.timing = RunTiming(  # the steps so far: saving is not done yet
         steps=[(name, round(seconds, 3)) for name, seconds in steps.done], letter_seconds=round(letter_seconds, 2),
-        calls=outcome.calls, rewrite=list(rewrite_reasons), total_seconds=round(steps.total(), 2),
+        calls=outcome.calls, total_seconds=round(steps.total(), 2),
+        # why a fix was asked, only when one was sent (a polish pass the time limit skipped sends none)
+        rewrite=list(rewrite_reasons) if any(call["kind"] in ("fill_lines", "tailor_revision")
+                                             for call in outcome.calls) else [],
     )
     if save:
         db.save_run(result, profile_id, jd_hash(jd), user_id=user_id)

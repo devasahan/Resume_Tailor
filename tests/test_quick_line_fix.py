@@ -298,6 +298,180 @@ def test_the_quick_fix_goes_through_the_same_notes_as_the_rewrite(router, regist
     assert kinds(quick.notes) == kinds(full.notes)
 
 
+# ------------------------------------------------------------------ 1b. the check never lets a version add a problem
+def versions(monkeypatch, change, measured: bool = True) -> None:
+    """The demo's quick line fix answers with each version changed by `change(ref, text, version)`: a new version, or
+    None to keep the demo's own. With `measured`, a changed version that no longer ends near the end of its line is
+    left out."""
+    original = fake_client.fill_lines
+
+    def answer(ctx: dict) -> dict:
+        data = original(ctx)
+        given = {item["ref"]: item["text"] for item in ctx["fill"]}
+        for item in data["texts"]:
+            bullet = item["ref"] != "summary"
+            out = []
+            for version in item["candidates"]:
+                new = change(item["ref"], given[item["ref"]], version)
+                if new is None:
+                    out.append(version)
+                    continue
+                ending = rules.text_ending(new, "Letter", bullet)
+                if not measured or ending.fill >= rules.FULL_LINE and len(ending.lines) <= (2 if bullet else 4):
+                    out.append(new)
+            item["candidates"] = (out or item["candidates"])[:3]
+        return data
+
+    monkeypatch.setattr(fake_client, "fill_lines", answer)
+
+
+def weak_opener(data: dict) -> None:
+    """The second bullet of the most recent job opens with "Used"."""
+    job = data["sections"]["experience"][0]
+    job["bullets"][1] = " ".join(["Used", *job["bullets"][1].split()[1:]])
+
+
+def test_a_text_sent_with_a_polish_line_is_never_left_as_it_was(router, registry, monkeypatch):
+    """3 bullets end short and one of them also opens with a weak verb: when no version of that bullet passes, the
+    full rewrite runs (it names the weak verb, as before v57), never the draft kept with its weak, short bullet."""
+    versions(monkeypatch, lambda ref, text, version: text if ref == "0.1" else None, measured=False)
+    client = demo(router, registry, both(short_ends(3, False), weak_opener))
+    result = run(router, registry)
+    assert result.status == "ok" and client.kinds() == ["tailor_output", FILL, "tailor_revision"], client.kinds()
+    assert "open with a weak verb" in client.revision()
+
+
+def _with_words(words: str):
+    """A version with `words` put in before its last word."""
+    def change(_ref: str, _text: str, version: str) -> str:
+        head, last = version.rstrip(".").rsplit(" ", 1)
+        return f"{head} {words} {last}."
+    return change
+
+
+def _for_your_team(_ref: str, _text: str, version: str) -> str:
+    return version.rstrip(".") + " for your team."
+
+
+def _leveraging(_ref: str, _text: str, version: str) -> str:
+    for old, new in (("Built", "Spearheaded"), (" using ", " leveraging "), (" with ", " leveraging "),
+                     ("Led", "Spearheaded")):
+        version = version.replace(old, new, 1)
+    return version
+
+
+@pytest.mark.parametrize("change", [_for_your_team, _leveraging, _with_words("the the")],
+                         ids=["posting voice", "machine words", "a doubled word"])
+def test_a_version_that_adds_a_problem_of_the_rewrite_is_never_used(router, registry, monkeypatch, change):
+    """The quick fix runs only on a draft with no other problem; a version that adds one (the posting's voice,
+    machine-sounding words, a doubled word) is not printed, and the full rewrite runs."""
+    versions(monkeypatch, change)
+    client = demo(router, registry, short_ends(3, True))
+    result = run(router, registry)
+    assert result.status == "ok" and client.kinds() == ["tailor_output", FILL, "tailor_revision"], client.kinds()
+    final = result.resume
+    assert not validate.posting_voice_problems(final) and not validate.repeated_word_problems(final)
+    assert not any(word in validate.resume_text(final) for word in ("leveraging", "Spearheaded"))
+
+
+def test_a_good_version_after_a_machine_sounding_one_is_used(router, registry, monkeypatch):
+    original = fake_client.fill_lines
+
+    def buzz_first(ctx: dict) -> dict:
+        data = original(ctx)
+        for item in data["texts"]:
+            item["candidates"] = [_leveraging("", "", item["candidates"][0]), *item["candidates"]][:3]
+        return data
+
+    monkeypatch.setattr(fake_client, "fill_lines", buzz_first)
+    client = demo(router, registry, short_ends(3, True))
+    result = run(router, registry)
+    assert result.status == "ok" and client.kinds() == ["tailor_output", FILL], client.kinds()
+    assert not validate.plain_word_problems(result.resume, result.analysis)
+
+
+def _thin(ref: str, text: str, _version: str) -> str | None:
+    """The summary cut to about 34 words on 2 full lines: its figures and tools kept, plain small words left out."""
+    if ref != "summary":
+        return None
+    words = text.split()
+    while len(words) > 34:
+        small = next((n for n, word in enumerate(words) if word.isalpha() and word.islower() and len(word) > 3),
+                     None)
+        if small is None:
+            break
+        del words[small]
+    return " ".join(words)
+
+
+def _long(ref: str, text: str, _version: str) -> str | None:
+    """The summary run on to a fourth full line, over 60 words."""
+    if ref != "summary":
+        return None
+    extra = [word for word in text.split() if word.isalpha() and word.islower() and len(word) > 3] * 3
+    longer = text.rstrip(".") + ","
+    for word in extra:
+        longer += " " + word
+        ending = rules.text_ending(longer + ".", "Letter", False)
+        if len(ending.lines) == 4 and ending.fill >= 0.8 and validate.word_count(longer) > 60:
+            break
+    return longer + "."
+
+
+@pytest.mark.parametrize("change", [_thin, _long], ids=["thin", "a fourth line"])
+def test_a_summary_version_keeps_its_words_and_lines(router, registry, monkeypatch, change):
+    """A summary version of 2 lines and about 34 words, or of 4 lines and over 60 words, is never used."""
+    versions(monkeypatch, change)
+    client = demo(router, registry, short_ends(0, True))
+    result = run(router, registry)
+    assert result.status == "ok" and client.kinds() == ["tailor_output", FILL, "tailor_revision"], client.kinds()
+    words = validate.word_count(result.resume.summary)
+    assert validate.SUMMARY_WORDS[0] <= words <= validate.SUMMARY_WORDS[1], result.resume.summary
+    assert not validate.thin_text_problems(result.resume, "A", result.prompt_version)
+
+
+def test_a_version_that_names_a_tool_its_job_could_not_have_used_is_never_used(router, registry, monkeypatch):
+    def oldest_ends_short(data: dict) -> None:
+        job = data["sections"]["experience"][-1]
+        job["bullets"] = [ended_short(b) for b in job["bullets"]]
+
+    versions(monkeypatch, _with_words("with LangChain"))
+    client = demo(router, registry, oldest_ends_short)
+    result = run(router, registry)
+    assert result.status == "ok" and FILL in client.kinds() and "tailor_revision" in client.kinds(), client.kinds()
+    assert not validate.era_problems(result.resume)
+
+
+def test_the_summary_keeps_its_opening_title(router, registry, monkeypatch):
+    """The summary's first words are the headline's title, word for word: a version that drops them is not used."""
+    versions(monkeypatch, lambda ref, _text, version: version.replace(
+        "Senior Data Engineer with", "Hands-on data platform builder with", 1) if ref == "summary" else None)
+    client = demo(router, registry, short_ends(0, True))
+    result = run(router, registry)
+    assert result.status == "ok" and client.kinds() == ["tailor_output", FILL, "tailor_revision"], client.kinds()
+    assert result.resume.summary.startswith(result.resume.headline.strip())
+    assert "word for word" in prompts.fill_lines_system().split("The summary", 1)[1].split("\n", 1)[0]
+
+
+def test_the_quick_rules_ban_machine_words():
+    system = prompts.fill_lines_system()
+    for banned in ("leveraged", "spearheaded", "improved operational efficiency", "-ing"):
+        assert banned in system, banned
+
+
+def test_a_skipped_polish_pass_is_not_shown_as_asked(router, registry, short_limit):
+    """2 weak openings alone ask for a polish pass, which the time limit skips: the timing line names no reason."""
+    def two_used(data: dict) -> None:
+        job = data["sections"]["experience"][0]
+        for n in (2, 3):
+            job["bullets"][n] = "Used " + job["bullets"][n].split(" ", 1)[1]
+
+    client = demo(router, registry, two_used)
+    result = run(router, registry)
+    assert client.kinds() == ["tailor_output"] and any(SKIPPED in note for note in result.notes), client.kinds()
+    assert result.timing.rewrite == []
+
+
 # ------------------------------------------------------------------ 2. a saved run is checked as before
 GOLDEN_V56 = "c4f184c7daad9b50"  # computed on the code before prompt v57 (6bc0e02)
 
@@ -354,7 +528,10 @@ def test_older_answers_and_results_still_load():
 @pytest.mark.parametrize(("role", "level"), [
     ("Senior Data Engineer", "Senior"), ("Sr. Data Engineer", "Senior"), ("Staff Software Engineer", "Staff"),
     ("Junior Analyst", "Junior"), ("Software Engineer II", "II"), ("Lead AI Engineer", "Lead"),
-    ("Data Engineer", ""), ("Principal Engineer", "Principal")])
+    ("Data Engineer", ""), ("Principal Engineer", "Principal"), ("Software Engineer, Senior", "Senior"),
+    ("Software Engineer (Senior)", "Senior"), ("Software Engineer - Senior", "Senior"),
+    ("Senior/Staff Platform Engineer", "Senior"), ("Mid Level Developer", "Mid-level"),
+    ("Entry Level Analyst", "Entry-level"), ("Mid-Level Developer", "Mid-level")])
 def test_the_seniority_is_read_from_the_posts_title(role, level):
     assert validate.seniority_of(role) == level
 
