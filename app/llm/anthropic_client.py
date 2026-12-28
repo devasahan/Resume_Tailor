@@ -29,10 +29,14 @@ BUSY = {429, 500, 502, 503, 504, 529}
 def cached_usage(usage) -> Usage:
     """The call's tokens: Anthropic's input_tokens leaves out the prompt tokens written to or read from the prompt
     cache, so they are added back (every prompt token counts in) and kept apart for their own prices
-    (ModelSpec.cost)."""
+    (ModelSpec.cost); and of the output tokens, those spent thinking."""
     written = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
     read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
-    return Usage(usage.input_tokens + written + read, usage.output_tokens, cache_write_tokens=written,
+    # how many of the output tokens were thinking, when the API reports it (usage.output_tokens_details); an answer
+    # without that breakdown keeps 0, as for a provider that does not say (output_tokens counts thinking either way)
+    details = getattr(usage, "output_tokens_details", None)
+    thinking = int(getattr(details, "thinking_tokens", 0) or 0)
+    return Usage(usage.input_tokens + written + read, usage.output_tokens, thinking, cache_write_tokens=written,
                  cache_read_tokens=read)
 
 

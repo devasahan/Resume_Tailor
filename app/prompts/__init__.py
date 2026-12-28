@@ -24,7 +24,7 @@ from ..pipeline.facts import (
 from ..pipeline.notes import clean_notes
 from ..schemas import PLANS, CareerStep, Certification, Company, JDAnalysis, Resume
 
-PROMPT_VERSION = "v56"
+PROMPT_VERSION = "v57"
 RETRY_MARKER = "Your previous answer was rejected"
 
 _DIR = Path(__file__).parent
@@ -285,6 +285,22 @@ def revise_user(
         **plan_parts(plan_mode),
         **line_targets(paper),
     )
+
+
+def fill_lines_system(paper: str = "Letter") -> str:
+    """The quick line fix's own short rules (prompt v57, tailor.run_tailor): only what an edit of a bullet or the
+    summary must keep (the BULLETS and SUMMARY line rules with the characters a line holds on `paper`, the figures,
+    the must-have phrases, the past tense, a strong opening verb, no new claims, plain words, no certification name),
+    never the whole rulebook of the draft."""
+    return _fill(_read("fill_lines_system.md"), **line_targets(paper))
+
+
+def fill_user(texts: list[str], originals: str = "") -> str:
+    """The quick line fix's request: each text to fix, as tailor.run_tailor describes it (its ref, its kind, its job,
+    the text, its length, the fix and what it must keep), and in Plan B the original bullets of those jobs
+    (`originals`, as bullets_block gives them)."""
+    return "<texts_to_fix>\n" + "\n\n".join(texts) + "\n</texts_to_fix>\n" + (
+        f"\n{originals}" if originals else "")
 
 
 def cover_system(spelling: str = "us") -> str:

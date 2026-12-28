@@ -167,7 +167,9 @@ class Router:
         spec = self.usable_spec(model_id)
         self.check_cost_cap(pending_cost)
         asked = light(spec) if light else spec
-        result = await self._client(asked, f"{spec.id} light" if light else "").generate_structured(
+        # a light client per answer length: two light settings of one model never share a client
+        key = f"{spec.id} light {asked.max_output_tokens}" if light else ""
+        result = await self._client(asked, key).generate_structured(
             system=system, user=user, schema=schema, schema_name=schema_name,
             max_tokens=asked.max_output_tokens, context=context,
         )

@@ -54,8 +54,8 @@ LISTED_RESUME = SAMPLE_RESUME_TEXT + (
     "Google Cloud Professional Data Engineer, Google Cloud, 2023\n")
 OFF_RULE = ("CERTIFICATIONS: this resume has no Certifications section. `certifications` lists only the certifications "
             "the job description itself names, at most 4 (an empty list when it names none), each with its official "
-            "full name, its abbreviation in brackets when it has one (\"Project Management Professional (PMP)\"), its "
-            "issuer and `candidate_index` -1. A standard or a company's compliance program (HIPAA, SOC 2, ISO 27001, "
+            "full name, its abbreviation in brackets when it has one (\"Project Management Professional (PMP)\"), and "
+            "its issuer. A standard or a company's compliance program (HIPAA, SOC 2, ISO 27001, "
             "CMMC, FedRAMP) is not a certification, even when the job description calls it one: never list it. They "
             "are never printed: they only keep those names out of the resume. "
             "Never name a certification or license anywhere in the resume: not in the headline, the summary, the "
@@ -557,13 +557,12 @@ def test_the_schema_reads_true_in_both_modes():
     for stale in ("the 4 certifications", "<candidate_certifications>", "suggestions to tick", "picks for the job"):
         assert stale not in schema, stale
     picks = strict_json_schema(TailorOutput)["properties"]["certifications"]
-    assert picks["description"] == "the certifications the CERTIFICATIONS rule asks for, at most 4, best first"
-    assert picks["items"]["properties"]["candidate_index"]["description"] == (
-        "the number of the candidate's own certification when the prompt lists their certifications and this is one "
-        "of them, otherwise -1")
+    assert picks["description"] == "the certifications the CERTIFICATIONS rule asks for, at most 4"
+    # prompt v57: no longer asks for a number that is always -1 since layout 3 (tests/test_quick_line_fix.py)
+    assert "candidate_index" not in picks["items"]["properties"]
     for section in (True, False):  # the Honesty rule no longer says the -1 ones are shown as ideas
         system = tailor_system("estimate", "us", certifications_section=section)
-        honesty = "The certifications you list with `candidate_index` -1 are never presented as the candidate's own"
+        honesty = "The certifications you list are never presented as the candidate's own"
         assert honesty in system and "shown to the candidate as ideas" not in system
 
 

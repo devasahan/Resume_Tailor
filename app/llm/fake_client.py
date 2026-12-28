@@ -1100,6 +1100,60 @@ def letter_proofs(jobs: list[dict], terms: list[str]) -> list[tuple[str, tuple[s
     return sorted(answered, key=lambda pair: terms.index(pair[0]))
 
 
+# The quick line fix (prompt v57): the demo answers with versions of each text that end on a full line, as a draft's
+# texts do (filled: a few words at the end, or an optional phrase left out), the figures and words of the text kept.
+# A test hook: FILL_FAULT names a rule every version breaks ("figure": a figure changed or added, "must_have": a term
+# the text shows taken out, "short": the text as it was, "three_lines": a bullet of 3 lines or a summary of 5), and
+# with FILL_GOOD_TOO a good version follows each bad one. LAST_FILL holds the bad versions of the last answer.
+FILL_FAULT = ""
+FILL_GOOD_TOO = False
+LAST_FILL: list[str] = []
+_LAST_NUMBER = re.compile(r"\d+(?!.*\d)")
+
+
+def _broken(text: str, original: str, terms: list[str], paper: str, bullet: bool, fault: str) -> str:
+    """A version of `text` that breaks the rule `fault` names (FILL_FAULT)."""
+    from ..pipeline import rules  # late, as in fits_era
+
+    if fault == "short":
+        return original
+    if fault == "must_have" and terms:
+        return re.sub(re.escape(terms[0]), "the tools", text, flags=re.IGNORECASE)
+    if fault == "three_lines":
+        longer, words = text.rstrip("."), text.rstrip(".").split()
+        while len(rules.text_ending(f"{longer}.", paper, bullet).lines) <= (2 if bullet else rules.MAX_SUMMARY_LINES):
+            longer += ", " + " ".join(words[1:8])
+        return f"{longer}."
+    if _LAST_NUMBER.search(text):  # "figure", and a must-have fault for a text that shows none
+        return _LAST_NUMBER.sub(lambda m: str(int(m.group(0)) + 1), text)
+    return _with_tail(text, " for 7 teams")
+
+
+def fill_lines(ctx: dict) -> dict:
+    """The quick line fix's answer (FillLines): for each text of the context's `fill`, the versions that end on a full
+    line (filled, as it is, then with an optional phrase left out; a summary within its 4 lines and 60 words), or the
+    text as it is when none does; with the test hook (FILL_FAULT), a version that breaks a rule first."""
+    paper = ctx.get("paper") or "Letter"
+    LAST_FILL.clear()
+    texts = []
+    for item in ctx.get("fill", []):
+        text, bullet = item["text"], item["bullet"]
+        good: list[str] = []
+        for drop, aim in ((False, FULL_AIM), (True, FULL_AIM), (True, SUMMARY_AIM)):
+            done = filled(text, paper, bullet, most=2 if bullet else SUMMARY_LINES, aim=aim, drop=drop,
+                          most_words=None if bullet else SUMMARY_MOST_WORDS)
+            if done and done.text not in good:
+                good.append(done.text)
+        good = good or [text]
+        candidates = good
+        if FILL_FAULT:
+            bad = _broken(good[0], text, item.get("terms") or [], paper, bullet, FILL_FAULT)
+            LAST_FILL.append(bad)
+            candidates = [bad, *good] if FILL_GOOD_TOO else [bad]
+        texts.append({"ref": item["ref"], "candidates": candidates[:3]})
+    return {"texts": texts}
+
+
 class FakeClient(LLMClient):
     def __init__(self, spec: ModelSpec):
         self.spec = spec
@@ -1114,6 +1168,8 @@ class FakeClient(LLMClient):
             data = self._tailor(ctx)
         elif schema_name == "tailor_revision":
             data = self._revise(ctx)
+        elif schema_name == "fill_lines":
+            data = fill_lines(ctx)
         elif schema_name == "job_facts":
             data = job_facts(ctx.get("jd", ""))
         elif schema_name == "cover_letter":

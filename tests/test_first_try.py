@@ -104,7 +104,7 @@ def bullet_rule(text: str, name: str) -> str:
 
 
 def test_the_version_is_v55_and_gates_the_new_checks():
-    assert prompts.PROMPT_VERSION == "v56" and validate.RECENT_FIRST == 55
+    assert prompts.PROMPT_VERSION == "v57" and validate.RECENT_FIRST == 55
     assert validate.made_since("v55", validate.RECENT_FIRST) and not validate.made_since("v54", validate.RECENT_FIRST)
 
 

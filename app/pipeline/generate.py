@@ -77,11 +77,13 @@ def record_sent(out: Outcome, router: Router, model_id: str, system: str, user: 
 
 def add_call(out: Outcome, model_id: str, kind: str, seconds: float, usage: Usage | None, result: str) -> None:
     """One AI attempt in the run's timing record: the model, the kind of answer asked for, how long it took, its tokens
-    (in, out with thinking, of which thinking) and how it ended: "ok", "stopped" (at the time limit, after its
-    prompt was sent), "no answer" (in time), "failed" or "unusable"."""
+    (in, out with thinking, of which thinking, and of the tokens in those read from and written to the provider's
+    prompt cache) and how it ended: "ok", "stopped" (at the time limit, after its prompt was sent), "no answer" (in
+    time), "failed" or "unusable"."""
     usage = usage or Usage()
     out.calls.append({"model": model_id, "kind": kind, "seconds": round(seconds, 2), "input": usage.input_tokens,
-                      "output": usage.output_tokens, "thinking": usage.thinking_tokens, "result": result})
+                      "output": usage.output_tokens, "thinking": usage.thinking_tokens,
+                      "cache_read": usage.cache_read_tokens, "cache_write": usage.cache_write_tokens, "result": result})
 
 
 def follow_up_seconds(model_id: str, schema_name: str, first_call_seconds: float) -> float:
@@ -99,10 +101,26 @@ class Ask(Generic[T]):
     schema_name: str
     parse: Callable[[dict], T]
     context: dict | None = None
-    # a follow-up that runs even past the deadline, bounded by the model's own longest wait: it removes a certification
-    # claim, or adds a missing must-have, the post's language or its keywords (tailor.run_tailor, prompt v55), or fills
-    # a summary, or 3 or more bullets, that end on a short last line (prompt v56)
+    # a follow-up that runs even past the deadline, bounded by the model's own longest wait (or `wait`): it removes a
+    # certification claim, or adds a missing must-have, the post's language or its keywords (tailor.run_tailor, prompt
+    # v55), or fills a summary, or 3 or more bullets, that end on a short last line (prompt v56)
     required: bool = False
+    # A follow-up's own system prompt (the quick line fix's short rules, prompt v57); None: the draft's
+    system: str | None = None
+    # A follow-up's own model settings (less thinking, a shorter answer: job_facts.light_spec), passed to Router.call
+    light: Callable | None = None
+    # A follow-up's own longest wait, in seconds (None: the model's): it ends sooner than the model's longest wait
+    wait: float | None = None
+    # What is asked instead when this follow-up gets no usable answer (late, an error, or an answer `parse` refuses):
+    # the quick line fix falls back to the full rewrite pass, so a run is never left with less than before
+    fallback: Ask | None = None
+
+
+def _fall_back(out: Outcome, ask: Ask) -> Ask:
+    """The follow-up asked when `ask` got no usable answer (Ask.fallback): it counts as one more follow-up."""
+    out.retries += 1
+    assert ask.fallback is not None
+    return ask.fallback
 
 
 class GenerationFailed(Exception):
@@ -273,7 +291,8 @@ async def generate_validated(
     `refine` may return a follow-up request for a VALID draft (style, not correctness): the first answer, or the
     second when the first was unusable, which then gets the follow-up all the same. It has its own prompt, schema and
     parser (a small "fix only this" answer instead of a full rewrite), is asked once (a "busy" answer is asked again,
-    see below), and if its answer fails the draft is kept.
+    see below), and if its answer fails the draft is kept, or its `fallback` is asked (once, as a follow-up of its
+    own). A follow-up may have its own `system` prompt, `light` model settings and longest `wait`.
     `deadline` (a time.perf_counter() value) limits only that follow-up: it is not started when it would not finish
     in time (see follow_up_seconds), and it is stopped at the deadline; the draft is kept either way. A
     follow-up marked `required` ignores the deadline.
@@ -338,19 +357,28 @@ async def generate_validated(
                 out.attempts += 1
                 started, clocked = time.perf_counter(), _clock()
                 out.asking, out.asking_since = model_id, started
+                said = ask.system if ask.system is not None else system  # the system prompt this call sends
                 try:
                     call = router.call(
-                        model_id, system=system, user=ask.user, schema=ask.schema, schema_name=ask.schema_name,
+                        model_id, system=said, user=ask.user, schema=ask.schema, schema_name=ask.schema_name,
                         context=ask.context, **({"pending_cost": pending_cost} if pending_cost > 0 else {}),
+                        **({"light": ask.light} if ask.light is not None else {}),
                     )
                     # a follow-up: the time left before the deadline, else (no time limit, or a required fix) the
-                    # model's longest wait, so no call is ever waited for without an end
+                    # model's longest wait, or its own shorter one, so no call is ever waited for without an end
                     limit = time_left if kept is not None and time_left is not None else answer_limit
+                    if kept is not None and ask.wait is not None:
+                        limit = ask.wait if limit is None else min(limit, ask.wait)
                     result, spec = await (asyncio.wait_for(call, limit) if limit is not None else call)
                 except TimeoutError:
                     ran = time.perf_counter() - started
-                    sent = record_sent(out, router, model_id, system, ask.user)  # the provider got the whole prompt
+                    sent = record_sent(out, router, model_id, said, ask.user)  # the provider got the whole prompt
                     add_call(out, model_id, ask.schema_name, ran, sent, "stopped" if kept is not None else "no answer")
+                    if kept is not None and ask.fallback is not None:  # no answer in its own time: the fallback
+                        log.info("%s %s attempt %d: no answer within %.0fs, asking %s instead", model_id,
+                                 ask.schema_name, attempt, ran, ask.fallback.schema_name)
+                        ask, attempt = _fall_back(out, ask), 1
+                        continue
                     if kept is not None and time_left is not None:  # past the deadline: the draft is kept
                         log.info("%s %s attempt %d stopped at the time limit after %.1fs", model_id, ask.schema_name,
                                  attempt, ran)
@@ -376,6 +404,9 @@ async def generate_validated(
                     out.errors.append(f"{model_id}: {exc}")
                     log.info("%s %s attempt %d failed after %.1fs: %s", model_id, ask.schema_name, attempt,
                              time.perf_counter() - started, str(exc)[:200])
+                    if kept is not None and ask.fallback is not None:
+                        ask, attempt = _fall_back(out, ask), 1
+                        continue
                     if attempt == 1:
                         ask = replace(first, user=user + retry_suffix(str(exc)))
                         out.retries += 1
@@ -386,6 +417,9 @@ async def generate_validated(
                     out.errors.append(f"{model_id}: {exc}")
                     log.info("%s %s attempt %d failed after %.1fs: %s", model_id, ask.schema_name, attempt,
                              time.perf_counter() - started, str(exc)[:200])
+                    if kept is not None and ask.fallback is not None:  # busy or not: the fallback, at once
+                        ask, attempt = _fall_back(out, ask), 1
+                        continue
                     if isinstance(exc, ProviderError) and exc.quota:
                         _rest(model_id, "its API key's quota is used up", QUOTA_REST_SECONDS if exc.retry_after is None
                               else min(exc.retry_after, QUOTA_REST_SECONDS))
@@ -435,6 +469,9 @@ async def generate_validated(
                     message = str(exc)[:700]
                     out.errors.append(f"{model_id}: invalid structure: {message}")
                     log.info("%s %s attempt %d: unusable answer: %s", model_id, ask.schema_name, attempt, message[:200])
+                    if kept is not None and ask.fallback is not None:
+                        ask, attempt = _fall_back(out, ask), 1
+                        continue
                     if attempt == 1:
                         ask = replace(first, user=user + retry_suffix(message))
                         out.retries += 1

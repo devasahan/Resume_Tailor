@@ -33,15 +33,16 @@ def fill_model(router: Router) -> str | None:
                                                                            settings["allowed_regions"])
 
 
-def light_spec(spec: ModelSpec) -> ModelSpec:
+def light_spec(spec: ModelSpec, max_tokens: int = FILL_MAX_TOKENS) -> ModelSpec:
     """The same model asked to think little: low effort (a lower setting is kept; none is added where the model has
-    none, since its provider may refuse one), and a short answer."""
+    none, since its provider may refuse one), and a short answer (at most `max_tokens`, thinking included: the quick
+    line fix of tailor.run_tailor asks for a little more room than the job post's reading)."""
     settings = dict(spec.settings)
     if spec.provider == "anthropic":
         settings["effort"] = "low"
     elif settings.get("reasoning_effort") not in (None, "minimal", "low"):
         settings["reasoning_effort"] = "low"
-    settings["max_output_tokens"] = min(spec.max_output_tokens, FILL_MAX_TOKENS)
+    settings["max_output_tokens"] = min(spec.max_output_tokens, max_tokens)
     return dataclasses.replace(spec, settings=settings)
 
 

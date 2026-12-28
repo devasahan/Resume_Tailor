@@ -128,7 +128,7 @@ def test_the_prompt_asks_for_specialties_and_a_fuller_summary():
     the 45-60 words in at most 4 lines, the past tense, no size alone, no praise or fragments, and a special title's
     specialty kept out of both."""
     text = tailor_system("estimate")
-    assert PROMPT_VERSION == "v56"
+    assert PROMPT_VERSION == "v57"
     assert ('SPECIALTIES: `specialties` holds 6 short areas, the most important first: the app prints the first 4 '
             "that pass its checks after the headline on the line under the name, as many as fit on one line "
             '("Senior Data Engineer | Data Platforms | Streaming Pipelines | Snowflake | Healthcare"). They are the '
@@ -625,7 +625,10 @@ def test_the_rewrite_pass_names_a_skills_list_not_the_summary_the_prompt_asks_fo
     router.overrides["demo-concise"] = client
     result = asyncio.run(tailor.run_tailor(router, db, profile=person(), profile_id=None, jd=SAMPLE_JD,
                                            model_id="demo-concise", save=False, time_limit=0))
-    assert result.status == "ok" and result.retries == 1, result.error
+    # prompt v57: the short endings alone ask first for the quick line fix, which sends the two weak bullets too; the
+    # demo cannot rewrite their weak openings, so no version passes and the full rewrite runs (the second follow-up)
+    assert result.status == "ok" and result.retries == 2, result.error
+    assert [call.kind for call in result.timing.calls] == ["tailor_output", "fill_lines", "tailor_revision"]
     asked = client.fix_round()
     assert "open with a weak verb" in asked
     line = re.search(r"The summary lists the skills again \(([^)]*)\)\. Name the post's must-have tools only inside "

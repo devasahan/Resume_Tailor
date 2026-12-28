@@ -465,11 +465,15 @@ def test_an_older_database_gets_the_plan_column(tmp_path):
 # Item 18 (the new design, layout 4) changed only the line targets the system prompt gives (prompts.line_targets: a
 # line of EB Garamond at 10.5 pt holds more characters than one of Inter), in the system prompt and the revision;
 # the prompt files are unchanged.
+# Prompt v57 (item 19) took the `candidate_index` field out of the draft's schema (always -1 since layout 3), so the
+# CERTIFICATIONS rule's one-line form and the Honesty rule no longer name it: "and its issuer", "The certifications you
+# list are never presented as the candidate's own"; and step 1 no longer asks for the seniority, which the app reads
+# from the post's title. No rule changed; the user prompt and the revision are unchanged.
 PLAN_A_SYSTEM = {
-    ("estimate", "us", True): "ed40b9cccd42d3c1", ("estimate", "us", False): "f1dd6d26e6cb32e1",
-    ("estimate", "eu", True): "55d8ea0699797d12", ("estimate", "eu", False): "80b4b769a632a0d1",
-    ("hints_only", "us", True): "996449b92ccf4fad", ("hints_only", "us", False): "626382a1ad76d493",
-    ("hints_only", "eu", True): "ea5ca4fa3331a168", ("hints_only", "eu", False): "d06af718dac0be17",
+    ("estimate", "us", True): "7f6ee5ba7483ef06", ("estimate", "us", False): "bb92bb5ae8064d47",
+    ("estimate", "eu", True): "84a87f1897b65e77", ("estimate", "eu", False): "a010d8cfdfe0d1dd",
+    ("hints_only", "us", True): "920eb91a18dec299", ("hints_only", "us", False): "49abdc64b5da961a",
+    ("hints_only", "eu", True): "c8723e2b1b54808b", ("hints_only", "eu", False): "41d6c0b81511c90b",
 }
 PLAN_A_USER, PLAN_A_REVISE = "87685bacdeffb548", "944d92576a2bef0e"  # the revision gives the line targets too
 SAMPLE_JOBS = [
@@ -498,7 +502,7 @@ def sample_revise(**kw) -> str:
 
 
 def test_plan_as_prompts_are_byte_identical_to_before():
-    assert PROMPT_VERSION == "v56"
+    assert PROMPT_VERSION == "v57"
     for (metrics, style, section), digest in PLAN_A_SYSTEM.items():
         assert sha(tailor_system(metrics, style, section)) == digest
         assert tailor_system(metrics, style, section, plan="A") == tailor_system(metrics, style, section)

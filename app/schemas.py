@@ -223,7 +223,10 @@ class JDAnalysis(BaseModel):
     # The most similar common title, without the specialty that makes the posting's title a special one ('AI
     # Engineer' for 'Voice AI Engineer'): the headline, the summary and the job titles use it. "" in older runs.
     general_role: str = ""
-    seniority: str
+    # The level the post's title names, read from target_role by the app since prompt v57 (validate.seniority_of), so
+    # the model no longer writes it; the cover letter's prompt gives it. Kept so runs saved before load with the model's
+    # own value; SkipJsonSchema keeps it out of the model's schema, as for key_responsibilities below.
+    seniority: SkipJsonSchema[str] = ""
     domain: str
     must_have_skills: list[str]
     nice_to_have_skills: list[str]
@@ -271,19 +274,19 @@ class CareerStep(BaseModel):
 
 
 class CertificationPick(BaseModel):
-    """One certification for this job, as the CERTIFICATIONS rule in the prompt says. Only one of the candidate's own
-    is ever printed; any other is never shown as theirs."""
-    # The docstring and descriptions are part of the model's schema, sent with the prompt of every run, so they stay
-    # true for both CERTIFICATIONS rules. Every new run sends the one-line rule (certifications_off.md, since layout 3):
-    # the picks are never printed or shown; they only keep names out of the text. A run made before with Settings >
-    # Certifications section on sent the other: a pick that was not the person's own was a suggestion to tick.
+    """A certification the job post names, as the CERTIFICATIONS rule says: never printed."""
+    # The docstring and descriptions are part of the model's schema, sent with the prompt of every run. Every new run
+    # sends the one-line rule (certifications_off.md, since layout 3): the picks are never printed or shown; they only
+    # keep names out of the text. A run made before with Settings > Certifications section on sent the other rule, and
+    # its picks gave the number of one of the person's own certifications.
     name: str = Field(description=(
         "the certification's official full name, without dash punctuation (for example \"AWS Certified Solutions "
-        "Architect Professional\"); for one of the candidate's own, its name exactly as listed"))
+        "Architect Professional\")"))
     issuer: str = Field("", description="the organization that awards it (for example \"Amazon Web Services\")")
-    candidate_index: int = Field(-1, description=(
-        "the number of the candidate's own certification when the prompt lists their certifications and this is one "
-        "of them, otherwise -1"))
+    # The number of the person's own certification, in a run made before layout 3 with the section on; -1 otherwise.
+    # Always -1 since then, so no longer asked (prompt v57): SkipJsonSchema keeps it out of the model's schema, and an
+    # older answer that gives it still loads.
+    candidate_index: SkipJsonSchema[int] = -1
 
     _text = field_validator("name", "issuer", mode="before")(_as_text)
 
@@ -301,7 +304,7 @@ class TailorOutput(BaseModel):
     # Up to 4, best first, decided right after the analysis. Required in the model's schema; the default only serves
     # code that builds an output by hand and older outputs.
     certifications: list[CertificationPick] = Field(default_factory=list, description=(
-        "the certifications the CERTIFICATIONS rule asks for, at most 4, best first"))
+        "the certifications the CERTIFICATIONS rule asks for, at most 4"))
     # Written before `sections`, so the bullets follow the plan. Required in the model's schema; the default only
     # serves code that builds an output by hand.
     career_plan: list[CareerStep] = Field(default_factory=list)
@@ -324,6 +327,18 @@ class TailorOutput(BaseModel):
             if pick.name.strip() or pick.candidate_index >= 0:
                 picks.append(pick)
         return picks
+
+
+class FillText(BaseModel):
+    """2 or 3 new versions of one text of the draft, the best first."""
+    ref: str = Field(description="the text's ref as the prompt gives it in [brackets]")
+    candidates: list[str] = Field(description="2 or 3 complete new versions of the text, the best first")
+
+
+class FillLines(BaseModel):
+    """The quick line fix's answer (prompt v57, tailor.run_tailor): new versions of only the texts it was asked to
+    fix. The app measures each version and keeps the first one that passes its checks."""
+    texts: list[FillText]
 
 
 class TitleChange(BaseModel):
@@ -479,11 +494,15 @@ class FitStyle(BaseModel):
 class CallTime(BaseModel):
     """One AI call of a run, for the admin."""
     model: str
-    kind: str  # the answer asked for: tailor_output (a draft), tailor_revision (the rewrite pass), cover_letter
+    # the answer asked for: tailor_output (a draft), fill_lines (the quick line fix, prompt v57), tailor_revision (the
+    # rewrite pass), cover_letter
+    kind: str
     seconds: float
     input: int = 0  # tokens in
     output: int = 0  # tokens out, thinking included (what is billed)
     thinking: int = 0  # of which thinking, when the provider says
+    cache_read: int = 0  # of the tokens in, read from the provider's prompt cache (0 in runs saved before)
+    cache_write: int = 0  # ... and written to it
     result: Literal["ok", "stopped", "no answer", "failed", "unusable"] = "ok"
 
 
@@ -493,6 +512,10 @@ class RunTiming(BaseModel):
     steps: list[tuple[str, float]] = Field(default_factory=list)  # the job's steps in order, as the server log has them
     letter_seconds: float = 0.0  # how long the cover letter took, written alongside the layout (0: none asked for)
     calls: list[CallTime] = Field(default_factory=list)
+    # why the draft was asked to be fixed (tailor.run_tailor's refine): "certification", "must-have", "language",
+    # "keywords" and "short endings" for a fix that runs past the time limit, else "polish"; [] when none was asked
+    # (and in runs saved before)
+    rewrite: list[str] = Field(default_factory=list)
     total_seconds: float = 0.0  # from the start of the job until the run is saved (the saving itself not counted)
 
 

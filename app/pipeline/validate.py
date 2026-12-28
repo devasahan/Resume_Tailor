@@ -929,21 +929,32 @@ def certification_mentions(resume: Resume, names: list[str]) -> list[tuple[str, 
     claim ('AWS Certified Solutions Architect', 'AWS-certified', 'PMP certification'). Certifications belong only in
     their own section: a name in the text would claim one the person may not have, and unticking it on the Tailor page
     could not take it off the resume."""
+    places = [("headline", resume.headline), *(("headline", item) for item in resume.specialties),
+              ("summary", resume.summary)]
+    places += [(f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets]
     terms = certification_terms(names)
     # a name given on its own ('PMP', as credential_abbreviations finds it in the job post, or as saved) is confirmed;
     # one taken from a full name ('CISA' of 'Certified Information Systems Auditor') counts only as a credential
     confirmed = {name.strip() for name in names}
-    places = [("headline", resume.headline), *(("headline", item) for item in resume.specialties),
-              ("summary", resume.summary)]
-    places += [(f"experience:{exp.company_index}", bullet) for exp in resume.experience for bullet in exp.bullets]
     found: list[tuple[str, str]] = []
     for where, text in places:
-        named = [term for term in terms if names_credential(text, term, term in confirmed)]
-        named += [m.group(0).strip() for m in _CERT_CLAIM.finditer(text) if is_credential_phrase(m.group(0))]
-        for term in named:
+        for term in _named_in(text, terms, confirmed):
             if (where, term) not in found:
                 found.append((where, term))
     return found
+
+
+def _named_in(text: str, terms: list[str], confirmed: set[str]) -> list[str]:
+    """The certification `terms` (certification_terms) and credential claims one text holds."""
+    named = [term for term in terms if names_credential(text, term, term in confirmed)]
+    named += [m.group(0).strip() for m in _CERT_CLAIM.finditer(text) if is_credential_phrase(m.group(0))]
+    return named
+
+
+def certifications_named(text: str, names: list[str]) -> list[str]:
+    """The certification names and credential claims one text holds, as certification_mentions finds them: one of
+    `names`, or any credential claim ('AWS-certified', 'PMP certification')."""
+    return list(dict.fromkeys(_named_in(text, certification_terms(names), {name.strip() for name in names})))
 
 
 # ------------------------------------------------------------------ merge
@@ -1231,6 +1242,11 @@ WEAK_OPENERS = (
 # whole words only: 'Helped' opens a duty list, 'Helpdesk' does not
 _WEAK_OPENER = re.compile(r"^\s*(?:" + "|".join(re.escape(opener) for opener in WEAK_OPENERS) + r")\b",
                           re.IGNORECASE)
+
+
+def opens_weakly(text: str) -> bool:
+    """Whether a bullet opens with one of WEAK_OPENERS ('Responsible for', 'Helped', 'Worked on')."""
+    return bool(_WEAK_OPENER.match(text))
 
 
 PLAN_B_TAILORED_JOBS = 3  # Plan B tailors the most recent jobs; older ones keep their projects, lightly reworded
@@ -2280,6 +2296,10 @@ RECENT_FIRST = 55
 # min_bullet_words, ats_lint), and the line under the name is filled from the post's terms when fewer than 4 areas pass
 # (rules.fill_specialties); a run made before keeps its own rules, notes and warnings
 FULL_LINES = 56
+# prompt v57 (item 19, the owner: faster without a weaker resume): a draft whose only problems are texts that end short
+# (and certification names in them) gets the quick line fix (tailor.run_tailor) in place of the full rewrite pass, and
+# the draft no longer asks for the seniority or a certification's number; a run made before is checked as it was
+QUICK_LINE_FIX = 57
 
 
 def made_since(prompt_version: str | None, version: int) -> bool:
@@ -2296,6 +2316,12 @@ def full_lines(prompt_version: str | None) -> bool:
     """Whether a run was made with prompt v56 or later (see made_since), whose bullets fill one full line or two and
     whose summary ends on a nearly full line; a run made before keeps the 15-22 words rule."""
     return made_since(prompt_version, FULL_LINES)
+
+
+def quick_line_fix(prompt_version: str | None) -> bool:
+    """Whether a run was made with prompt v57 or later (see made_since): short endings alone get the quick line fix,
+    and the seniority is read from the post's title (seniority_of)."""
+    return made_since(prompt_version, QUICK_LINE_FIX)
 
 
 def full_skill_rows(prompt_version: str | None) -> bool:
@@ -3291,6 +3317,27 @@ _AFTER_ROLE = re.compile(r"\s*\|.*$|\s+-\s+.*$")
 # Level words before a role ("Senior Data Engineer"); "Tech Lead" and a bare "Lead" stay
 _LEVEL_WORD = r"(?:senior|sr|staff|lead|principal|junior|jr|associate|graduate|mid-level|entry-level)\.?"
 _LEADING_LEVEL = re.compile(rf"^(?:{_LEVEL_WORD}\s+)+(?=\S)", re.IGNORECASE)
+
+
+# A posting title's leading level word, as seniority_of names it ('Sr.' -> 'Senior')
+_SENIORITY_WORDS = {
+    "senior": "Senior", "sr": "Senior", "staff": "Staff", "lead": "Lead", "principal": "Principal",
+    "junior": "Junior", "jr": "Junior", "associate": "Associate", "graduate": "Graduate", "mid-level": "Mid-level",
+    "entry-level": "Entry-level", "intern": "Intern", "trainee": "Trainee",
+}
+
+
+def seniority_of(role: str) -> str:
+    """The level a posting's title names, which the cover letter's prompt gives as its seniority (prompt v57: read from
+    the title, no longer asked of the model): its leading level word ('Senior Data Engineer' -> 'Senior', 'Sr. Data
+    Engineer' -> 'Senior'), else its level number ('Software Engineer II' -> 'II'), else "" (the prompt then says it is
+    not stated)."""
+    words = role.strip().split()
+    first = words[0].rstrip(".").lower() if words else ""
+    if first in _SENIORITY_WORDS:
+        return _SENIORITY_WORDS[first]
+    match = _ROLE_LEVEL.match(role.strip())
+    return match.group("level") if match else ""
 
 
 def _without_level(role: str) -> str:
@@ -4494,6 +4541,13 @@ _NOT_FIGURES = re.compile(  # the digits of dates, year ranges, paths and links:
     rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\b"  # 3 March, March 3
     r"|\S*/\S*/\S*|\b[\w-]+(?:\.[a-z][\w-]*)+/\S*",  # a path, or a link without https://
     re.IGNORECASE)
+
+
+def text_figures(text: str) -> list[str]:
+    """The figures in one text, each as the checks compare figures (figure_key, read with its unit word), in order
+    of size of their keys: two texts give the same figures when these lists are equal ('$2 million' and '$2M' are the
+    same figure; '41 to 6' and '41 to 7' are not)."""
+    return sorted(key for _figure, key in _figures_and_keys(text))
 
 
 def note_figures(notes: str) -> frozenset[str]:

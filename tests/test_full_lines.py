@@ -557,7 +557,7 @@ def bullet_rule(text: str) -> str:
 
 
 def test_the_version_is_v56_and_gates_the_new_rules():
-    assert prompts.PROMPT_VERSION == "v56" and validate.FULL_LINES == 56
+    assert prompts.PROMPT_VERSION == "v57" and validate.FULL_LINES == 56
     assert validate.made_since("v56", validate.FULL_LINES) and not validate.made_since("v55", validate.FULL_LINES)
     assert validate.full_lines(None) and validate.full_lines("v56") and not validate.full_lines("v55")
 

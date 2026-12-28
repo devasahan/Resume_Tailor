@@ -410,7 +410,8 @@ def test_every_attempt_is_recorded_with_its_time_tokens_and_result(router):
         ("demo-detailed", "job_facts", "failed"), ("demo-concise", "job_facts", "unusable"),
         ("demo-concise", "job_facts", "ok")]
     assert out.calls[2] | {"seconds": 0} == {"model": "demo-concise", "kind": "job_facts", "seconds": 0, "input": 1200,
-                                             "output": 300, "thinking": 100, "result": "ok"}
+                                             "output": 300, "thinking": 100, "cache_read": 0, "cache_write": 0,
+                                             "result": "ok"}
     assert out.calls[0]["input"] == 0 and len(out.calls) == out.attempts
 
 
@@ -457,7 +458,8 @@ def test_the_draft_no_longer_asks_for_the_responsibilities():
     schema = strict_json_schema(TailorOutput)
     analysis = schema["properties"]["jd_analysis"]
     assert "key_responsibilities" not in analysis["properties"] and "key_responsibilities" not in analysis["required"]
-    assert {"seniority", "domain", "must_have_skills", "keywords"} <= set(analysis["required"])
+    assert {"domain", "must_have_skills", "keywords"} <= set(analysis["required"])
+    assert "seniority" not in analysis["properties"]  # read from the post's title since prompt v57
     assert "key_responsibilities" not in json.dumps(schema)
     assert "the main responsibilities" not in tailor_system()
 
@@ -475,7 +477,7 @@ def test_a_run_saved_with_responsibilities_still_loads_and_uses_them(router, db,
     run_id = db.save_run(old, None, "")
     assert db.get_run(run_id).analysis.key_responsibilities == ["Run the monthly payroll close"]
     new = tailored(router, db, profile)
-    assert new.analysis.key_responsibilities == [] and new.prompt_version == "v56"
+    assert new.analysis.key_responsibilities == [] and new.prompt_version == "v57"
 
 
 # ------------------------------------------------------------------ the fitted PDF reads like the preview

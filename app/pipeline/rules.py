@@ -1817,13 +1817,17 @@ _SO_ENDING = re.compile(r",?\s+so\s+(?:that\s+)?(?!(?:far|much|many|few|long|wel
 MAX_SO_ENDINGS_PER_JOB = 1
 
 
+def ends_on_so(bullet: str) -> bool:
+    """Whether a bullet ends with a "so ..." clause, as so_endings reads one (after its first 30%)."""
+    return any(m.start() > len(bullet) * 0.3 for m in _SO_ENDING.finditer(bullet))
+
+
 def so_endings(resume: Resume) -> list[tuple[str, list[str]]]:
     """(employer, its bullets) for each job where more than one bullet ends with a "so ..." clause: the reviewer asked
     for varied endings."""
     found = []
     for exp in resume.experience:
-        ending = [bullet for bullet in exp.bullets
-                  if any(m.start() > len(bullet) * 0.3 for m in _SO_ENDING.finditer(bullet))]
+        ending = [bullet for bullet in exp.bullets if ends_on_so(bullet)]
         if len(ending) > MAX_SO_ENDINGS_PER_JOB:
             found.append((resume.profile.companies[exp.company_index].name, ending))
     return found

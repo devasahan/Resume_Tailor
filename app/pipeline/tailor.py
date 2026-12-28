@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
+import re
 import time
 from datetime import date
 
@@ -12,8 +14,11 @@ from ..llm.router import Router, keeps_settings
 from ..llm.schema import strict_json_schema
 from ..prompts import (
     PROMPT_VERSION,
+    bullets_block,
     cover_system,
     cover_user,
+    fill_lines_system,
+    fill_user,
     line_targets,
     revise_user,
     tailor_system,
@@ -24,6 +29,7 @@ from ..schemas import (
     MAX_CERTIFICATIONS,
     CoverLetter,
     CoverLetterOut,
+    FillLines,
     FitStyle,
     Flag,
     JDAnalysis,
@@ -36,7 +42,7 @@ from ..schemas import (
 )
 from ..storage.db import Database
 from ..timing import Steps
-from . import languages, rules, spelling, validate
+from . import languages, rules, spelling, tense, validate
 from .facts import candidate_facts, is_current, unexpired_certifications
 from .fit import (
     MAX_PAGES,
@@ -52,6 +58,7 @@ from .generate import (
     generate_validated,
     record_sent,
 )
+from .job_facts import light_spec
 from .page_fit import (
     TWO_PAGES,
     Fitted,
@@ -386,6 +393,15 @@ def few_figures_fix(company: str, count: int) -> str:
 # Texts that end short (rules.short_endings, prompt v56): the summary, or this many bullets, ask for the rewrite pass
 # even past the time limit; fewer bullets are polish, named only along with other fixes (and then the limit stays)
 SHORT_BULLETS_REQUIRED = 3
+# The quick line fix (prompt v57, item 19: faster without a weaker resume). A draft whose only problems are texts that
+# end short, and certification names in them, no longer gets the full rewrite pass (the whole rulebook again, at the
+# model's own effort): only those texts are sent, with their own short rules (fill_lines_system.md), at low effort
+# (job_facts.light_spec) and with an answer of at most QUICK_FIX_MAX_TOKENS, thinking included, asking for 2 or 3
+# versions of each. Code keeps the first version that passes every check (refine's passes). It runs past the time limit
+# as the rewrite it replaces did, but is waited for at most QUICK_FIX_SECONDS: an answer that is late, fails or leaves
+# a text that asked for it unfixed gets the full rewrite pass instead, as before (Ask.fallback).
+QUICK_FIX_SECONDS = 30.0
+QUICK_FIX_MAX_TOKENS = 8000
 _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth")
 _LINES = ("no line", "one line", "two lines", "three lines", "four lines", "five lines")
 
@@ -418,6 +434,59 @@ def short_ending_fix(ending: rules.Ending, resume: Resume) -> str:
     if count > 1:
         return f"{text} or cut about {ending.cut} so it ends on {sooner}."
     return f"{text} so it fills the line."
+
+
+_REF_MARK = re.compile(r"^\s*\[[^\]]*\]\s*")  # a ref the model wrote before a text or a version ('[0.3] ')
+
+
+def _text_at(resume: Resume, company_index: int | None, index: int | None) -> str:
+    """The summary (`company_index` None), or the bullet at `index` of the job at `company_index`."""
+    if company_index is None:
+        return resume.summary
+    return next(exp.bullets[index] for exp in resume.experience if exp.company_index == company_index)
+
+
+def _with_text(resume: Resume, company_index: int | None, index: int | None, text: str) -> Resume:
+    """A copy of the resume with the summary (`company_index` None), or one bullet, replaced by `text`."""
+    probe = resume.model_copy(deep=True)
+    if company_index is None:
+        probe.summary = text
+    else:
+        exp = next(exp for exp in probe.experience if exp.company_index == company_index)
+        exp.bullets[index] = text
+    return probe
+
+
+def polish_fixes(resume: Resume, analysis: JDAnalysis, paper: str) -> dict[str, list[str]] | None:
+    """The quick line fix's lines for the polish the rewrite pass would name along with it (reviewer_feedback with a
+    fix round asked): each by the text it is about ('summary', or 'company_index.index' for a bullet), or None when
+    one is about no single text the quick fix can send (a bullet of 3 lines, a summary over its lines) or asks for
+    more than an edit that keeps the text's figures and claims can give (a summary that names too few of the post's
+    must-haves or none of the bullets' figures, rules.summary_strength): the full rewrite names those. Each line is
+    checked in the versions too (the quick fix's passes)."""
+    long, summary_lines = rules.long_text(resume, paper)
+    if long or summary_lines or rules.summary_strength(resume, analysis):
+        return None
+    refs = {bullet: f"{exp.company_index}.{index}" for exp in resume.experience
+            for index, bullet in enumerate(exp.bullets)}
+    found: dict[str, list[str]] = {}
+
+    def add(ref: str, line: str) -> None:
+        found.setdefault(ref, []).append(line)
+
+    for bullet in rules.weak_openers(resume):
+        add(refs[bullet], "It opens with a weak verb: open it with a strong, specific verb in the past tense.")
+    for _company, bullet, _current in validate.tense_slips(resume):
+        add(refs[bullet], "It is not in the past tense: write it in the past tense, changing only the verbs.")
+    for _company, bullets in rules.so_endings(resume):
+        for bullet in bullets:
+            add(refs[bullet], "Its job has more than one bullet that ends with a \"so ...\" clause: say its result "
+                              "another way (lead with it, or join it with \"cutting\", \"saving\" or \"to\").")
+    if rules.self_praise(resume.summary):
+        add("summary", "It praises the candidate: say what was done instead.")
+    if rules.summary_skill_list(resume):
+        add("summary", "It lists skills again: name the tools only inside what was built or done.")
+    return found
 
 
 def summary_strength_fix(named: list[str], more: list[str], no_figure: bool) -> str:
@@ -796,7 +865,9 @@ async def run_tailor(
     say why. The time limit decides whether the rewrite pass runs, except for one that removes a certification claim
     or adds what the post requires (prompt v55: a required skill, the post's language or its keywords, under 80% of
     them), or fills a summary, or 3 or more bullets, that end on a short last line (prompt v56), which always runs, so
-    such a resume takes a little longer."""
+    such a resume takes a little longer. When short last lines (and certification names in the text) are the only
+    problems, the quick line fix runs instead of the full rewrite (prompt v57, QUICK_FIX_SECONDS); the full rewrite
+    runs when it gets no version that passes. The run's timing record names each call and why a fix was asked for."""
     started, steps = time.perf_counter(), steps or Steps()
     settings = router.settings()
     paper = settings["paper_size"]
@@ -829,6 +900,7 @@ async def run_tailor(
     letter_outcome: Outcome = Outcome()
     letter_sending = asyncio.Event()  # set by the letter just before its model is asked
     letter_absorbed, letter_seconds = False, 0.0
+    rewrite_reasons: list[str] = []  # why the draft was asked to be fixed (RunTiming.rewrite), set by refine
     warming: asyncio.Task | None = None  # opening the draft model's connection while the run sets up
     steps.mark("setup")
 
@@ -838,6 +910,7 @@ async def run_tailor(
         await asyncio.sleep(0)  # under way before anything else: its connection is set up alongside the steps below
         schema = strict_json_schema(TailorOutput)
         revision_schema = strict_json_schema(TailorRevision)
+        fill_schema = strict_json_schema(FillLines)
         steps.mark("models")
 
         # the page plan leaves room for every certification the resume prints (page_fit._plan_resume)
@@ -886,8 +959,11 @@ async def run_tailor(
             Plan B: every job keeps the title the profile holds (before the resume is built, so a title left out never
             fails the draft, and again at the end, after the spelling: word for word); the headline is the post's role
             (never a special title: general_role_fixes, which changes no title there) and the summary opens with it
-            (same_headline); no title is corrected."""
+            (same_headline); no title is corrected. Since prompt v57 the analysis's seniority is read from the post's
+            title (validate.seniority_of): the model is no longer asked for it."""
             validate.clean_analysis(out.jd_analysis, certification_names(out))
+            if validate.quick_line_fix(result.prompt_version):  # read from the post's title, no longer asked (v57)
+                out.jd_analysis.seniority = validate.seniority_of(out.jd_analysis.target_role)
             if plan_b:
                 for entry in out.sections.experience:
                     if 0 <= entry.company_index < len(profile.companies):
@@ -1043,7 +1119,12 @@ async def run_tailor(
             rules.short_endings, measured at the run's style, each named with the words to add or cut,
             short_ending_fix; a summary over its 4 lines by its own line, the long summary's, from reviewer_feedback);
             a draft whose only problems are polish (weak bullets, figures, plain words, copies, the few-figures line)
-            keeps the limit, and 1 or 2 bullets that end short are named only along with other fixes."""
+            keeps the limit, and 1 or 2 bullets that end short are named only along with other fixes.
+            Since prompt v57, a required pass whose only problems are texts that end short and certification names in
+            the summary or the bullets (with polish lines only about those same texts) is the quick line fix
+            (quick_fix): those texts alone, at low effort, with the full rewrite as its fallback. Why the pass was
+            asked is kept for the timing record (rewrite_reasons)."""
+            rewrite_reasons.clear()
             feedback = []
             density = validate.metric_density_problems(value[1], own_figures)
             if density:
@@ -1238,7 +1319,10 @@ async def run_tailor(
             short_bullets = sum(ending.company_index is not None for ending in endings)
             short_required = (any(ending.company_index is None for ending in found)
                               or short_bullets >= SHORT_BULLETS_REQUIRED)
-            feedback += reviewer_feedback(value[1], bool(feedback) or short_required, value[0].jd_analysis)
+            # the problems found so far that only the full rewrite can fix: all but the certification line
+            others = len(feedback) - (1 if named else 0)
+            polish = reviewer_feedback(value[1], bool(feedback) or short_required, value[0].jd_analysis)
+            feedback += polish
             if endings and (short_required or feedback):
                 feedback.append(
                     "These texts end on a short last line, which looks unfinished: "
@@ -1251,6 +1335,13 @@ async def run_tailor(
             if not feedback:
                 return None
             output, resume, first_notes = value
+            # a certification claim is removed, and a must-have the summary and bullets do not show, the post's
+            # language or its keywords (under 80%) written in, even past the time limit (prompt v55), and so is a
+            # summary, or 3 or more bullets, that ends on a short last line (prompt v56)
+            required = bool(named or coverage or missing or keywords or short_required)
+            rewrite_reasons[:] = [reason for reason, why in (
+                ("certification", named), ("must-have", coverage), ("language", missing), ("keywords", keywords),
+                ("short endings", short_required)) if why] if required else ["polish"]
 
             def revised(data: dict):
                 """The fixed draft, with the first draft's notes that are still true of it (first_draft_notes)."""
@@ -1259,11 +1350,8 @@ async def run_tailor(
                 out, fixed, notes = build(applied)
                 return out, fixed, first_draft_notes(first_notes, resume, fixed, written) + notes
 
-            return Ask(
-                # a certification claim is removed, and a must-have the summary and bullets do not show, the post's
-                # language or its keywords (under 80%) written in, even past the time limit (prompt v55), and so is a
-                # summary, or 3 or more bullets, that ends on a short last line (prompt v56)
-                required=bool(named or coverage or missing or keywords or short_required),
+            full = Ask(
+                required=required,
                 user=revise_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
                                  analysis=without_certifications(output), plan=output.career_plan,
                                  draft=draft_text(resume), problems=" ".join(feedback),
@@ -1273,6 +1361,151 @@ async def run_tailor(
                 parse=revised,
                 context={**context, "draft": resume.model_dump(exclude={"profile"})},  # read only by the demo models
             )
+            # only texts that end short and certification names in them, and nothing else the full rewrite must fix
+            if (required and not others and not path and not coverage and not keywords and not missing
+                    and validate.quick_line_fix(result.prompt_version)):
+                quick = quick_fix(value, endings, named, bool(polish), revised, full)
+                if quick is not None:
+                    return quick
+            return full
+
+        def quick_fix(value, endings: list[rules.Ending], named: list[tuple[str, str]], polished: bool, revised,
+                      full: Ask) -> Ask | None:
+            """The quick line fix (QUICK_FIX_SECONDS) for a draft whose only problems are `endings` (texts that end on
+            a short last line, each a bullet of one or two lines or a summary of up to 4) and `named` (certification
+            names in the text), or None when it cannot be used: a name in the headline or the specialties, a summary
+            over its lines, or a polish line (`polished`: reviewer_feedback's) about a text it does not fix. Each text
+            is sent with its job, its length, its fix (short_ending_fix: the words to add or cut, line_targets: the
+            characters of full lines), the must-have phrases and keywords it shows and its figures, and in Plan B
+            that job's original bullets. The answer goes through `revised` (build() and first_draft_notes) as the full
+            rewrite's does; `full` is asked instead when it does not pass (quick_parsed)."""
+            output, resume, _notes = value
+            analysis = output.jd_analysis
+            names = certification_names(output)
+            if any(not where.startswith(("summary", "experience:")) for where, _term in named):
+                return None
+            texts: dict[str, tuple[int | None, int | None, str]] = {}  # ref -> (company_index, index, text)
+            fixes: dict[str, list[str]] = {}
+            for ending in endings:
+                ref = "summary" if ending.company_index is None else f"{ending.company_index}.{ending.index}"
+                texts[ref] = (ending.company_index, ending.index, _text_at(resume, ending.company_index, ending.index))
+                fixes[ref] = [short_ending_fix(ending, resume)]
+            for where, _term in named:
+                places = ([(None, None, resume.summary)] if where == "summary" else
+                          [(exp.company_index, index, bullet) for exp in resume.experience
+                           if f"experience:{exp.company_index}" == where for index, bullet in enumerate(exp.bullets)])
+                for company_index, index, text in places:
+                    found = validate.certifications_named(text, names)
+                    if found:
+                        ref = "summary" if company_index is None else f"{company_index}.{index}"
+                        texts[ref] = (company_index, index, text)
+                        fixes.setdefault(ref, []).append(
+                            "Remove these certification names: " + ", ".join(f"'{term}'" for term in found)
+                            + ". Keep the skill itself and the work it describes, and the text's length.")
+            touched = polish_fixes(resume, analysis, paper) if polished else {}
+            if touched is None or not set(touched) <= set(texts):
+                return None  # a polish line about another text: the full rewrite names it
+            for ref, extra in touched.items():
+                fixes[ref] += extra
+            terms = list(dict.fromkeys([*analysis.must_have_skills, *analysis.keywords]))
+            jobs = ({company_index for company_index, _index, _text in texts.values()} if "summary" not in texts
+                    else set(range(len(profile.companies))))
+            entries = []
+            for ref, (company_index, _index, text) in texts.items():
+                shown = [term for term in terms if validate.mentions(text, term)]
+                if company_index is None:
+                    head = (f"[{ref}] The summary: 3 sentences, {validate.SUMMARY_AIM} words; aim for about "
+                            f"{lines['summary_three']} characters on three full lines.")
+                else:
+                    company = profile.companies[company_index]
+                    exp = next(exp for exp in resume.experience if exp.company_index == company_index)
+                    end = "Present" if is_current(company, company_index) else company.end
+                    head = (f"[{ref}] A bullet of {company.name} ({exp.job_title}, {company.start} - {end}); aim for "
+                            f"about {lines['bullet_one']} characters (one full line) or {lines['bullet_two']} (two "
+                            "full lines).")
+                figures = validate.text_figures(text)
+                entry = [head, f"Text: {text}", f"Now: {len(text)} characters.", "Fix: " + " ".join(fixes[ref])]
+                if shown:
+                    entry.append("Keep word for word: " + ", ".join(shown) + ".")
+                if figures:
+                    entry.append("Keep every figure exactly as written, and add none.")
+                if plan_b:  # the summary draws on every job: all their original bullets are shown
+                    entry.append("Say only what that job's original bullets support." if company_index is not None
+                                 else "Say only what the jobs' original bullets support.")
+                entries.append("\n".join(entry))
+            originals = bullets_block([company if index in jobs else company.model_copy(update={"bullets": []})
+                                       for index, company in enumerate(profile.companies)]) if plan_b else ""
+            copied = set(validate.copied_posting_spans(resume, jd, analysis))
+
+            def passes(ref: str, text: str) -> bool:
+                """Whether a version of the text at `ref` may replace it: it ends on a full line (rules.text_ending,
+                the measure short_endings uses, at the run's paper; the page break of a two-page layout changes no
+                line's width) within its lines, gives exactly the text's figures, still shows every must-have phrase
+                and keyword the text showed, names no certification, adds no span copied from the job post; a bullet
+                is in the past tense, opens with no weak verb, says what changed (validate.weak_bullets) and ends on no
+                "so ..." clause, and the summary neither praises the candidate nor lists the skills again (the polish
+                lines polish_fixes sends)."""
+                company_index, index, original = texts[ref]
+                bullet = company_index is not None
+                ending = rules.text_ending(text, paper, bullet)
+                if ending.fill < rules.FULL_LINE or len(ending.lines) > (rules.MAX_BULLET_LINES if bullet
+                                                                         else rules.MAX_SUMMARY_LINES):
+                    return False
+                if validate.text_figures(text) != validate.text_figures(original):
+                    return False
+                if any(validate.mentions(original, term) and not validate.mentions(text, term) for term in terms):
+                    return False
+                if validate.certifications_named(text, names):
+                    return False
+                probe = _with_text(resume, company_index, index, text)
+                if set(validate.copied_posting_spans(probe, jd, analysis)) - copied:
+                    return False
+                if not bullet:
+                    return not (rules.self_praise(text) or rules.summary_skill_list(probe))
+                return not (validate.opens_weakly(text) or text in rules.weak_openers(probe) or rules.ends_on_so(text)
+                            or tense.other_tense(text, False) or tense.still_present(text)
+                            or any(weak == text for _company, weak, _why in validate.weak_bullets(probe, plan)))
+
+            def quick_parsed(data: dict):
+                """The versions that pass (passes), the first of each text's, applied as the full rewrite's answer is
+                (revised). Raises ValueError, so the full rewrite is asked instead, when the summary or a text that
+                names a certification has no version that passes, when 3 or more bullets would still end short, or
+                when the fixed draft, as built, still asks for a rewrite pass of its own (the summary or 3 or more
+                bullets end short, or a certification is named)."""
+                answer = FillLines.model_validate(data)
+                offered = {_REF_MARK.sub("", text.ref).strip(): text.candidates for text in answer.texts}
+                chosen: dict[str, str] = {}
+                for ref in texts:
+                    for candidate in offered.get(ref, [])[:3]:
+                        text = _REF_MARK.sub("", candidate).strip()
+                        if text and passes(ref, text):
+                            chosen[ref] = text
+                            break
+                left = [ref for ref in texts if ref not in chosen]
+                short_left = sum(ref != "summary" and ref in fixes and any("ends its" in fix for fix in fixes[ref])
+                                 for ref in left)
+                if ("summary" in left or short_left >= SHORT_BULLETS_REQUIRED
+                        or any(fix.startswith("Remove these certification") for ref in left for fix in fixes[ref])):
+                    raise ValueError(f"no version passed the checks for {', '.join(left)}")
+                bullets = [{"company_index": texts[ref][0], "bullet_index": texts[ref][1], "text": text}
+                           for ref, text in chosen.items() if ref != "summary"]
+                out, fixed, notes = revised({"summary": chosen.get("summary", ""), "bullets": bullets})
+                still = rules.short_endings(fixed, paper, run_style)
+                if (any(ending.company_index is None for ending in still)
+                        or sum(ending.company_index is not None for ending in still) >= SHORT_BULLETS_REQUIRED
+                        or (named and validate.certification_mentions(fixed, certification_names(out)))):
+                    raise ValueError("the fixed draft still ends short or names a certification")
+                return out, fixed, notes
+
+            return Ask(
+                user=fill_user(entries, originals), schema=fill_schema, schema_name="fill_lines", parse=quick_parsed,
+                # read only by the demo models: each text, whether it is a bullet, and the terms it shows
+                context={**context, "fill": [{"ref": ref, "text": text, "bullet": company_index is not None,
+                                              "terms": [term for term in terms if validate.mentions(text, term)]}
+                                             for ref, (company_index, _index, text) in texts.items()]},
+                required=True, system=fill_lines_system(paper),
+                light=functools.partial(light_spec, max_tokens=QUICK_FIX_MAX_TOKENS), wait=QUICK_FIX_SECONDS,
+                fallback=full)
 
         system_prompt = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan, paper=paper)
         user_prompt = tailor_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
@@ -1491,7 +1724,7 @@ async def run_tailor(
     result.latency_ms = int((time.perf_counter() - started) * 1000)
     result.timing = RunTiming(  # the steps so far: saving is not done yet
         steps=[(name, round(seconds, 3)) for name, seconds in steps.done], letter_seconds=round(letter_seconds, 2),
-        calls=outcome.calls, total_seconds=round(steps.total(), 2),
+        calls=outcome.calls, rewrite=list(rewrite_reasons), total_seconds=round(steps.total(), 2),
     )
     if save:
         db.save_run(result, profile_id, jd_hash(jd), user_id=user_id)
