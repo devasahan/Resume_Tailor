@@ -1838,7 +1838,7 @@ def own_sheet(resume: Resume, style: FitStyle, sheet: Sheet) -> Sheet:
             for bullet in bullets:
                 sheet.bullet(bullet)
 
-    kinds = [kind for kind, _words in own_sections(own)]
+    kinds = [kind for kind, _ in own_sections(own)]
     schools = [(*dated(school_runs(edu, style.layout, look), education_dates(edu, style.layout)),
                 [sheet.text_run(edu.details)] if edu.details else []) for edu in p.education]
     joined = "certifications" not in kinds  # the certifications under the education heading

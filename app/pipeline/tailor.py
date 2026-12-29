@@ -959,7 +959,7 @@ async def run_tailor(
         run_style = plan_style(paper, target, len(profile.companies), design)
         # what the texts are measured at: the paper's design sizes, or the run's own design (its font and sizes)
         own_style = run_style if design is not None else None
-        measure = own_style or paper
+        measured_at = own_style or paper
         steps.mark("bullet plan")
         # "certifications_section" False: the demo models list only the job post's certifications (none), as the
         # prompt's one-line rule asks a real model; "style": the run's own design, which the demo measures in
@@ -968,7 +968,7 @@ async def run_tailor(
                    "prompt_version": result.prompt_version}
         if own_style is not None:
             context["style"] = own_style.model_dump(mode="json")
-        lines = line_targets(measure)  # the characters a line holds on this paper (or in the run's own design)
+        lines = line_targets(measured_at)  # the characters a line holds on this paper (or in the run's own design)
         # what the person gave as true: the hints, the facts and their project notes (as the model reads them; Plan B:
         # and each job's title and original bullets)
         own_notes = validate.project_notes(profile, plan)
@@ -1390,7 +1390,7 @@ async def run_tailor(
                                  analysis=without_certifications(output), plan=output.career_plan,
                                  draft=draft_text(resume), problems=" ".join(feedback),
                                  certifications=profile.certifications, certifications_section=False,
-                                 pages=target, plan_mode=plan, paper=measure),
+                                 pages=target, plan_mode=plan, paper=measured_at),
                 schema=revision_schema, schema_name="tailor_revision",
                 parse=revised,
                 context={**context, "draft": resume.model_dump(exclude={"profile"})},  # read only by the demo models
@@ -1561,11 +1561,12 @@ async def run_tailor(
                 context={**context, "fill": [{"ref": ref, "text": text, "bullet": company_index is not None,
                                               "terms": [term for term in terms if validate.mentions(text, term)]}
                                              for ref, (company_index, _index, text) in texts.items()]},
-                required=True, system=fill_lines_system(measure),
+                required=True, system=fill_lines_system(measured_at),
                 light=functools.partial(light_spec, max_tokens=QUICK_FIX_MAX_TOKENS), wait=QUICK_FIX_SECONDS,
                 fallback=full)
 
-        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan, paper=measure)
+        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan,
+                                      paper=measured_at)
         user_prompt = tailor_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
                                   certifications=profile.certifications, certifications_section=False,
                                   pages=target, plan=plan)
@@ -1653,7 +1654,7 @@ async def run_tailor(
             for exp in fitted.resume.experience:
                 smaller[exp.company_index] = len(exp.bullets)
             shorter_system = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan,
-                                           paper=measure)
+                                           paper=measured_at)
             shorter_user = tailor_user(jd, profile.companies, hints, facts, shorten=True, bullets=smaller, today=today,
                                        certifications=profile.certifications, certifications_section=False,
                                        pages=target, plan=plan)
