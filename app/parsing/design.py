@@ -38,18 +38,24 @@ _SKILLS = re.compile(r"^(?:technical\s+|key\s+|core\s+|professional\s+)?(?:skill
                      r"(?:\s*(?:&|and)\s*\w+)?$", re.IGNORECASE)
 _KINDS = {"experience": "experience", "education": "education", "education_and_certifications": "education",
           "certifications": "certifications", "certifications_and_more": "certifications"}
-# Characters a bullet line starts with
-BULLET_MARKS = frozenset("\u2022\u00b7\u25aa\u25ab\u25e6\u2023\u25cf\u25cb\u25a0\u25a1\u25c6\u25c7\u2666\u2756"
-                         "\u27a2\u27a4\u25ba\u25b8\u2713\u2714-\u2013\u2014*>")
-# Word's bullets in its symbol fonts (Symbol, Wingdings), as the characters they draw
+# Word's bullets in its symbol fonts (Symbol, Wingdings), as the characters they draw. A Word file keeps such a mark
+# as a private character (U+F0A7), or as the plain character under it (U+00A7, a section sign) with the symbol font
+# named on its level; a PDF made by Word keeps the private character
 _SYMBOL_BULLETS = {"\uf0b7": "\u2022", "\uf0a7": "\u25aa", "\uf06e": "\u25a0", "\uf0d8": "\u27a2", "\uf076": "\u2756",
                    "\uf0fc": "\u2713", "\uf0a8": "\u25a1", "\uf0e0": "\u27a4", "\uf0d7": "\u25b8"}
+_SYMBOL_FONTS = ("symbol", "wingdings")
+# Characters a bullet line starts with
+BULLET_MARKS = frozenset("\u2022\u00b7\u25aa\u25ab\u25e6\u2023\u25cf\u25cb\u25a0\u25a1\u25c6\u25c7\u2666\u2756"
+                         "\u27a2\u27a4\u25ba\u25b8\u2713\u2714-\u2013\u2014*>") | frozenset(_SYMBOL_BULLETS)
 MAX_PARAGRAPHS = 400  # Word paragraphs looked at: a resume has far fewer
 
 
 def section_kind(text: str) -> str | None:
-    """What a heading line holds (schemas.SECTION_KINDS), or None for a line that is no heading of one of them."""
+    """What a heading line holds (schemas.SECTION_KINDS), or None for a line that is no heading of one of them. A
+    heading set with wide letter spacing ('E X P E R I E N C E') is read without its spaces."""
     words = " ".join(text.split()).strip(" :")
+    if " " in words and all(len(token) == 1 for token in words.split()):
+        words = words.replace(" ", "")
     if not words or len(words) > 40:
         return None
     if _SUMMARY.match(words):
@@ -86,18 +92,29 @@ def read_design(data: bytes, filename: str) -> SourceDesign | None:
 
 
 # ---------------------------------------------------------------------- PDF
-def _hex(color) -> str:
-    """A pdfplumber colour (gray, RGB or CMYK, 0..1) as '#RRGGBB'; black for none."""
+def _hex(color, space=None) -> str | None:
+    """A pdfplumber colour (gray, RGB or CMYK, 0..1) as '#RRGGBB'; black for none. `space` is its colour space as
+    pdfplumber names it (a letter's 'ncs'), when known: a spot colour ('Separation', 'DeviceN') is read as a gray as
+    dark as its tint; any other space ('Indexed', 'Lab', 'Pattern'), or a value that is no number, gives None (not
+    known: the caller takes the body's colour, or black)."""
     if color is None:
         return "#000000"
-    values = [float(v) for v in (color if isinstance(color, list | tuple) else [color])]
+    values = list(color) if isinstance(color, list | tuple) else [color]
+    if not values or not all(isinstance(v, int | float) and not isinstance(v, bool) for v in values):
+        return None
+    values = [float(v) for v in values]
+    name = str(space or "")
+    if name in ("Separation", "DeviceN"):
+        values = [1.0 - values[0]] if len(values) == 1 else []
+    elif name and name not in ("DeviceGray", "DeviceRGB", "DeviceCMYK") and "ICC" not in name:
+        return None
     if len(values) == 1:
         values *= 3
     elif len(values) == 4:
         c, m, y, k = values
         values = [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)]
     elif len(values) != 3:
-        return "#000000"
+        return None
     return "#" + "".join(f"{round(min(1.0, max(0.0, v)) * 255):02X}" for v in values)
 
 
@@ -106,7 +123,8 @@ def _half(size: float) -> float:
 
 
 def _most(values) -> object:
-    counted = Counter(values)
+    """The most common value, None left out; None for none."""
+    counted = Counter(value for value in values if value is not None)
     return counted.most_common(1)[0][0] if counted else None
 
 
@@ -129,6 +147,7 @@ def _read_pdf(data: bytes) -> SourceDesign | None:
         size = _most(_half(c["size"]) for c in letters)
         body_letters = [c for c in letters if _half(c["size"]) == size]
         font_name = _most(c["fontname"] for c in body_letters)
+        body_color = _most(_hex(c.get("non_stroking_color"), c.get("ncs")) for c in body_letters) or "#000000"
         first, lines, _rules = pages[0]
         width, height = first.width, first.height
         left = min(line["x0"] for _p, page_lines, _r in pages for line in page_lines)
@@ -151,7 +170,8 @@ def _read_pdf(data: bytes) -> SourceDesign | None:
             values.update(heading_font=clean_font_name(heading_font), heading_size=_line_size(heading),
                           heading_bold=font_style(heading_font)[0],
                           heading_caps=all(h[3]["text"].isupper() for h in headings),
-                          heading_color=_most(_hex(c.get("non_stroking_color")) for c in chars))
+                          heading_color=_most(_hex(c.get("non_stroking_color"), c.get("ncs")) for c in chars)
+                          or body_color)
             under = _rule_under(headings)
             if under:
                 values.update(heading_rule=True, rule_width=under[0], rule_color=under[1])
@@ -162,13 +182,14 @@ def _read_pdf(data: bytes) -> SourceDesign | None:
         dated = [line for _p, page_lines, _r in pages for line in page_lines
                  if line["x1"] >= right - 2 and (DATE_RANGE_RE.search(line["text"]) or
                                                  POINT_RE.search(line["text"][-12:]))]
-        date_color = _most(_hex(line["chars"][-1].get("non_stroking_color")) for line in dated)
-        body_color = _most(_hex(c.get("non_stroking_color")) for c in body_letters)
+        date_color = _most(_hex(line["chars"][-1].get("non_stroking_color"), line["chars"][-1].get("ncs"))
+                           for line in dated)
+        name_color = _most(_hex(c.get("non_stroking_color"), c.get("ncs")) for c in name_chars)
         return SourceDesign(
             source="pdf", font=clean_font_name(font_name), family=look_alike(font_name), size=size,
             name_font=clean_font_name(name_font), name_size=_line_size(name), name_bold=font_style(name_font)[0],
             name_caps=name["text"].isupper(), name_centered=abs(middle - width / 2) < 0.05 * width
-            and name["x0"] > left + 10, name_color=_most(_hex(c.get("non_stroking_color")) for c in name_chars),
+            and name["x0"] > left + 10, name_color=name_color or body_color,
             body_color=body_color, date_color=date_color or body_color, margin_in=left / 72, top_in=top / 72,
             line_spacing=spacing or 1.2, bullet=bullet[0] if bullet else "\u2022",
             bullet_indent=bullet[1] if bullet else 14.0, dates_right=bool(dated),
@@ -190,7 +211,8 @@ def _rule_under(headings: list) -> tuple[float, str] | None:
                 break
     if len(found) * 2 < len(headings) or not found:
         return None
-    return round(statistics.median(width for width, _color in found), 2), _most(color for _w, color in found)
+    return (round(statistics.median(width for width, _color in found), 2),
+            _most(color for _w, color in found) or "#000000")
 
 
 def _heading_gaps(headings: list, size: float, ruled: bool) -> dict:
@@ -229,7 +251,8 @@ def _bullet(pages: list, left: float) -> tuple[str, float] | None:
         for line in lines:
             chars = [c for c in line["chars"] if not c["text"].isspace()]
             if len(chars) > 2 and chars[0]["text"] in BULLET_MARKS and chars[1]["x0"] - chars[0]["x1"] > 1:
-                found.append((chars[0]["text"], round(chars[1]["x0"] - left)))
+                mark = chars[0]["text"]
+                found.append((_SYMBOL_BULLETS.get(mark, mark), round(chars[1]["x0"] - left)))
     if not found:
         return None
     mark = _most(mark for mark, _x in found)
@@ -275,14 +298,14 @@ class _Word:
             style, seen = style.base_style, seen + 1
 
     def _font_of(self, rpr) -> str | None:
+        """The font a run's properties name: the theme's font when they name one (Word then ignores the ascii and
+        hAnsi names, which may be stale), else the ascii or hAnsi name."""
         fonts = None if rpr is None else rpr.find(qn("w:rFonts"))
         if fonts is None:
             return None
-        name = fonts.get(qn("w:ascii")) or fonts.get(qn("w:hAnsi"))
-        if name:
-            return name
         theme = fonts.get(qn("w:asciiTheme")) or fonts.get(qn("w:hAnsiTheme")) or ""
-        return self.theme.get("major" if theme.startswith("major") else "minor") if theme else None
+        themed = self.theme.get("major" if theme.startswith("major") else "minor") if theme else None
+        return themed or fonts.get(qn("w:ascii")) or fonts.get(qn("w:hAnsi")) or None
 
     def run_value(self, run, paragraph, read):
         """`read(rPr)` on the run, then its character style, then the paragraph's styles, then the defaults: the first
@@ -411,6 +434,10 @@ class _Word:
             return None
         text = level.find(qn("w:lvlText"))
         mark = (text.get(qn("w:val")) or "") if text is not None else ""
+        fonts = level.find(f"{qn('w:rPr')}/{qn('w:rFonts')}")
+        symbol = "" if fonts is None else fonts.get(qn("w:ascii")) or fonts.get(qn("w:hAnsi")) or ""
+        if len(mark) == 1 and ord(mark) < 0x100 and symbol.lower() in _SYMBOL_FONTS:
+            mark = chr(0xF000 + ord(mark))  # the symbol font's character: '\u00a7' in Wingdings is its square
         mark = _SYMBOL_BULLETS.get(mark, mark)
         if mark == "o":  # Courier New's small letter o: a hollow circle
             mark = "\u25e6"

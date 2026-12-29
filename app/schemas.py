@@ -192,6 +192,20 @@ _HEX = re.compile(r"#?([0-9a-fA-F]{6})")
 SECTION_KINDS = ("summary", "experience", "education", "certifications", "skills")
 
 
+def _luminance(color: str) -> float:
+    """How light a '#RRGGBB' colour is, from 0 (black) to 1 (white): the relative luminance of the WCAG contrast
+    rules. Text above PALE has less than about 3 to 1 contrast on a white page."""
+    def linear(value: int) -> float:
+        share = value / 255
+        return share / 12.92 if share <= 0.03928 else ((share + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear(int(color[i:i + 2], 16)) for i in (1, 3, 5))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+PALE = 0.3
+
+
 def _clamp(value: float, low: float, high: float) -> float:
     return round(min(high, max(low, float(value))), 3)
 
@@ -259,8 +273,20 @@ class SourceDesign(BaseModel):
         for key in ("name_color", "heading_color", "rule_color", "body_color", "date_color"):
             found = _HEX.fullmatch(str(getattr(self, key)).strip())
             setattr(self, key, "#" + found.group(1).upper() if found else "#000000")
+        # white or pale text (as a template prints it on a dark band or in a shaded sidebar) cannot be read on the
+        # plain white page of the own design: the body falls back to black, the other text to the body's colour
+        if _luminance(self.body_color) > PALE:
+            self.body_color = "#000000"
+        for key in ("name_color", "heading_color", "date_color"):
+            if _luminance(getattr(self, key)) > PALE:
+                setattr(self, key, self.body_color)
+        if _luminance(self.rule_color) > PALE:
+            self.rule_color = self.heading_color
+        # one mark that is no letter or digit; never a symbol font's private character or a section sign (the
+        # Wingdings square as some editors store it): those print as a box or the wrong mark
         bullet = self.bullet.strip()
-        self.bullet = bullet if len(bullet) == 1 and not bullet.isalnum() else "\u2022"
+        self.bullet = bullet if len(bullet) == 1 and not bullet.isalnum() and bullet != "\u00a7" and not (
+            0xE000 <= ord(bullet) <= 0xF8FF) else "\u2022"
         for font, family in (("font", "family"), ("name_font", "name_family"), ("heading_font", "heading_family")):
             if getattr(self, family) not in FAMILIES and (getattr(self, font) or family == "family"):
                 setattr(self, family, look_alike(getattr(self, font)))

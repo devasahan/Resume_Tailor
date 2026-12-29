@@ -827,7 +827,11 @@ def _fit_own(planned: Trim, paper: str, target: int, analysis: JDAnalysis | None
     margins, then the gaps closer: fit.own_ladder); only when even the compact steps do not hold it, the fewest bullets
     removed (trim_to_page, at the compact steps), at the largest step that then fits. One page that cannot be reached
     even so gives two pages from the untrimmed draft, in the same order; text over two pages even then keeps the
-    shortest version at the step with the fewest pages. A note says when the font was made smaller."""
+    shortest version at the step with the fewest pages. A note says when the font was made smaller.
+    A known trade-off: the run fills each bullet's last line (rules.short_endings, the quick line fix) at the source's
+    size, the ladder's first step. A smaller step puts more words on a line, so a bullet that was full there may end
+    short in a resume printed up to 1 pt smaller. The owner's order (make it smaller before cutting a bullet) is kept;
+    the endings are not measured again at the smaller step."""
     ladder = styles(style.paper, style.layout, style.break_before_job, style.design)
     floor = ladder[-2:]
     draft = planned.resume

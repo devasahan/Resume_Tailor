@@ -3,8 +3,11 @@
 A PDF can draw only the fonts the app bundles (app/render/fonts): the fonts inside an uploaded PDF are cut-down copies
 that cannot draw new words, and a Word file only names its fonts. So each font is drawn in a free font with the same
 letter widths, or one close to it: Calibri in Carlito, Cambria in Caladea, Arial, Helvetica and Aptos in Arimo, Times
-in Tinos, Georgia in Gelasio, any Garamond in EB Garamond, and Inter, Lato, Roboto and Open Sans in themselves. Any
-other font is drawn in Tinos when its name reads as a serif font, else in Arimo. The Word file names the real font.
+in Tinos, Georgia in Gelasio, any Garamond in EB Garamond, and Inter, Lato, Roboto and Open Sans in themselves. The
+fonts of a LaTeX resume (Computer Modern 'CMR10', 'NimbusRomNo9L', 'TeXGyreTermes', Libertine) are drawn in Tinos, and
+its sans fonts ('NimbusSanL', 'TeXGyreHeros') in Arimo. Any other font is drawn in Tinos when its name reads as a serif
+font, else in Arimo. The Word file names the real font, except a LaTeX font, which Word does not have: it names Times
+New Roman or Arial instead (word_font).
 
 Each bundled family has four styles (Regular, Bold, Italic, Bold Italic). EB Garamond and Inter were bundled before for
 the other designs: EB Garamond has no Bold Italic and Inter no italic, so those styles fall back to the nearest one
@@ -44,7 +47,13 @@ _SUBSET = re.compile(r"^[A-Z]{6}\+")  # 'ABCDEF+Calibri': the six letters a PDF 
 # a style named after the family: 'Calibri-Bold', 'Calibri,Bold', 'ArialMT', 'Arial-BoldItalicMT', 'ArimoBold'
 _STYLE_WORDS = r"(?:semi|demi|extra|ultra)?(?:bold|black|heavy|light|thin|medium)|italic|oblique|regular|normal"
 _SUFFIX = re.compile(rf"(?:[-,_ ]+(?:{_STYLE_WORDS}|mt|ps|psmt)+|(?:{_STYLE_WORDS}|psmt|mt|ps))+$", re.IGNORECASE)
-_BOLD = re.compile(r"bold|black|heavy|semibold|demibold", re.IGNORECASE)
+# 'CMBX12', 'SFBX1200': LaTeX's bold fonts say so only in their 'bx'
+_BOLD = re.compile(r"bold|black|heavy|semibold|demibold|^(?:cm|sf)bx|bx\d", re.IGNORECASE)
+# LaTeX's fonts (a name in small letters, without spaces): Computer Modern and its 'cm-super' copies, Latin Modern,
+# the Times, Palatino, Bookman and Schoolbook copies, Libertine, Utopia, STIX; and the sans ones
+_TEX_SERIF = re.compile(r"cm(?:r|bx|ti|sl|csc|b|u)\d|sf(?:rm|bx|ti|sl|cc)\d|lmroman|nimbusrom|"
+                        r"texgyre(?:termes|pagella|bonum|schola)|linlibertine|libertinus|utopia|stix")
+_TEX_SANS = re.compile(r"nimbussan|texgyreheros|lmsans|cmss\d|sfss\d")
 _ITALIC = re.compile(r"italic|oblique", re.IGNORECASE)
 
 
@@ -76,10 +85,25 @@ def look_alike(name: str) -> str:
     key = clean.lower().replace(" ", "")
     if "garamond" in key:
         return GARAMOND
+    if _TEX_SANS.match(key):
+        return "Arimo"
+    if _TEX_SERIF.match(key):
+        return "Tinos"
     for start, family in _LOOK_ALIKES:
         if key.startswith(start):
             return family
     return "Tinos" if _SERIF.search(clean) and not _SANS.search(clean) else "Arimo"
+
+
+def word_font(name: str) -> str:
+    """The font the Word file names for a source font: the font itself, or for a LaTeX font, which Word does not
+    have, the common font its look-alike copies (Times New Roman for Tinos, Arial for Arimo)."""
+    key = clean_font_name(name).lower().replace(" ", "")
+    if _TEX_SANS.match(key):
+        return "Arial"
+    if _TEX_SERIF.match(key):
+        return "Times New Roman"
+    return name
 
 
 def style_file(family: str, bold: bool, italic: bool) -> str:
@@ -88,15 +112,23 @@ def style_file(family: str, bold: bool, italic: bool) -> str:
     return f"{BUNDLED[family]}-{style or 'Regular'}.ttf"
 
 
+# Word's single line of the real fonts the look-alikes copy, as a share of the size. The look-alikes have the same
+# letter widths but not always the same line: Arimo's is 1.43 and Arial's 1.15, Gelasio's 1.66 and Georgia's 1.14
+REAL_SINGLE = {"Carlito": 1.221, "Arimo": 1.149, "Tinos": 1.149, "Caladea": 1.172, "Gelasio": 1.136}
+
+
 @cache
 def word_line(family: str) -> float:
-    """Word's single line spacing for a font, as a share of its size: its Windows ascent and descent (Calibri's, and so
-    Carlito's, 1.22). Read from the bundled look-alike's Regular file."""
+    """Word's single line spacing for a font, as a share of its size: the real font's for a look-alike (REAL_SINGLE:
+    Calibri's 1.22 for Carlito, Arial's 1.15 for Arimo), else the bundled font's own: its Windows ascent and descent
+    and its line gap, read from its Regular file."""
+    if family in REAL_SINGLE:
+        return REAL_SINGLE[family]
     files = {GARAMOND: "EBGaramond-Regular.ttf", INTER: "Inter-Regular.ttf"}
     path = FONT_DIR / (files.get(family) or style_file(family, False, False))
     font = TTFont(path, lazy=True)
     os2 = font["OS/2"]
-    return (os2.usWinAscent + os2.usWinDescent) / font["head"].unitsPerEm
+    return (os2.usWinAscent + os2.usWinDescent + font["hhea"].lineGap) / font["head"].unitsPerEm
 
 
 @cache

@@ -388,6 +388,10 @@ def _covered(family: tuple[str, ...] = tuple(WEIGHTS)) -> frozenset[int]:
     return frozenset.intersection(*(frozenset(advance_widths(weight)[0]) for weight in family))
 
 
+# a character some look-alikes of the own design lack, and the words they print it in
+SPELLED = {"\u20b9": "Rs ", "\u2191": "up ", "\u2193": "down ", "\u2192": "->", "\u2190": "<-"}
+
+
 class _Drawable(dict):
     """A str.translate table for the text a PDF draws, filled in as characters are met. Inter lacks a few characters
     that the font before it had: the ligatures in text copied out of a PDF (ﬁ ﬂ ﬀ ﬃ ﬄ) and invisible marks such as a
@@ -402,7 +406,9 @@ class _Drawable(dict):
     the fonts' glyph for it or not: fpdf2 places no marks, so it would print beside its letter, not on it.
     Each font family has its own table (DRAWABLE for Inter, CLASSIC_DRAWABLE for EB Garamond's upright styles and
     ITALIC_DRAWABLE for its italic): `family` names its weights. In EB Garamond a symbol it lacks (a star, a check
-    mark) is left out too, so it is not measured as an empty gap; Inter's table keeps it, as before."""
+    mark) is left out too, so it is not measured as an empty gap; Inter's table keeps it, as before.
+    A look-alike of the person's own design (layout 5) that lacks the rupee sign or an arrow (Caladea has no rupee sign,
+    Roboto no arrows) prints it in words (SPELLED: 'Rs 2.4 Cr', 'up 12'), so a figure never loses its currency."""
 
     def __init__(self, family: tuple[str, ...] = tuple(WEIGHTS)):
         super().__init__()
@@ -420,6 +426,9 @@ class _Drawable(dict):
             value = form
         elif all(ord(part) in covered for part in unicodedata.normalize("NFD", char)):
             value = unicodedata.normalize("NFD", char)
+        elif char in SPELLED and self.family[0] in DESIGN_WEIGHTS and all(ord(part) in covered
+                                                                             for part in SPELLED[char]):
+            value = SPELLED[char]
         elif category == "Cf" or (category == "So" and self.family != tuple(WEIGHTS)):
             value = None
         else:
@@ -1860,9 +1869,10 @@ def own_sheet(resume: Resume, style: FitStyle, sheet: Sheet) -> Sheet:
             sheet.para(names)
 
     def summary(words: str) -> None:
-        if resume.summary.strip():
-            own_heading(sheet, words)
-            sheet.para([sheet.text_run(resume.summary)])
+        if resume.summary.strip():  # the heading kept with the first two lines: the source may put it after the jobs
+            runs = [sheet.text_run(resume.summary)]
+            own_heading(sheet, words, keep=min(sheet.para_height(runs), 2 * sheet.size * sheet.line))
+            sheet.para(runs)
 
     def skills(words: str) -> None:
         if resume.skills:

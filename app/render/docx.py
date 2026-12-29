@@ -215,7 +215,7 @@ def _setup(style: FitStyle, margin_in: float, font_pt: float, *, author: str, ti
     section.left_margin = section.right_margin = Inches(margin_in)
     section.top_margin = section.bottom_margin = Inches(top)
     normal = doc.styles["Normal"]
-    font = own.font if own is not None else CLASSIC_FONT if classic else FONT
+    font = design_fonts.word_font(own.font) if own is not None else CLASSIC_FONT if classic else FONT
     normal.font.name = font
     fonts = normal.element.rPr.rFonts
     for key in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
@@ -230,7 +230,7 @@ def _setup(style: FitStyle, margin_in: float, font_pt: float, *, author: str, ti
         else CLASSIC_LINE / CLASSIC_WORD_LINE if classic else LINE / WORD_LINE)
     if own is not None:
         serif = design_fonts.look_alike(own.font) in ("Caladea", "Tinos", "Gelasio", design_fonts.GARAMOND)
-        _fallback_font(doc, own.font, own.family, "roman" if serif else "swiss")
+        _fallback_font(doc, font, own.family, "roman" if serif else "swiss")
     elif classic:
         _fallback_font(doc, CLASSIC_FONT, CLASSIC_FALLBACK, "roman")
     else:
@@ -613,7 +613,8 @@ def _list_bullet(doc, symbol: str, color: str) -> None:
 
 def own_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> bytes:
     """The Word copy of the person's own design (FitStyle.layout 5), mirroring the PDF (pdf.own_sheet): the font the
-    upload named (Word shows the bundled look-alike where it is not installed), its sizes, colours, line spacing and
+    upload named (Word shows the bundled look-alike where it is not installed; for a LaTeX font, which Word does not
+    have, Times New Roman or Arial: design_fonts.word_font), its sizes, colours, line spacing and
     margins; the name and heading in their own size, weight, colour and capitals, each heading with its line under it
     when the source has one; the sections in the source's order with its words; each job's company line and dates (on
     a right tab, or after the text when the source puts them there), its title line and its bullets in the source's
@@ -635,8 +636,8 @@ def own_docx(resume: Resume, style: FitStyle, document: str = "Resume") -> bytes
     _list_bullet(doc, own.bullet, own.body_color)
 
     def in_font(added, part: str) -> None:  # a name or heading in a font of its own
-        if own.font_of(part) != own.font:
-            added.font.name = own.font_of(part)
+        if design_fonts.word_font(own.font_of(part)) != design_fonts.word_font(own.font):
+            added.font.name = design_fonts.word_font(own.font_of(part))
 
     def para(runs: list[Run], size: float = body, before: float = 0.0, centred: bool = False):
         paragraph = doc.add_paragraph()
