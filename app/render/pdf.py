@@ -1,7 +1,8 @@
 """Resume and cover letter PDFs, drawn directly with fpdf2.
 
 Pure Python: no system libraries (no Pango/Cairo/GTK), so the file is the same on Windows, macOS and Linux. Bundled
-fonts only (Inter in four weights; EB Garamond for the new design, below), single column, real text, no tables, images
+fonts only (Inter in four weights; EB Garamond for the new design, below; free look-alikes of common resume fonts
+for a resume in the person's own design, own_sheet), single column, real text, no tables, images
 or icons: the layout ATS parsers read best. The contact line's email is clickable (an invisible link annotation over
 its text, so it looks as without it), and LinkedIn, GitHub and the website print as short words, 'LinkedIn', 'GitHub'
 and 'Portfolio', underlined and opening their addresses, as the owner's own resume does (contact_items); so does a
@@ -77,8 +78,10 @@ from ..schemas import (
     FitStyle,
     Resume,
     SkillGroup,
+    SourceDesign,
 )
 from ..timing import FONTS
+from . import design_fonts
 
 FONT_DIR = Path(__file__).parent / "fonts"
 
@@ -105,7 +108,26 @@ CLASSIC_WEIGHTS = {
     G_BOLD: ("EBGaramond", "B", "EBGaramond-Bold.ttf"),  # headings, companies, job titles, schools, labels
     G_SMALL_CAPS: ("EBGaramondSC", "", "EBGaramond-BoldSC.ttf"),  # the name
 }
-FONT_FILES = {**WEIGHTS, **CLASSIC_WEIGHTS}  # every weight a sheet may draw in, Inter's and EB Garamond's
+# The look-alike fonts of a resume in the person's own design (FitStyle.layout 5, Item 20: design_fonts.py), each
+# family in four styles: 'd-Carlito-BI' is Carlito Bold Italic. EB Garamond and Inter use the weights above (own_weight)
+DESIGN_WEIGHTS = {
+    f"d-{family}-{style}": (design_fonts.BUNDLED[family], style, design_fonts.style_file(family, "B" in style,
+                                                                                         "I" in style))
+    for family in design_fonts.BUNDLED for style in ("", "B", "I", "BI")
+}
+FONT_FILES = {**WEIGHTS, **CLASSIC_WEIGHTS, **DESIGN_WEIGHTS}  # every weight a sheet may draw in
+ITALIC_WEIGHTS = frozenset({G_ITALIC} | {key for key in DESIGN_WEIGHTS if key.endswith("I")})
+
+
+def own_weight(family: str, bold: bool = False, italic: bool = False) -> str:
+    """The weight a sheet draws a bundled family's style in (FONT_FILES): a look-alike's own four styles, EB Garamond's
+    Regular, Italic and Bold (its bold italic is Bold), and Inter's Regular and Bold (it has no italic)."""
+    if family == design_fonts.GARAMOND:
+        return G_BOLD if bold else G_ITALIC if italic else G_REGULAR
+    if family == design_fonts.INTER:
+        return BOLD if bold else REGULAR
+    style = ("B" if bold else "") + ("I" if italic else "")
+    return f"d-{family if family in design_fonts.BUNDLED else 'Arimo'}-{style}"
 
 # The design's colours
 INK = "#0F1216"  # the name, job titles, skills labels, degrees and certification names
@@ -414,6 +436,8 @@ DRAWABLE = _Drawable()
 CLASSIC_DRAWABLE = _Drawable(tuple(weight for weight in CLASSIC_WEIGHTS if weight != G_ITALIC))
 ITALIC_DRAWABLE = _Drawable((G_ITALIC,))
 DRAWABLE_LIMIT = 20_000  # far more than a resume in any script meets, and about 2 MB
+# each look-alike style's own table (the own design, layout 5), made when first used
+DESIGN_DRAWABLE: dict[str, _Drawable] = {}
 
 
 def drawable(text: str, weight: str = REGULAR) -> str:
@@ -421,7 +445,10 @@ def drawable(text: str, weight: str = REGULAR) -> str:
     a decomposed e with an acute accent, an e and then U+0301 as some systems type it, would put the accent beside the
     letter), then translated by its family's table (DRAWABLE for Inter, CLASSIC_DRAWABLE for EB Garamond's upright
     styles, ITALIC_DRAWABLE for its italic), which leaves out an accent no letter has with it."""
-    table = ITALIC_DRAWABLE if weight == G_ITALIC else CLASSIC_DRAWABLE if weight in CLASSIC_WEIGHTS else DRAWABLE
+    if weight in DESIGN_WEIGHTS:
+        table = DESIGN_DRAWABLE.get(weight) or DESIGN_DRAWABLE.setdefault(weight, _Drawable((weight,)))
+    else:
+        table = ITALIC_DRAWABLE if weight == G_ITALIC else CLASSIC_DRAWABLE if weight in CLASSIC_WEIGHTS else DRAWABLE
     return unicodedata.normalize("NFC", text).translate(table)
 
 
@@ -502,7 +529,8 @@ class Run:
 
     def __post_init__(self) -> None:
         self.weight = self.weight or (BOLD if self.bold else REGULAR)
-        self.bold = self.weight in (SEMIBOLD, BOLD, G_SEMIBOLD, G_BOLD, G_SMALL_CAPS)
+        self.bold = self.weight in (SEMIBOLD, BOLD, G_SEMIBOLD, G_BOLD, G_SMALL_CAPS) or (
+            self.weight in DESIGN_WEIGHTS and "B" in self.weight.rsplit("-", 1)[1])
         self.color = self.color or TEXT
 
 
@@ -646,10 +674,15 @@ class Sheet:
     `classic` makes a sheet of the owner's own design (FitStyle.layout 4): its body text, labels and bullet markers
     are EB Garamond in black (`body_weight`, `label_weight`, `ink`), a bullet's marker starts at the left margin and
     its text at CLASSIC_INDENT, and finish() loads only the EB Garamond styles it uses. Any other sheet is Inter's, as
-    before."""
+    before.
+
+    `own` (FitStyle.layout 5, Item 20) makes a classic sheet in the person's own design instead: its body text, labels,
+    colours, bullet symbol and hanging indent come from that design (SourceDesign), in its bundled look-alike fonts,
+    and finish() loads only the styles its text uses."""
 
     def __init__(self, paper: str, margin: float, size: float, line: float, title: str, author: str,
-                 lang: str = "en-US", top: float | None = None, spacing: float = 1.0, classic: bool = False):
+                 lang: str = "en-US", top: float | None = None, spacing: float = 1.0, classic: bool = False,
+                 own: SourceDesign | None = None):
         top = margin if top is None else top
         self.pdf = _blank_pdf(paper, margin, top)
         self.pdf.add_page()
@@ -666,11 +699,19 @@ class Sheet:
         self.width = self.pdf.w - 2 * margin
         self.bottom = self.pdf.h - top
         self.y = top
-        self.classic = classic
-        # the body text's weight and colour, a label's weight and a bullet marker's colour
+        self.classic = classic or own is not None
+        self.own = own
+        # the body text's weight and colour, a label's weight and a bullet marker's colour and symbol
         self.body_weight, self.label_weight = (G_REGULAR, G_BOLD) if classic else (REGULAR, SEMIBOLD)
         self.ink, self.label_ink, self.marker = (BLACK, BLACK, BLACK) if classic else (TEXT, INK, MARKER)
-        if classic:  # a bullet's marker at the left margin, its text (and its wrapped lines) at the hanging indent
+        self.mark = "\u2022"
+        if own is not None:  # the person's own design: a bullet's text at its own indent, scaled with the size
+            self.body_weight, self.label_weight = own_weight(own.family), own_weight(own.family, bold=True)
+            self.ink = self.label_ink = self.marker = own.body_color
+            if ord(own.bullet) in design_fonts.characters(own.family):
+                self.mark = own.bullet  # else the dot: a look-alike without the symbol would print a gap
+            self.text_x, self.bullet_x = own.bullet_indent * size / own.size, 0.0
+        elif classic:  # a bullet's marker at the left margin, its text (and its wrapped lines) at the hanging indent
             self.text_x, self.bullet_x = CLASSIC_INDENT * size, 0.0
         else:
             self.text_x = TEXT_INDENT * size  # a bullet's text, in points from the left margin
@@ -801,7 +842,7 @@ class Sheet:
         for index, line in enumerate(lines):
             self._ensure(height)
             if index == 0:
-                mark = "\u2022"
+                mark = self.mark
                 marker = Piece(mark, self.body_weight, text_width(mark, self.body_weight, self.size), self.marker)
                 self._draw([marker], self.margin + self.bullet_x, self.y, self.size, height)
             self._draw(line, self.margin + self.text_x, self.y, self.size, height)
@@ -895,12 +936,13 @@ class Sheet:
         self.y += height + HEADING_GAP * self.gap_unit
 
     def _fonts(self) -> list[tuple[str, str, str]]:
-        """The fonts finish() loads: Inter's four weights for an Inter sheet (as before), and for a classic sheet only
-        the EB Garamond styles its text uses, in CLASSIC_WEIGHTS' order (fpdf2 parses each file it loads)."""
+        """The fonts finish() loads: Inter's four weights for an Inter sheet (as before), and for a classic sheet (and
+        one in the person's own design) only the styles its text uses, in FONT_FILES' order (fpdf2 parses each file it
+        loads)."""
         if not self.classic:
             return list(WEIGHTS.values())
         used = {weight for note in self._notes if note[0] == "text" for _text, (weight, _c, _t), _w in note[1]}
-        return [value for weight, value in CLASSIC_WEIGHTS.items() if weight in used]
+        return [value for weight, value in FONT_FILES.items() if weight in used]
 
     def last_page_fill(self) -> float:
         """How full the last page is, 0..1: a second page holding a few lines is worth avoiding."""
@@ -1228,12 +1270,12 @@ def skills_label(group: SkillGroup) -> str:
     return f"{group.category}:"
 
 
-def classic_skills_column(groups: list[SkillGroup], size: float, width: float) -> float | None:
-    """Where the skills values start on a classic sheet (FitStyle.layout 4), in points from the left margin: after the
-    labels' column (C_LABEL_COLUMN, 1.5 in at the first step) or the widest bold label and a gap, whichever is wider.
-    None when that would take more than LABEL_COLUMN_LIMIT of the text width: the labels then go in line with their
-    values. The Word file uses it too."""
-    widest = max((text_width(skills_label(group), G_BOLD, size) for group in groups), default=0.0)
+def classic_skills_column(groups: list[SkillGroup], size: float, width: float, weight: str = G_BOLD) -> float | None:
+    """Where the skills values start on a classic sheet (FitStyle.layout 4, and 5 with its own bold `weight`), in
+    points from the left margin: after the labels' column (C_LABEL_COLUMN, 1.5 in at the first step) or the widest
+    bold label and a gap, whichever is wider. None when that would take more than LABEL_COLUMN_LIMIT of the text width:
+    the labels then go in line with their values. The Word file uses it too."""
+    widest = max((text_width(skills_label(group), weight, size) for group in groups), default=0.0)
     column = max(C_LABEL_COLUMN * size, widest + C_LABEL_GAP * size)
     return None if column > LABEL_COLUMN_LIMIT * width else column
 
@@ -1242,7 +1284,7 @@ def values_column(sheet: Sheet, groups: list[SkillGroup]) -> float | None:
     """Where the skills values start on `sheet`: skills_column on an Inter sheet, classic_skills_column on a classic
     one."""
     if sheet.classic:
-        return classic_skills_column(groups, sheet.size, sheet.width)
+        return classic_skills_column(groups, sheet.size, sheet.width, sheet.label_weight)
     return skills_column(groups, sheet.size, sheet.width)
 
 
@@ -1282,8 +1324,14 @@ def draw_skills(sheet: Sheet, groups: list[SkillGroup], in_line: bool = False) -
 def _resume_page(style: FitStyle, title: str = "", author: str = "", lang: str = "en-US") -> Sheet:
     """An empty resume sheet at `style`: its paper, side margins (the top and bottom ones TOP_MARGIN of them), body
     size and gaps. Since layout 4 a classic sheet (the owner's own design): EB Garamond, its tighter lines and its own
-    top and bottom margins (CLASSIC_TOP of the side ones)."""
+    top and bottom margins (CLASSIC_TOP of the side ones). Layout 5: a sheet in the person's own design
+    (FitStyle.design), with its line spacing and its top and bottom margins, less as much as the side ones are."""
     side = style.margin_in * 72
+    if style.layout >= 5 and style.design is not None:  # the person's own design: its own line spacing and margins
+        own = style.design
+        top = max(0.4, own.top_in - (own.margin_in - style.margin_in)) * 72  # as much smaller as the sides
+        return Sheet(style.paper, side, style.font_pt, own.line_spacing, title, author, lang, top=top,
+                     spacing=style.spacing, own=own)
     if style.layout >= 4:
         return Sheet(style.paper, side, style.font_pt, CLASSIC_LINE, title, author, lang, top=CLASSIC_TOP * side,
                      spacing=style.spacing, classic=True)
@@ -1333,9 +1381,12 @@ def items_on_one_line(groups: list[SkillGroup], style: FitStyle) -> list[int]:
 
 def resume_sheet(resume: Resume, style: FitStyle, document: str = "Resume") -> Sheet:
     """The resume laid out on pages: `pdf.page` pages, `last_page_fill()`, and the file from `finish()`. Since layout 4
-    (every new resume) in the owner's own design (classic_sheet)."""
+    (every new resume) in the owner's own design (classic_sheet); layout 5 (Plan B with a design read from the upload)
+    in the person's own design (own_sheet)."""
     p = resume.profile
     sheet = _resume_page(style, f"{p.name} - {document}", p.name, "en-GB" if document == "CV" else "en-US")
+    if sheet.own is not None:
+        return own_sheet(resume, style, sheet)
     if sheet.classic:
         return classic_sheet(resume, style, sheet)
     size, unit = sheet.size, sheet.gap_unit  # unit: the gaps between the body's parts
@@ -1428,6 +1479,27 @@ def page_break_job(style: FitStyle, jobs: int) -> int:
 
 
 # ---------------------------------------------------------------------- the owner's own design (layout 4)
+@dataclass(frozen=True)
+class Look:
+    """The weights and colours of a classic sheet's rows: the owner's design (CLASSIC_LOOK, black EB Garamond), or the
+    person's own (own_look, layout 5)."""
+    regular: str = G_REGULAR
+    bold: str = G_BOLD
+    italic: str = G_ITALIC
+    ink: str = BLACK
+    date_ink: str = BLACK
+
+
+CLASSIC_LOOK = Look()
+
+
+def own_look(design: SourceDesign) -> Look:
+    """The rows' weights and colours in the person's own design: its body family's styles and its colours."""
+    family = design.family
+    return Look(own_weight(family), own_weight(family, bold=True), own_weight(family, italic=True), design.body_color,
+                design.date_color)
+
+
 def draw_name(sheet: Sheet, name: str, body: float) -> None:
     """The name, centred, in EB Garamond Bold small capitals (G_SMALL_CAPS: its small letters drawn as the font's own
     small capitals, so a reader of the PDF's text still sees 'Taylor Quinn'), C_NAME_SIZE of the body (22 pt at the
@@ -1436,32 +1508,34 @@ def draw_name(sheet: Sheet, name: str, body: float) -> None:
     sheet.para([Run(name, weight=G_SMALL_CAPS, color=BLACK)], size=size, align="C", line=C_NAME_LINE)
 
 
-def classic_title_line(headline: str, specialties: Sequence[str], body: float, width: float) -> tuple[str, float]:
+def classic_title_line(headline: str, specialties: Sequence[str], body: float, width: float,
+                       weight: str = G_REGULAR) -> tuple[str, float]:
     """The line under the name and its size: the title, then ' | ' and each specialty ('Senior Data Engineer | Data
     Platforms | Spark | AWS'), at most MAX_SPECIALTIES of them, in the body size. The last specialty goes while the
     line would not fit on one line (the one-line rule of title_line); a title too long on its own is made smaller, to
-    no less than 80% of the body size, then wraps."""
+    no less than 80% of the body size, then wraps. Measured in `weight` (the person's own body font in layout 5)."""
     kept = [item.strip() for item in specialties if item.strip()][:MAX_SPECIALTIES]
-    while kept and text_width(CLASSIC_BAR.join([headline, *kept]), G_REGULAR, body) > width:
+    while kept and text_width(CLASSIC_BAR.join([headline, *kept]), weight, body) > width:
         kept.pop()
     line = CLASSIC_BAR.join([headline, *kept])
-    return line, fit_size(line, G_REGULAR, body, width, floor=0.8 * body)
+    return line, fit_size(line, weight, body, width, floor=0.8 * body)
 
 
-def classic_contact_runs(contact: Contact, size: float, width: float) -> list[list[Run]]:
+def classic_contact_runs(contact: Contact, size: float, width: float, look: Look = CLASSIC_LOOK,
+                         dot: str = CLASSIC_DOT) -> list[list[Run]]:
     """The contact line of the owner's design: the town, the phone and the email, then each link left on the profile
     (the Tailor page's ticks: main.chosen_links) as its word ('LinkedIn', underlined), joined by ' \\u2022 ', in black
     EB Garamond, each item with a link a run of its own (contact_items); a line breaks between two items when the next
-    does not fit."""
+    does not fit. In the person's own design (layout 5) in its `look`, the items joined by `dot` (' | ')."""
     lines: list[list[Run]] = []
     used = 0.0
     for item in contact_items(contact):
-        run = Run(item.text, weight=G_REGULAR, color=BLACK, link=item.link, underline=item.word)
-        dot = Run(CLASSIC_DOT, weight=G_REGULAR, color=BLACK)
-        item_w = text_width(item.text, G_REGULAR, size)
-        if lines and used + text_width(CLASSIC_DOT, G_REGULAR, size) + item_w <= width:
-            lines[-1] += [dot, run]
-            used += text_width(CLASSIC_DOT, G_REGULAR, size) + item_w
+        run = Run(item.text, weight=look.regular, color=look.ink, link=item.link, underline=item.word)
+        between = Run(dot, weight=look.regular, color=look.ink)
+        item_w = text_width(item.text, look.regular, size)
+        if lines and used + text_width(dot, look.regular, size) + item_w <= width:
+            lines[-1] += [between, run]
+            used += text_width(dot, look.regular, size) + item_w
         else:
             lines.append([run])
             used = item_w
@@ -1486,78 +1560,82 @@ def classic_heading(sheet: Sheet, text: str, keep: float = 0.0) -> None:
     sheet.y += height + below
 
 
-def _classic_row_lines(sheet: Sheet, left: list[Run], right: str) -> tuple[list[Line], float]:
+def _classic_row_lines(sheet: Sheet, left: list[Run], right: str, look: Look = CLASSIC_LOOK) -> tuple[list[Line],
+                                                                                                    float]:
     """A row's lines beside its dates, and the dates' width (body size, regular)."""
-    right_w = text_width(right, G_REGULAR, sheet.size) if right else 0.0
+    right_w = text_width(right, look.regular, sheet.size) if right else 0.0
     beside = sheet.width - (right_w + DATE_GAP * sheet.size if right else 0.0)
     return sheet.wrap(left, beside, sheet.size) or [[]], right_w
 
 
-def classic_row_height(sheet: Sheet, left: list[Run], right: str) -> float:
-    return len(_classic_row_lines(sheet, left, right)[0]) * sheet.size * sheet.line
+def classic_row_height(sheet: Sheet, left: list[Run], right: str, look: Look = CLASSIC_LOOK) -> float:
+    return len(_classic_row_lines(sheet, left, right, look)[0]) * sheet.size * sheet.line
 
 
-def classic_row(sheet: Sheet, left: list[Run], right: str) -> None:
-    """Text on the left, its dates right-aligned on the first line in the same size and black, real spaces between
-    them (as Sheet.row: a reader that groups text by position keeps the dates on their line)."""
+def classic_row(sheet: Sheet, left: list[Run], right: str, look: Look = CLASSIC_LOOK) -> None:
+    """Text on the left, its dates right-aligned on the first line in the same size and black (in the person's own
+    design, its `look`: its date colour), real spaces between them (as Sheet.row: a reader that groups text by position
+    keeps the dates on their line)."""
     height = sheet.size * sheet.line
-    lines, right_w = _classic_row_lines(sheet, left, right)
+    lines, right_w = _classic_row_lines(sheet, left, right, look)
     for index, line in enumerate(lines):
         sheet._ensure(height)
         sheet._draw(line, sheet.margin, sheet.y, sheet.size, height)
         if index == 0 and right:
             used = sum(piece.width for piece in line)
-            space_w = text_width(" ", G_REGULAR, sheet.size)
+            space_w = text_width(" ", look.regular, sheet.size)
             count = int((sheet.width - right_w - used) // space_w)
             if count > 0:
-                sheet._draw([Piece(" " * count, G_REGULAR, count * space_w, BLACK)], sheet.margin + used, sheet.y,
-                            sheet.size, height)
-            sheet._draw([Piece(right, G_REGULAR, right_w, BLACK)], sheet.margin + sheet.width - right_w, sheet.y,
-                        sheet.size, height)
+                sheet._draw([Piece(" " * count, look.regular, count * space_w, look.ink)], sheet.margin + used,
+                            sheet.y, sheet.size, height)
+            sheet._draw([Piece(right, look.regular, right_w, look.date_ink)], sheet.margin + sheet.width - right_w,
+                        sheet.y, sheet.size, height)
         sheet.y += height
 
 
-def company_runs(company: Company) -> list[Run]:
+def company_runs(company: Company, look: Look = CLASSIC_LOOK) -> list[Run]:
     """A job's first line in the owner's design: the company's name in bold, then ' | ' and its company line
-    (Company.about, exactly as written) in italic; the name alone when it has none."""
-    runs = [Run(company.name, weight=G_BOLD, color=BLACK)]
+    (Company.about, exactly as written) in italic; the name alone when it has none. In the person's own design, in its
+    `look`."""
+    runs = [Run(company.name, weight=look.bold, color=look.ink)]
     if company.about.strip():
-        runs += [Run(CLASSIC_BAR, weight=G_REGULAR, color=BLACK), Run(company.about.strip(), weight=G_ITALIC,
-                                                                      color=BLACK)]
+        runs += [Run(CLASSIC_BAR, weight=look.regular, color=look.ink), Run(company.about.strip(), weight=look.italic,
+                                                                            color=look.ink)]
     return runs
 
 
-def title_place_runs(company: Company, title: str) -> list[Run]:
+def title_place_runs(company: Company, title: str, look: Look = CLASSIC_LOOK) -> list[Run]:
     """A job's second line in the owner's design: the title in bold, then ', ' and the town, then ' (' work mode ')'
     when known: 'Senior Data Engineer, Austin, Texas (Remote)', 'Senior Data Engineer (Remote)', or the title alone."""
     after = (f", {company.location.strip()}" if company.location.strip() else "") + (
         f" ({company.mode.strip()})" if company.mode.strip() else "")
     if not title.strip():
         after = after.removeprefix(", ").strip()
-    runs = [Run(title.strip(), weight=G_BOLD, color=BLACK)] if title.strip() else []
-    return runs + ([Run(after, weight=G_REGULAR, color=BLACK)] if after else [])
+    runs = [Run(title.strip(), weight=look.bold, color=look.ink)] if title.strip() else []
+    return runs + ([Run(after, weight=look.regular, color=look.ink)] if after else [])
 
 
-def school_runs(edu: Education, layout: int) -> list[Run]:
+def school_runs(edu: Education, layout: int, look: Look = CLASSIC_LOOK) -> list[Run]:
     """An education row in the owner's design: the school in bold, then ', ' and the degree (degree_text: 'B.S. in
     Computer Science'); the degree alone in bold without a school."""
     degree = degree_text(edu, layout)
     if not edu.school.strip():
-        return [Run(degree, weight=G_BOLD, color=BLACK)]
-    return [Run(edu.school.strip(), weight=G_BOLD, color=BLACK)] + (
-        [Run(f", {degree}", weight=G_REGULAR, color=BLACK)] if degree else [])
+        return [Run(degree, weight=look.bold, color=look.ink)]
+    return [Run(edu.school.strip(), weight=look.bold, color=look.ink)] + (
+        [Run(f", {degree}", weight=look.regular, color=look.ink)] if degree else [])
 
 
-def certification_names(certifications: Sequence[Certification], label: bool = True) -> list[Run]:
+def certification_names(certifications: Sequence[Certification], label: bool = True,
+                        look: Look = CLASSIC_LOOK) -> list[Run]:
     """The Certifications line of the owner's design: 'Certifications:' in bold (when `label`), then every printed
     certification's name joined by ', '. A name with a safe link (web_link) carries it: a link over the name, in black
     and not underlined, so it reads as plain text; a name without one is plain text. No issuers, dates or words for
     the links."""
-    runs = [Run(CERTIFICATIONS_LABEL + " ", weight=G_BOLD, color=BLACK)] if label else []
+    runs = [Run(CERTIFICATIONS_LABEL + " ", weight=look.bold, color=look.ink)] if label else []
     for index, cert in enumerate(certifications):
         if index:
-            runs.append(Run(", ", weight=G_REGULAR, color=BLACK))
-        runs.append(Run(cert.name.strip(), weight=G_REGULAR, color=BLACK, link=web_link(cert.url)))
+            runs.append(Run(", ", weight=look.regular, color=look.ink))
+        runs.append(Run(cert.name.strip(), weight=look.regular, color=look.ink, link=web_link(cert.url)))
     return runs
 
 
@@ -1634,6 +1712,167 @@ def classic_sheet(resume: Resume, style: FitStyle, sheet: Sheet) -> Sheet:
     if resume.skills:
         classic_heading(sheet, "SKILLS", keep=sheet.size * sheet.line)
         draw_skills(sheet, resume.skills, style.inline_skills)
+    return sheet
+
+
+# ---------------------------------------------------------------------- the person's own design (layout 5)
+USUAL_ORDER = ("summary", "experience", "education", "certifications", "skills")  # where a section goes by default
+USUAL_WORDS = {"summary": "Summary", "experience": "Experience", "education": "Education",
+               "certifications": "Certifications", "skills": "Skills"}
+OWN_DOT = " | "  # between the contact line's items in the person's own design
+OWN_NAME_LINE, OWN_HEADING_LINE = 1.15, 1.2  # the name's and a heading's line height, as multiples of their size
+OWN_RULE_DROP = 0.15  # from a heading's line to its rule, as a share of the heading's size
+
+
+def own_sections(design: SourceDesign) -> list[tuple[str, str]]:
+    """(kind, heading words) of every section in the person's own design, in its order: the source's sections in the
+    source's order with its own words, and each section it has not (one of USUAL_ORDER) in its usual place, after the
+    one before it there, with its usual word. The words in capitals when the source's headings are. A source whose
+    education heading names the certifications too ('Education & Certifications') prints both under it: there is then
+    no certifications section of its own."""
+    from ..parsing.heuristic import CERT_WORD
+
+    order = [(section.kind, section.text) for section in design.sections]
+    kinds = [kind for kind, _text in order]
+    joined = any(kind == "education" and CERT_WORD.search(text) for kind, text in order)
+    for position, kind in enumerate(USUAL_ORDER):
+        if kind in kinds or (kind == "certifications" and joined):
+            continue
+        before = [kinds.index(k) for k in USUAL_ORDER[:position] if k in kinds]
+        at = max(before) + 1 if before else 0
+        order.insert(at, (kind, USUAL_WORDS[kind]))
+        kinds.insert(at, kind)
+    return [(kind, text.upper() if design.heading_caps else text) for kind, text in order]
+
+
+def own_heading(sheet: Sheet, text: str, keep: float = 0.0) -> None:
+    """A section heading in the person's own design: its words in the heading's font, size, weight and colour, then
+    the heading's line under it when the source has one (its width and colour, across the text width), with the
+    source's space above and under it (scaled with the size and the spacing). Kept on the page of its first entry
+    (`keep` is that entry's height); the space above it is left out at the top of a page."""
+    own = sheet.own
+    assert own is not None
+    scale = sheet.size / own.size
+    size = own.heading_size * scale
+    height = OWN_HEADING_LINE * size
+    gap = scale * sheet.gap_unit / sheet.size  # the source's points, at this size and spacing
+    if sheet.y > sheet.top + 0.01:
+        sheet.y += own.heading_before * gap
+    rule = OWN_RULE_DROP * size + own.rule_width if own.heading_rule else 0.0
+    below = rule + own.heading_after * gap
+    sheet.keep(height + below + keep)
+    weight = own_weight(own.family_of("heading"), own.heading_bold)
+    sheet._draw([Piece(text, weight, text_width(text, weight, size), own.heading_color)], sheet.margin, sheet.y,
+                size, height)
+    if own.heading_rule:
+        middle = sheet.y + height + OWN_RULE_DROP * size + own.rule_width / 2
+        sheet._notes.append(("line", own.rule_color, own.rule_width, sheet.margin, middle, sheet.margin + sheet.width,
+                             middle))
+    sheet.y += height + below
+
+
+def own_sheet(resume: Resume, style: FitStyle, sheet: Sheet) -> Sheet:
+    """The resume in the person's own design (FitStyle.layout 5, Plan B with Profile.design): the one-column order and
+    job lines of the owner's design (classic_sheet: 'Company | company line' with its dates, 'Title, Town (Mode)', the
+    bullets), in the source's fonts (their bundled look-alikes), sizes, colours, heading style, line, spacing, margins
+    and bullet symbol, with the source's heading words in the source's order (own_sections). The name and heading sizes
+    scale with the body size of the step (fit.own_ladder). A whole job stays on one page, and a two-page run of 5 or
+    more jobs starts page 2 at its third job, as in layout 4."""
+    own = sheet.own
+    assert own is not None
+    p, size, unit = resume.profile, sheet.size, sheet.gap_unit
+    scale, look = size / own.size, own_look(own)
+    align = "C" if own.name_centered else "L"
+    name = person_name(p.name).upper() if own.name_caps else person_name(p.name)
+    name_weight = own_weight(own.family_of("name"), own.name_bold)
+    name_size = fit_size(name, name_weight, own.name_size * scale, sheet.width)
+    sheet.para([Run(name, weight=name_weight, color=own.name_color)], size=name_size, align=align,
+               line=OWN_NAME_LINE)
+    if resume.headline:
+        line, title_size = classic_title_line(resume.headline, resume.specialties, size, sheet.width, look.regular)
+        sheet.space(C_HEADER_GAP * size)
+        sheet.para([Run(line, weight=look.regular, color=look.ink)], size=title_size, align=align)
+    contact = classic_contact_runs(p.contact, size, sheet.width, look, OWN_DOT)
+    if contact:
+        sheet.space(C_HEADER_GAP * size)
+    for runs in contact:
+        sheet.para(runs, align=align)
+
+    def dated(left: list[Run], dates: str) -> tuple[list[Run], str]:  # the dates on the right, or after the text
+        if own.dates_right or not dates:
+            return left, dates
+        return left + [Run(OWN_DOT + dates, weight=look.regular, color=look.date_ink)], ""
+
+    jobs = []
+    for exp in resume.experience:
+        company = p.companies[exp.company_index]
+        first, dates = dated(company_runs(company, look), fmt_dates(company.start, company.end))
+        second = title_place_runs(company, exp.job_title, look)
+        height = classic_row_height(sheet, first, dates, look) + (sheet.para_height(second) if second else 0.0)
+        height += sum(sheet.bullet_height(bullet) for bullet in exp.bullets)
+        jobs.append((first, second, dates, exp.bullets, height))
+
+    def experience(words: str) -> None:
+        if not jobs:
+            return
+        own_heading(sheet, words, keep=jobs[0][4])
+        page_two = page_break_job(style, len(jobs))
+        for index, (first, second, dates, bullets, height) in enumerate(jobs):
+            sheet.space(C_JOB_GAP * unit if index else 0.0)
+            if index == page_two:
+                sheet.page_break()  # the planned break: page 1 holds only the jobs before it
+            sheet.keep(height)  # a whole job on one page
+            sheet.job_pages.append(sheet.pdf.page)
+            classic_row(sheet, first, dates, look)
+            if second:
+                sheet.para(second)
+            for bullet in bullets:
+                sheet.bullet(bullet)
+
+    kinds = [kind for kind, _words in own_sections(own)]
+    schools = [(*dated(school_runs(edu, style.layout, look), education_dates(edu, style.layout)),
+                [sheet.text_run(edu.details)] if edu.details else []) for edu in p.education]
+    joined = "certifications" not in kinds  # the certifications under the education heading
+    names = certification_names(resume.certifications, label=joined and bool(schools), look=look) \
+        if resume.certifications else []
+
+    def education(words: str) -> None:
+        shown = names if joined else []
+        if not schools and not shown:
+            return
+        heights = [classic_row_height(sheet, left, dates, look) + (sheet.para_height(extra) if extra else 0.0)
+                   for left, dates, extra in schools] + ([sheet.para_height(shown)] if shown else [])
+        own_heading(sheet, words, keep=heights[0])
+        for index, (left, dates, extra) in enumerate(schools):
+            sheet.space(C_ENTRY_GAP * unit if index else 0.0)
+            sheet.keep(heights[index])
+            classic_row(sheet, left, dates, look)
+            if extra:
+                sheet.para(extra)
+        if shown:
+            sheet.space(C_ENTRY_GAP * unit if schools else 0.0)
+            sheet.keep(sheet.para_height(shown))
+            sheet.para(shown)
+
+    def certifications(words: str) -> None:
+        if names:
+            own_heading(sheet, words, keep=sheet.para_height(names))
+            sheet.para(names)
+
+    def summary(words: str) -> None:
+        if resume.summary.strip():
+            own_heading(sheet, words)
+            sheet.para([sheet.text_run(resume.summary)])
+
+    def skills(words: str) -> None:
+        if resume.skills:
+            own_heading(sheet, words, keep=sheet.size * sheet.line)
+            draw_skills(sheet, resume.skills, style.inline_skills)
+
+    draw = {"summary": summary, "experience": experience, "education": education, "certifications": certifications,
+            "skills": skills}
+    for kind, words in own_sections(own):
+        draw[kind](words)
     return sheet
 
 

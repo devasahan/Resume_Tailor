@@ -153,8 +153,8 @@ def test_every_new_run_is_laid_out_in_the_new_design_at_its_own_sizes():
     design = page_fit.design_style("Letter")
     assert design.layout == 4 and (design.font_pt, design.margin_in) == (pdf_module.CLASSIC_SIZE, 0.7) == (10.5, 0.7)
     assert FitStyle(layout=4).layout == 4
-    with pytest.raises(ValueError):
-        FitStyle(layout=5)
+    with pytest.raises(ValueError):  # layout 5 is the person's own design (Item 20, tests/test_own_design.py)
+        FitStyle(layout=6)
     ladder = styles("A4", 4, 2)
     assert all(step.layout == 4 and step.break_before_job == 2 for step in ladder)
     assert [step.font_pt for step in ladder] == sorted((step.font_pt for step in ladder), reverse=True)

@@ -183,10 +183,10 @@ def skill_rows(items: list[str], paper: str = "Letter", first: list[str] | None 
     sizes on the run's paper, at most MOST_IN_A_ROW: as full as the prompt asks (v43). With `first` (languages_row),
     the first row is 'Languages' and holds only those (v44), and SKILL_ROWS' last two take the next items of `items`;
     without, the three SKILL_ROWS do."""
-    from ..pipeline.page_fit import design_style  # late, as in fits_era
+    from ..pipeline.rules import measure_style  # late, as in fits_era
     from ..render.pdf import items_on_one_line
 
-    style = design_style(paper)
+    style = measure_style(paper)  # the paper's design sizes, or a run's own design (`paper` its measure)
     names = (LANGUAGES_ROW, *SKILL_ROWS[1:]) if first else SKILL_ROWS
     groups = [SkillGroup(category=name, skills=[]) for name in names]  # every label sets the values' column
     start = 0
@@ -432,11 +432,12 @@ def guess_role(jd: str) -> tuple[str, str]:
 
 
 def summary_lines(summary: str, paper: str = "Letter") -> int:
-    """The lines the summary takes on the run's paper at the design's sizes, as the app measures it."""
-    from ..pipeline.page_fit import design_style  # late, as in fits_era
+    """The lines the summary takes on the run's paper at the design's sizes (or in the run's own design: `paper` is
+    the run's measure, rules.measure_style), as the app measures it."""
+    from ..pipeline.rules import measure_style  # late, as in fits_era
     from ..render.pdf import _resume_page
 
-    sheet = _resume_page(design_style(paper))
+    sheet = _resume_page(measure_style(paper))
     return len(sheet.wrap([sheet.text_run(summary)], sheet.width, sheet.size))
 
 
@@ -574,7 +575,8 @@ def _tail_options() -> tuple[tuple[str, int, frozenset[str], tuple[str, ...]], .
 
 @lru_cache(maxsize=4096)
 def _tail_width(tail: str, paper: str) -> float:
-    """A tail's width in points at the design's size for `paper`, as the renderer measures it."""
+    """A tail's width in points at the design's size for `paper`, as the renderer measures it. Here, as in every
+    measure of the demo's, `paper` is the run's measure (rules.measure_style): its paper, or its own design's style."""
     from ..pipeline import rules  # late, as in fits_era
     from ..render.pdf import text_width
 
@@ -1133,7 +1135,9 @@ def fill_lines(ctx: dict) -> dict:
     """The quick line fix's answer (FillLines): for each text of the context's `fill`, the versions that end on a full
     line (filled, as it is, then with an optional phrase left out; a summary within its 4 lines and 60 words), or the
     text as it is when none does; with the test hook (FILL_FAULT), a version that breaks a rule first."""
-    paper = ctx.get("paper") or "Letter"
+    from ..pipeline.rules import measure_of  # late, as in fits_era
+
+    paper = measure_of(ctx)  # the run's paper, or its own design (Plan B, layout 5): what it is measured at
     LAST_FILL.clear()
     texts = []
     for item in ctx.get("fill", []):
@@ -1228,6 +1232,7 @@ class FakeClient(LLMClient):
 
     def _tailor(self, ctx: dict) -> dict:
         from ..pipeline import validate  # late, as in fits_era
+        from ..pipeline.rules import measure_of
 
         jd = ctx.get("jd", "")
         companies = ctx.get("profile", {}).get("companies", [])
@@ -1238,7 +1243,7 @@ class FakeClient(LLMClient):
         target = f"{prefix} {base}".strip()
         # the post's most wanted language, else the one this work is usually built in (Python for AI work), named at
         # the current job (the first one marked 'Present', else the most recent), as the prompt asks
-        industry, paper = post_industry(jd), ctx.get("paper") or "Letter"
+        industry, paper = post_industry(jd), measure_of(ctx)  # the paper, or the run's own design (layout 5)
         posting = JDAnalysis(target_role=target, general_role=general, seniority=seniority,
                              domain=industry or "General", must_have_skills=[], nice_to_have_skills=[],
                              keywords=keywords)
@@ -1369,7 +1374,7 @@ class FakeClient(LLMClient):
         items = with_related(listed)
         first = languages_row(items, language)
         taken = {item.lower() for item in first}
-        groups = skill_rows([item for item in items if item.lower() not in taken], ctx.get("paper") or "Letter", first)
+        groups = skill_rows([item for item in items if item.lower() not in taken], measure_of(ctx), first)
         return {
             "jd_analysis": {
                 "company": guess_company(jd),

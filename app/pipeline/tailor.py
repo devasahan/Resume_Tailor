@@ -47,7 +47,9 @@ from . import languages, rules, spelling, tense, validate
 from .facts import candidate_facts, is_current, unexpired_certifications
 from .fit import (
     MAX_PAGES,
+    OWN_LAYOUT,
     render_smallest,
+    styles,
     trim_to_fit,
     try_styles,
 )
@@ -69,6 +71,7 @@ from .page_fit import (
     measure,
     on_the_ladder,
     own_design,
+    own_step,
     pages_word,
     plan_is_cached,
     plan_pages,
@@ -458,14 +461,16 @@ def _with_text(resume: Resume, company_index: int | None, index: int | None, tex
     return probe
 
 
-def polish_fixes(resume: Resume, analysis: JDAnalysis, paper: str) -> dict[str, list[str]] | None:
+def polish_fixes(resume: Resume, analysis: JDAnalysis, paper: str,
+                 style: FitStyle | None = None) -> dict[str, list[str]] | None:
     """The quick line fix's lines for the polish the rewrite pass would name along with it (reviewer_feedback with a
     fix round asked): each by the text it is about ('summary', or 'company_index.index' for a bullet), or None when
     one is about no single text the quick fix can send (a bullet of 3 lines, a summary over its lines) or asks for
     more than an edit that keeps the text's figures and claims can give (a summary that names too few of the post's
     must-haves or none of the bullets' figures, rules.summary_strength): the full rewrite names those. Each line is
-    checked in the versions too (the quick fix's passes)."""
-    long, summary_lines = rules.long_text(resume, paper)
+    checked in the versions too (the quick fix's passes). Lines are measured at the design's sizes on `paper`, or at
+    the run's own `style` (a Plan B run in the person's own design)."""
+    long, summary_lines = rules.long_text(resume, paper, style)
     if long or summary_lines or rules.summary_strength(resume, analysis):
         return None
     refs = {bullet: f"{exp.company_index}.{index}" for exp in resume.experience
@@ -771,6 +776,23 @@ def keeps_as_much(trimmed: Fitted, shorter: Fitted, analyses: list[JDAnalysis], 
                 and validate.missing_language(shorter.resume, analyses[-1], jd) is not None)
 
 
+def _own_report(resume: Resume, design: FitStyle, page_target: int) -> tuple[FitStyle, int, bool, list[str]]:
+    """fit_report for a run in the person's own design: the largest step of its ladder at which the text as it is
+    takes its pages, else two pages, else the step with the fewest pages, with a note when it is still too long."""
+    ladder = styles(design.paper, design.layout, design.break_before_job, design.design)
+    for pages in sorted({page_target, TWO_PAGES}):
+        step = own_step(resume, ladder, pages, design.paper)
+        if step is not None:
+            found = measure(resume, design.paper, step)
+            notes = [] if found <= page_target else [(
+                f"Still {found} pages in your design: the resume is meant to fit {pages_word(page_target)}. "
+                "Shorten the text.")]
+            return step, found, True, notes
+    step = min(ladder[-2:], key=lambda candidate: measure(resume, design.paper, candidate))
+    found = measure(resume, design.paper, step)
+    return step, found, False, [f"Still {found} pages at the smallest font (the limit is two). Shorten the text."]
+
+
 async def fit_report(resume: Resume, paper: str, page_target: int = 0,
                      style: FitStyle | None = None) -> tuple[FitStyle, int, bool, list[str]]:
     """Fit check for a hand-edited resume: never changes the text, only picks the style. A run made since the one-page
@@ -779,11 +801,14 @@ async def fit_report(resume: Resume, paper: str, page_target: int = 0,
     text runs past its page: removing bullets would reach it, so the font is not reduced. Text over two pages there
     gets a smaller font only where fit_new would give it one (even with every removable bullet gone, it is over two
     pages there) or where the run has one already (`style`, so an edit keeps its pages), from the size ladder as
-    fit_new's last resort uses it (on_the_ladder). An older run (0) keeps the old fitting: the largest size that keeps
-    two pages."""
+    fit_new's last resort uses it (on_the_ladder). A run in the person's own design (layout 5) takes the largest step of
+    its own ladder that fits its pages (at most 1 pt smaller, then the gaps closer: fit.own_ladder), as fit_new does
+    before it removes a bullet. An older run (0) keeps the old fitting: the largest size that keeps two pages."""
     if page_target:
         design = own_design(style, paper)
         paper = design.paper
+        if design.design is not None and design.layout >= OWN_LAYOUT:
+            return await asyncio.to_thread(_own_report, resume, design, page_target)
         pages = await asyncio.to_thread(measure, resume, paper, design)
         reduced = style is not None and style != design
         if pages > TWO_PAGES and (reduced or await asyncio.to_thread(shortest_over_two, resume, paper, design)):
@@ -916,26 +941,34 @@ async def run_tailor(
 
         # the page plan leaves room for every certification the resume prints (page_fit._plan_resume)
         relevance = job_relevance(profile, jd)
+        # Plan B with a design read from the upload (Item 20): the resume is printed in the person's own design
+        # (layout 5), and planned, measured and fitted in it; Plan A, and Plan B without one, in the new design
+        design = profile.design if plan_b else None
 
         def plan_bullets() -> tuple[int, list[int]]:
             steps.mark("thread wait")  # from the request for a worker thread until this line runs in it
-            return plan_pages(profile, paper, today, relevance)
+            return plan_pages(profile, paper, today, relevance, design)
 
-        if plan_is_cached(profile, paper, today, relevance):  # answered at once: no worker thread to wait for
+        if plan_is_cached(profile, paper, today, relevance, design):  # answered at once: no worker thread to wait for
             steps.mark("thread wait")
-            target, budget = plan_pages(profile, paper, today, relevance)
+            target, budget = plan_pages(profile, paper, today, relevance, design)
         else:
             target, budget = await asyncio.to_thread(plan_bullets)  # pages (1 or 2), bullets per employer
         # the style the run is laid out at: the design's own sizes, and for a two-page plan of 5 or more jobs page 2
         # starting at the third job (page 1 holds only the two most recent)
-        run_style = plan_style(paper, target, len(profile.companies))
+        run_style = plan_style(paper, target, len(profile.companies), design)
+        # what the texts are measured at: the paper's design sizes, or the run's own design (its font and sizes)
+        own_style = run_style if design is not None else None
+        measure = own_style or paper
         steps.mark("bullet plan")
         # "certifications_section" False: the demo models list only the job post's certifications (none), as the
-        # prompt's one-line rule asks a real model
+        # prompt's one-line rule asks a real model; "style": the run's own design, which the demo measures in
         context = {"profile": profile.model_dump(), "jd": jd, "hints": hints, "bullets": budget, "metrics": metrics_mode,
                    "spelling": spelling, "certifications_section": False, "paper": paper, "plan": plan,
                    "prompt_version": result.prompt_version}
-        lines = line_targets(paper)  # the characters a line holds on this paper, as the prompts give them
+        if own_style is not None:
+            context["style"] = own_style.model_dump(mode="json")
+        lines = line_targets(measure)  # the characters a line holds on this paper (or in the run's own design)
         # what the person gave as true: the hints, the facts and their project notes (as the model reads them; Plan B:
         # and each job's title and original bullets)
         own_notes = validate.project_notes(profile, plan)
@@ -1015,7 +1048,7 @@ async def run_tailor(
             notes += rules.add_ai_coding_tools(resume, result.prompt_version)
             # 3 rows, each one line as printed, the Languages row first: the posting's terms, what the bullets show,
             # then related tools; a phrase from the post that a bullet shows leaves (the bullets hold it)
-            notes += rules.shape_skills(resume, out.jd_analysis, design_style(paper))
+            notes += rules.shape_skills(resume, out.jd_analysis, own_style or design_style(paper))
             if plan_b:  # word for word, whatever the spelling style or a tool's official name
                 validate.keep_titles(resume)
             return out, resume, notes
@@ -1066,7 +1099,7 @@ async def run_tailor(
                 (strong if len(slips) >= validate.MIN_TENSE_SLIPS_FOR_RETRY else soft).append(
                     "These bullets are not in the past tense: " + "; ".join(named) + ". Write every bullet in the past "
                     "tense, the current job's too, changing only the verbs (BULLETS rule).")
-            long, summary_lines = rules.long_text(resume, paper)
+            long, summary_lines = rules.long_text(resume, paper, own_style)
             if long:
                 (strong if len(long) >= rules.MIN_LONG_BULLETS_FOR_RETRY else soft).append(
                     "These bullets run to 3 lines: " + "; ".join(f"'{b}'" for b in long[:6]) + ". Cut each to one "
@@ -1357,7 +1390,7 @@ async def run_tailor(
                                  analysis=without_certifications(output), plan=output.career_plan,
                                  draft=draft_text(resume), problems=" ".join(feedback),
                                  certifications=profile.certifications, certifications_section=False,
-                                 pages=target, plan_mode=plan, paper=paper),
+                                 pages=target, plan_mode=plan, paper=measure),
                 schema=revision_schema, schema_name="tailor_revision",
                 parse=revised,
                 context={**context, "draft": resume.model_dump(exclude={"profile"})},  # read only by the demo models
@@ -1403,7 +1436,7 @@ async def run_tailor(
                         fixes.setdefault(ref, []).append(
                             "Remove these certification names: " + ", ".join(f"'{term}'" for term in found)
                             + ". Keep the skill itself and the work it describes, and the text's length.")
-            touched = polish_fixes(resume, analysis, paper) if polished else {}
+            touched = polish_fixes(resume, analysis, paper, own_style) if polished else {}
             if touched is None or not set(touched) <= set(texts):
                 return None  # a polish line about another text: the full rewrite names it
             for ref, extra in touched.items():
@@ -1461,9 +1494,9 @@ async def run_tailor(
                 again (the polish lines polish_fixes sends)."""
                 company_index, index, original = texts[ref]
                 bullet = company_index is not None
-                ending = rules.text_ending(text, paper, bullet)
+                ending = rules.text_ending(text, paper, bullet, own_style)
                 most = (rules.MAX_BULLET_LINES if bullet else
-                        max(rules.SUMMARY_FULL_LINES, len(rules.text_ending(original, paper, False).lines)))
+                        max(rules.SUMMARY_FULL_LINES, len(rules.text_ending(original, paper, False, own_style).lines)))
                 if ending.fill < rules.FULL_LINE or len(ending.lines) > most:
                     return False
                 if not bullet:
@@ -1528,11 +1561,11 @@ async def run_tailor(
                 context={**context, "fill": [{"ref": ref, "text": text, "bullet": company_index is not None,
                                               "terms": [term for term in terms if validate.mentions(text, term)]}
                                              for ref, (company_index, _index, text) in texts.items()]},
-                required=True, system=fill_lines_system(paper),
+                required=True, system=fill_lines_system(measure),
                 light=functools.partial(light_spec, max_tokens=QUICK_FIX_MAX_TOKENS), wait=QUICK_FIX_SECONDS,
                 fallback=full)
 
-        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan, paper=paper)
+        system_prompt = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan, paper=measure)
         user_prompt = tailor_user(jd, profile.companies, hints, facts, bullets=budget, today=today,
                                   certifications=profile.certifications, certifications_section=False,
                                   pages=target, plan=plan)
@@ -1620,7 +1653,7 @@ async def run_tailor(
             for exp in fitted.resume.experience:
                 smaller[exp.company_index] = len(exp.bullets)
             shorter_system = tailor_system(metrics_mode, spelling, certifications_section=False, plan=plan,
-                                           paper=paper)
+                                           paper=measure)
             shorter_user = tailor_user(jd, profile.companies, hints, facts, shorten=True, bullets=smaller, today=today,
                                        certifications=profile.certifications, certifications_section=False,
                                        pages=target, plan=plan)

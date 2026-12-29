@@ -76,6 +76,8 @@ function resumeCard(r) {
         el('a', { class: 'btn small primary', href: `/tailor?resume=${r.id}`, text: 'Tailor with this' }),
         el('button', { class: 'small danger', type: 'button', onclick: remove, text: 'Delete' }))),
     line,
+    // the design read from the upload, in one plain line: Plan B prints in it
+    el('div', { class: 'small muted', text: r.design_note || '', hidden: !r.design_note }),
     el('table', { class: 'jobs' }, el('tbody', {}, p.companies.map(job => el('tr', {},
       el('td', { text: job.name }),
       el('td', { text: job.job_title || '' }),

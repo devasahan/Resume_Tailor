@@ -395,6 +395,14 @@ def _is_header(line: str, title_check: bool = True) -> str | None:
     return None
 
 
+def section_heading(line: str) -> str | None:
+    """What a resume line heads, as the rules reader finds its sections: 'experience', 'education',
+    'education_and_certifications', 'certifications', 'certifications_and_more' or 'other' (Summary, Skills, Projects
+    and the like); None for a line that is no section heading. The design reader (app/parsing/design.py) finds the
+    headings with it."""
+    return _is_header(line)
+
+
 def _reads_as_credential(line: str) -> bool:
     return bool(_CREDENTIAL_LINE.search(line) or _ACRONYM.search(line))
 

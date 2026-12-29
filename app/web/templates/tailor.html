@@ -98,12 +98,16 @@ let timed = null;  // { runId, pageMs }: the run this page just tailored, and ho
 const NO_LETTER = 'Your resume is ready. The cover letter could not be written this time; press Add cover letter to try again.';
 let spelling = 'us';  // the US style / EU style buttons: US each time the page opens
 // The Plan A / Plan B buttons: A each time the page opens. Plan B keeps your job titles and projects as your resume
-// has them; it needs a resume whose titles and bullets were kept (every job: planBReady), else its button is greyed.
+// has them, and the look of the uploaded file when the app read it (the resume's profile.design); it needs a resume
+// whose titles and bullets were kept (every job: planBReady), else its button is greyed.
 let plan = 'A';
 const PLAN_HINT = {
   A: 'New job titles and bullets, written for this job.',
-  B: 'Your own job titles and projects. The bullets are reworded for this job.',
+  B: 'Your own job titles, projects and design. The bullets are reworded for this job.',
 };
+// Plan B for a resume whose design was not read (a text file, or one uploaded before the app read designs)
+const PLAN_B_PLAIN = 'Your own job titles and projects. The bullets are reworded for this job. '
+  + 'Upload your resume again to keep its design.';
 const PLAN_B_NOTE = 'Upload this resume again to use Plan B, or type each job\'s title and bullets in the Jobs box '
   + 'on the Profile page.';  // as app/schemas.py PLAN_B_NOTE
 const SPELLING_HINT = {
@@ -120,7 +124,8 @@ function planBReady(r) {
   return jobs.length > 0 && jobs.every(c => (c.job_title || '').trim() && (c.bullets || []).length > 0);
 }
 function choosePlan(value) {  // Plan B only for a resume that has what it needs
-  const ready = planBReady(resumes.find(x => x.id === chosenId()));
+  const chosen = resumes.find(x => x.id === chosenId());
+  const ready = planBReady(chosen);
   plan = value === 'B' && ready ? 'B' : 'A';
   for (const [id, name] of [['#plan-a', 'A'], ['#plan-b', 'B']]) {
     $(id).classList.toggle('on', name === plan);
@@ -128,7 +133,8 @@ function choosePlan(value) {  // Plan B only for a resume that has what it needs
   }
   $('#plan-b').disabled = working || !ready;
   $('#plan-b').title = ready ? '' : PLAN_B_NOTE;
-  $('#plan-hint').textContent = ready || !resumes.length ? PLAN_HINT[plan] : PLAN_B_NOTE;
+  const hint = plan === 'B' && !(chosen && chosen.profile.design) ? PLAN_B_PLAIN : PLAN_HINT[plan];
+  $('#plan-hint').textContent = ready || !resumes.length ? hint : PLAN_B_NOTE;
 }
 function busy(on, text = '') {
   working = on;

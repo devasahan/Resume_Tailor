@@ -38,6 +38,7 @@ from .parsing.certificates import (
     file_label,
     read_certificate_files,
 )
+from .parsing.design import read_design
 from .parsing.heuristic import MAX_OWN_CERTIFICATIONS, read_certification_list
 from .parsing.job_post import missing_fields, read_job_facts
 from .parsing.resume_parser import (
@@ -100,6 +101,7 @@ from .schemas import (
     Resume,
     ResumeExperience,
     SkillGroup,
+    SourceDesign,
     TailoredSections,
     TailorOutput,
     TailorResult,
@@ -744,19 +746,37 @@ def chosen_links(profile: Profile, links: list[str]) -> Profile:
     return chosen
 
 
+def design_note(design: SourceDesign | None) -> str:
+    """The one plain line the Profile page shows about the design read from the upload (Plan B prints in it): its font
+    and size, its headings, and the look-alike font the PDF uses. Empty when the upload had none (a text file, or one
+    saved before the app read designs)."""
+    if design is None:
+        return ""
+    size = f"{design.size:g}"
+    look = [word for word, has in (("in capitals", design.heading_caps), ("with a line", design.heading_rule)) if has]
+    headings = "headings " + " ".join(look) if look else "plain headings"
+    if design.family == design.font:
+        files = f"The PDF and the Word file use {design.font}."
+    else:
+        files = f"The PDF uses {design.family}, a look-alike; the Word file uses {design.font}."
+    return f"Your design: {design.font} {size} pt, {headings}. {files}"
+
+
 def resume_entry(entry: dict, registry: Registry, admin: bool) -> dict:
     """An uploaded resume as the Profile and Tailor pages show it. Users do not see which model read it. `expired`
-    names the certifications whose expiry date has passed: they are never printed."""
+    names the certifications whose expiry date has passed: they are never printed. `design_note`: the design read from
+    the upload, in one plain line (design_note)."""
     method = entry["method"]
     profile: Profile = entry["profile"]
     expired = [cert.name for cert in profile.certifications if is_expired(cert.expires)]
+    note = design_note(profile.design)
     if not admin:  # of the upload notes, only what was kept and the Jobs box check: the others name the models
         kept = [note for note in entry["notes"]
                 if note.startswith((KEPT_NOTES, KEPT_JOBS, KEPT_CONTACT, KEPT_LINKS)) or note.endswith(JOBS_BOX_CHECK)]
         return {
             "id": entry["id"], "created_at": entry["created_at"], "filename": entry["filename"], "method": "",
             "read_with": "", "profile": profile.model_dump(), "warnings": kept + profile_warnings(profile),
-            "expired": expired,
+            "expired": expired, "design_note": note,
         }
     if method.startswith("model:"):
         model_id = method.split(":", 1)[1]
@@ -769,7 +789,7 @@ def resume_entry(entry: dict, registry: Registry, admin: bool) -> dict:
     return {
         "id": entry["id"], "created_at": entry["created_at"], "filename": entry["filename"], "method": method,
         "read_with": read_with, "profile": profile.model_dump(),
-        "warnings": entry["notes"] + profile_warnings(profile), "expired": expired,
+        "warnings": entry["notes"] + profile_warnings(profile), "expired": expired, "design_note": note,
     }
 
 
@@ -1481,7 +1501,9 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
     # ------------------------------------------------------------------ uploaded resumes (each user's own)
     @app.post("/api/resumes")
     async def api_upload_resume(file: UploadFile = File(...), user: auth.User = Depends(current_user)):
-        """Read an uploaded base resume with the Settings reader and save it. Nothing to check or confirm."""
+        """Read an uploaded base resume with the Settings reader and save it, with the design read from a PDF or Word
+        file (parsing.design: its fonts, sizes, colours, margins and headings, which Plan B prints in). Nothing to
+        check or confirm."""
         data = await file.read(MAX_BYTES + 1)  # never buffer more than the limit
         original = Path(file.filename or "resume").name
         suffix = Path(original).suffix[:10]
@@ -1492,6 +1514,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             raise HTTPException(422, str(exc)) from exc
         profile, method, notes = await read_resume(router, db, text, router.default_model("parser"), user_id=user.id)
         profile.name = profile.name.strip()
+        profile.design = read_design(data, original)  # the file's look, which Plan B prints in; None never fails it
         missing = profile_problem(profile)
         if missing:
             tip = (" Try a PDF or DOCX with selectable text, or a different Base-resume reader in Settings."

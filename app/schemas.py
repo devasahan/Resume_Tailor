@@ -188,12 +188,102 @@ class Certification(BaseModel):
     _text = field_validator("name", "issuer", "year", "expires", "url", mode="before")(_as_text)
 
 
+_HEX = re.compile(r"#?([0-9a-fA-F]{6})")
+SECTION_KINDS = ("summary", "experience", "education", "certifications", "skills")
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return round(min(high, max(low, float(value))), 3)
+
+
+class DesignSection(BaseModel):
+    """A section heading of the uploaded resume: what it holds (one of SECTION_KINDS; 'education' for a heading over
+    the schools and the certifications together) and its words as written ('WORK HISTORY')."""
+    kind: Literal["summary", "experience", "education", "certifications", "skills"]
+    text: str
+
+
+class SourceDesign(BaseModel):
+    """The look of the uploaded resume (Item 20), read from the file at upload (app/parsing/design.py) and saved on the
+    profile (Profile.design). A Plan B run copies it into its style (FitStyle.design) and prints in it (layout 5).
+    Each font is kept as the file names it (`font`: 'Calibri', the Word file prints it) and as the bundled look-alike
+    the PDF draws it in (`family`: 'Carlito', app/render/design_fonts.py). Sizes are in points, margins in inches, the
+    line spacing a multiple of the body size, colours '#RRGGBB'. Every value is kept within safe bounds: an odd file
+    never makes a resume that is too small, too big or unreadable."""
+    source: Literal["pdf", "docx"] = "docx"
+    font: str = "Calibri"
+    family: str = "Carlito"
+    size: float = 11.0
+    name_font: str = ""  # "" when the same as the body's
+    name_family: str = ""
+    name_size: float = 20.0
+    name_bold: bool = True
+    name_caps: bool = False
+    name_centered: bool = True
+    name_color: str = "#000000"
+    heading_font: str = ""
+    heading_family: str = ""
+    heading_size: float = 12.0
+    heading_bold: bool = True
+    heading_caps: bool = True
+    heading_color: str = "#000000"
+    heading_rule: bool = False  # a line under each heading
+    rule_width: float = 0.75
+    rule_color: str = "#000000"
+    heading_before: float = 10.0  # the space above a heading, in points
+    heading_after: float = 4.0  # ... and under it (under its line, when it has one)
+    body_color: str = "#000000"
+    date_color: str = "#000000"
+    margin_in: float = 0.75  # the side margins
+    top_in: float = 0.75  # the top and bottom margins
+    line_spacing: float = 1.2
+    bullet: str = "\u2022"
+    bullet_indent: float = 14.0  # where a bullet's text starts, in points from the left margin
+    dates_right: bool = True
+    sections: list[DesignSection] = Field(default_factory=list)  # the headings, in the file's order
+
+    @model_validator(mode="after")
+    def _in_bounds(self) -> SourceDesign:
+        from .render.design_fonts import FAMILIES, look_alike
+
+        self.size = _clamp(self.size, 9.0, 12.5)
+        self.name_size = _clamp(self.name_size, max(self.size, 12.0), 36.0)
+        self.heading_size = _clamp(self.heading_size, 0.8 * self.size, 2.0 * self.size)
+        self.margin_in = _clamp(self.margin_in, 0.4, 1.2)
+        self.top_in = _clamp(self.top_in, 0.4, 1.2)
+        self.line_spacing = _clamp(self.line_spacing, 1.0, 1.6)
+        self.rule_width = _clamp(self.rule_width, 0.25, 3.0)
+        self.heading_before = _clamp(self.heading_before, 0.0, 30.0)
+        self.heading_after = _clamp(self.heading_after, 0.0, 20.0)
+        self.bullet_indent = _clamp(self.bullet_indent, 6.0, 40.0)
+        for key in ("name_color", "heading_color", "rule_color", "body_color", "date_color"):
+            found = _HEX.fullmatch(str(getattr(self, key)).strip())
+            setattr(self, key, "#" + found.group(1).upper() if found else "#000000")
+        bullet = self.bullet.strip()
+        self.bullet = bullet if len(bullet) == 1 and not bullet.isalnum() else "\u2022"
+        for font, family in (("font", "family"), ("name_font", "name_family"), ("heading_font", "heading_family")):
+            if getattr(self, family) not in FAMILIES and (getattr(self, font) or family == "family"):
+                setattr(self, family, look_alike(getattr(self, font)))
+        return self
+
+    def family_of(self, part: str = "") -> str:
+        """The bundled family the PDF draws a part in: `part` 'name', 'heading', or the body ("")."""
+        return getattr(self, f"{part}_family", "") or self.family if part else self.family
+
+    def font_of(self, part: str = "") -> str:
+        """The font as the file names it, for a part (see family_of): what the Word file prints."""
+        return getattr(self, f"{part}_font", "") or self.font if part else self.font
+
+
 class Profile(BaseModel):
     name: str
     contact: Contact = Field(default_factory=Contact)
     companies: list[Company] = Field(default_factory=list)  # most recent first
     education: list[Education] = Field(default_factory=list)
     certifications: list[Certification] = Field(default_factory=list)  # what the person has ([] in older profiles)
+    # the look of the uploaded file (Item 20), read at upload: None for a text file, a file whose look could not be
+    # read, and every profile saved before. A Plan B run prints in it (FitStyle.layout 5)
+    design: SourceDesign | None = None
 
 
 PLANS = ("A", "B")  # the Tailor page's Plan A / Plan B switch (app/prompts/__init__.py says what each one does)
@@ -481,14 +571,20 @@ class FitStyle(BaseModel):
     Certifications, Skills, each job's company line (Company.about) after its name, and every certification's name on
     one 'Certifications:' line (app/render/pdf.py classic_sheet). Everything else (the page plan, a whole job on one
     page, the page break of a two-page run) is as in layout 3. Its size ladder has its own sizes
-    (fit.CLASSIC_LADDER)."""
+    (fit.CLASSIC_LADDER). `layout` 5 (a Plan B run whose profile has a design read from the upload, Item 20) is layout
+    4 in the person's own design (`design`, kept with the run so it prints the same later): its look-alike fonts,
+    sizes, colours, margins, line spacing, heading style, bullet symbol and section words in its order
+    (app/render/pdf.py own_sheet), with its own ladder: at most 1 pt smaller, then the gaps closer (fit.own_ladder)."""
     font_pt: float = 9.1
     margin_in: float = 0.67
     paper: Literal["Letter", "A4"] = "Letter"
     spacing: float = Field(1.0, gt=0, le=1)
     inline_skills: bool = False
-    layout: int = Field(0, ge=0, le=4)
+    layout: int = Field(0, ge=0, le=5)
     break_before_job: int = Field(0, ge=0)
+    # layout 5's design: the uploaded resume's own look (Profile.design), copied into the run, so a saved run prints
+    # the same even after a new upload. None in every other layout
+    design: SourceDesign | None = None
 
 
 class CallTime(BaseModel):

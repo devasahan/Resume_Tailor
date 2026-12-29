@@ -41,6 +41,7 @@ from ..schemas import (
     Resume,
     ResumeExperience,
     SkillGroup,
+    SourceDesign,
 )
 from . import old_layout
 from .facts import bullet_caps, is_expired, stay_caps, stay_months
@@ -82,16 +83,43 @@ CLASSIC_LADDER = [(CLASSIC_SIZE, CLASSIC_MARGIN), (10.25, 0.67), (10.0, 0.63), (
 assert len(CLASSIC_LADDER) == len(LADDER) and not set(CLASSIC_LADDER) & {(10.5, 0.65), (10.25, 0.6), (10.0, 0.55)}
 CALIBRATED = 1  # LADDER[CALIBRATED + i] holds about as much as OLD_LADDER[i]: only a step below it is noted
 OLD_LADDER = [(10.5, 0.65), (10.25, 0.6), (10.0, 0.55), (9.75, 0.5), (9.5, 0.5)]  # (pt, in) before the restyle
+# The person's own design (FitStyle.layout 5, Plan B, Item 20): its own size and margins first, then OWN_STEPS steps of
+# OWN_STEP pt smaller each (at most 1 pt in all, the owner's "shrink a little"), the side margins OWN_MARGIN_STEP in
+# smaller each (at most 0.1 in, never below OWN_MARGIN_FLOOR), then the compact steps
+OWN_STEP, OWN_STEPS = 0.25, 4
+OWN_MARGIN_STEP, OWN_MARGIN_FLOOR = 0.025, 0.4
+OWN_LAYOUT = 5
 MAX_PAGES = 2
 MIN_LAST_PAGE_FILL = 0.25  # a second page less full than this looks unfinished: one page at a smaller step is better
 
 
-def styles(paper: str, layout: int = 0, break_before_job: int = 0) -> list[FitStyle]:
+def own_ladder(design: SourceDesign, paper: str = "Letter", break_before_job: int = 0) -> list[FitStyle]:
+    """The size ladder of a resume in the person's own design (FitStyle.layout 5), largest first: the source's own body
+    size and side margins, then OWN_STEPS steps each OWN_STEP pt smaller (to 1 pt less) with the side margins each
+    OWN_MARGIN_STEP in smaller (to 0.1 in less, never below OWN_MARGIN_FLOOR), then the compact step (the last sizes,
+    the gaps closer), then the compact step with the skills in line. Every step holds the design, so a saved run prints
+    the same."""
+    def step(index: int, **more) -> FitStyle:
+        margin = max(OWN_MARGIN_FLOOR, min(design.margin_in, round(design.margin_in - OWN_MARGIN_STEP * index, 3)))
+        size = round(design.size - OWN_STEP * index, 3)
+        return FitStyle(font_pt=size, margin_in=margin, paper=paper, layout=OWN_LAYOUT,  # type: ignore[arg-type]
+                        break_before_job=break_before_job, design=design, **more)
+
+    compact = step(OWN_STEPS, spacing=COMPACT)
+    return [step(index) for index in range(OWN_STEPS + 1)] + [compact,
+                                                             compact.model_copy(update={"inline_skills": True})]
+
+
+def styles(paper: str, layout: int = 0, break_before_job: int = 0,
+           design: SourceDesign | None = None) -> list[FitStyle]:
     """The size ladder, largest first: the LADDER steps, then the compact step (the floor's sizes, closer gaps), then
     the compact step with the skills in line. `layout`: FitStyle.layout of every step (1 for runs made since the
     one-page rule, 2 since the two-page layout, 3 since every saved certification is printed, 4 since the owner's own
     design, see page_fit.py), and `break_before_job` its page break (a two-page run of 5 or more jobs: 2), so a smaller
-    step keeps the run's own layout. Layout 4 has its own sizes (CLASSIC_LADDER)."""
+    step keeps the run's own layout. Layout 4 has its own sizes (CLASSIC_LADDER), and layout 5 with its `design` (the
+    person's own) its own ladder (own_ladder). Either way the last two steps are the compact ones."""
+    if layout >= OWN_LAYOUT and design is not None:
+        return own_ladder(design, paper, break_before_job)
     ladder = CLASSIC_LADDER if layout >= 4 else LADDER
     plain = [FitStyle(font_pt=f, margin_in=m, paper=paper, layout=layout,  # type: ignore[arg-type]
                       break_before_job=break_before_job) for f, m in ladder]
@@ -320,7 +348,7 @@ def render_smallest(resume: Resume, paper: str = "Letter", document: str = "Resu
     skills in line), the one with fewer pages, the compact step on a tie (see COMPACT). `layout` and
     `break_before_job`: as in styles."""
     sheets = [(style, resume_sheet(resume, style, document))
-              for style in styles(paper, layout, break_before_job)[len(LADDER):]]
+              for style in styles(paper, layout, break_before_job)[-2:]]
     style, sheet = min(sheets, key=lambda laid_out: laid_out[1].pdf.page)  # min keeps the first on a tie
     pdf, pages = sheet.finish()
     return style, pages, pdf
@@ -357,7 +385,7 @@ def trim_to_fit(resume: Resume, paper: str = "Letter",
     bullets, and the headline, summary, skills and titles stay as they are (a cover letter written from them meanwhile
     stays true). `document`: as in try_styles."""
     order, seen = _removal_order(resume), {}
-    compact, in_line = styles(paper)[len(LADDER):]
+    compact, in_line = styles(paper)[-2:]
 
     def fits(k: int) -> bool:
         if k not in seen:

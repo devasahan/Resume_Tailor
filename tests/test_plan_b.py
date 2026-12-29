@@ -641,7 +641,9 @@ def test_the_tailor_pages_switch(tmp_path):
     assert done.returncode == 0, done.stderr
     seen = json.loads(done.stdout)
     hint_a = "New job titles and bullets, written for this job."
-    hint_b = "Your own job titles and projects. The bullets are reworded for this job."
+    # the resumes here have no design read from a file (Item 20): Plan B says to upload again to keep it
+    hint_b = ("Your own job titles and projects. The bullets are reworded for this job. "
+              "Upload your resume again to keep its design.")
 
     ready_run = seen["ready"]
     assert ready_run["start"] == {"on": ["A"], "pressed": "false", "greyed": False, "title": "", "hint": hint_a,

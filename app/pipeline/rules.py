@@ -1761,23 +1761,40 @@ def text_endings(resume: Resume, paper: str = "Letter", style: FitStyle | None =
     return endings
 
 
+def measure_style(measure: str) -> FitStyle:
+    """The style a run's texts are measured at, from its `measure`: a paper ('Letter', 'A4': the design's own sizes on
+    it), or a run's own style as JSON (a Plan B run in the person's own design, FitStyle.layout 5). A measure is a
+    string, so the measures below can be cached by it; the demo model is given it (measure_of)."""
+    return FitStyle.model_validate_json(measure) if measure.startswith("{") else design_style(measure)
+
+
+def measure_of(context: dict) -> str:
+    """A run's measure (measure_style) from what the model is sent alongside the prompt: its own style when it is laid
+    out in the person's own design (`style`, as JSON), else its paper."""
+    style = context.get("style")
+    if style:
+        return FitStyle.model_validate(style).model_dump_json()
+    return context.get("paper") or "Letter"
+
+
 @lru_cache(maxsize=8)
 def _widths(paper: str) -> tuple[float, float, float, str]:
     """(a bullet's width, the summary's width, the size, the body text's weight) at the design's own sizes for
-    `paper`."""
+    `paper`, or at a run's own style (`paper` its measure: measure_style)."""
     from ..render.pdf import _resume_page
 
-    sheet = _resume_page(design_style(paper))
+    sheet = _resume_page(measure_style(paper))
     return sheet.width - sheet.text_x, sheet.width, sheet.size, sheet.body_weight
 
 
-def text_ending(text: str, paper: str = "Letter", bullet: bool = True) -> Ending:
+def text_ending(text: str, paper: str = "Letter", bullet: bool = True, style: FitStyle | None = None) -> Ending:
     """How one text ends as the PDF prints it (Ending): a bullet (`bullet`), or the summary, at the design's own sizes
-    for `paper`, at the widths text_endings reads and with the wrap the sheet uses (wrap_runs), without laying a
-    resume out: the demo model measures what it writes with it."""
+    for `paper` (or a measure, measure_style), or at a run's own `style` (a Plan B run in the person's own design), at
+    the widths text_endings reads and with the wrap the sheet uses (wrap_runs), without laying a resume out: the demo
+    model measures what it writes with it."""
     from ..render.pdf import Run, wrap_runs
 
-    bullet_width, summary_width, size, weight = _widths(paper)
+    bullet_width, summary_width, size, weight = _widths(style.model_dump_json() if style else paper)
     width = bullet_width if bullet else summary_width
     return _ending(wrap_runs([Run(text, weight=weight)], width, size), text, width, size, weight=weight)
 

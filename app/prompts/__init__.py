@@ -22,7 +22,15 @@ from ..pipeline.facts import (
     stay_months,
 )
 from ..pipeline.notes import clean_notes
-from ..schemas import PLANS, CareerStep, Certification, Company, JDAnalysis, Resume
+from ..schemas import (
+    PLANS,
+    CareerStep,
+    Certification,
+    Company,
+    FitStyle,
+    JDAnalysis,
+    Resume,
+)
 
 PROMPT_VERSION = "v57"
 RETRY_MARKER = "Your previous answer was rejected"
@@ -162,17 +170,18 @@ def _spelling_rule(spelling: str) -> str:
     return _read(f"spelling_{spelling}.md").strip()
 
 
-def line_targets(paper: str = "Letter") -> dict[str, str]:
-    """The characters a line holds on the run's paper at the design's sizes, as the prompts give them (prompt v56: the
-    BULLETS and SUMMARY rules, and the fix round): a bullet line's and a summary line's (rules.line_chars, from the
-    lines the renderer wraps), and the characters of a bullet of one full line or two and of a summary of three full
-    lines (rules.SUMMARY_FULL_LINES: four would need more than its 60 words), its last line from rules.FULL_LINE to
-    rules.LINE_TOP of a line ('71-93' on Letter): a line breaks between words, so a text that fills its last line to
-    the end may run onto one more."""
+def line_targets(paper: str | FitStyle = "Letter") -> dict[str, str]:
+    """The characters a line holds on the run's paper at the design's sizes (or, for `paper` a run's own style: a Plan
+    B run in the person's own design, FitStyle.layout 5, in its own font, size and margins), as the prompts give them
+    (prompt v56: the BULLETS and SUMMARY rules, and the fix round): a bullet line's and a summary line's
+    (rules.line_chars, from the lines the renderer wraps), and the characters of a bullet of one full line or two and
+    of a summary of three full lines (rules.SUMMARY_FULL_LINES: four would need more than its 60 words), its last
+    line from rules.FULL_LINE to rules.LINE_TOP of a line ('71-93' on Letter): a line breaks between words, so a text
+    that fills its last line to the end may run onto one more."""
     # late: the rules read the renderer, and the pipeline reads this module
     from ..pipeline.rules import FULL_LINE, LINE_TOP, SUMMARY_FULL_LINES, line_chars
 
-    bullet, summary = line_chars(paper)
+    bullet, summary = line_chars(paper.paper, paper) if isinstance(paper, FitStyle) else line_chars(paper)
     near, top = math.ceil(FULL_LINE * bullet), math.floor(LINE_TOP * bullet)
     last, end = math.ceil(FULL_LINE * summary), math.floor(LINE_TOP * summary)
     before = (SUMMARY_FULL_LINES - 1) * summary  # the summary's lines before its last one
@@ -181,11 +190,12 @@ def line_targets(paper: str = "Letter") -> dict[str, str]:
 
 
 def tailor_system(metrics_mode: str = "estimate", spelling: str = "us", certifications_section: bool = True,
-                  plan: str = "A", paper: str = "Letter") -> str:
+                  plan: str = "A", paper: str | FitStyle = "Letter") -> str:
     """`certifications_section` False (what every run sends since layout 3; before it, the Settings switch's off): the
     CERTIFICATIONS rule is one line: list only the job post's own certifications (never printed, they only keep those
     names out of the text) and name none in the resume. `plan`: Plan A or Plan B's own wording (plan_parts). `paper`
-    (Settings, Letter or A4): the characters a line holds on it, in the BULLETS and SUMMARY rules (line_targets)."""
+    (Settings, Letter or A4): the characters a line holds on it, in the BULLETS and SUMMARY rules (line_targets); a run
+    in the person's own design passes its own style instead, so the numbers are its own font's."""
     if metrics_mode not in METRICS_MODES:
         raise ValueError(f"metrics_mode must be one of {METRICS_MODES}")
     rule = "certifications_on.md" if certifications_section else "certifications_off.md"
@@ -258,7 +268,7 @@ def revise_user(
     jd: str, companies: list[Company], hints: str, facts: str = "", *, bullets: list[int] | None = None,
     today: date | None = None, analysis: JDAnalysis, plan: list[CareerStep], draft: str, problems: str,
     certifications: Sequence[Certification] = (), certifications_section: bool = True, pages: int = 1,
-    plan_mode: str = "A", paper: str = "Letter",
+    plan_mode: str = "A", paper: str | FitStyle = "Letter",
 ) -> str:
     """The fix round: the same opening as tailor_user (so the provider can reuse its cache of it), then the final
     analysis and plan, the numbered draft and what to fix. The answer is a TailorRevision: only what changes.
@@ -287,11 +297,12 @@ def revise_user(
     )
 
 
-def fill_lines_system(paper: str = "Letter") -> str:
+def fill_lines_system(paper: str | FitStyle = "Letter") -> str:
     """The quick line fix's own short rules (prompt v57, tailor.run_tailor): only what an edit of a bullet or the
     summary must keep (the BULLETS and SUMMARY line rules with the characters a line holds on `paper`, the figures,
     the must-have phrases, the past tense, a strong opening verb, no new claims, plain words, no certification name),
-    never the whole rulebook of the draft."""
+    never the whole rulebook of the draft. A run in the person's own design passes its own style as `paper`
+    (line_targets)."""
     return _fill(_read("fill_lines_system.md"), **line_targets(paper))
 
 

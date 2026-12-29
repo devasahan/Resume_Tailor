@@ -30,7 +30,7 @@ and two pages for a career of 5 or more jobs (the owner's layout since prompt v4
      the bullets removed that its smallest steps need for two pages; when page 2 of a two-page run cannot hold a very
      long career's older jobs even then, the same without the page break, rather than a third page
 
-A whole job always stays on one page (FitStyle.layout 1 to 4: its title line and all its bullets), so two pages
+A whole job always stays on one page (FitStyle.layout 1 to 5: its title line and all its bullets), so two pages
 never split a job. Since the two-page layout (FitStyle.layout 2) a resume prints its Certifications before Education
 and only the graduation date on an education row, and a two-page one of 5 or more jobs starts page 2 at its third job
 (FitStyle.break_before_job). Since layout 3 (every new run, Item 17) the Certifications section holds every
@@ -38,7 +38,10 @@ certification the person saved that has not expired, each one line as printed (t
 beside 'Credential'): the plan keeps room for every one, so a one-page resume with many of them gets fewer bullets, and
 none is ever dropped to fit (layout 2 printed at most 3). Since layout 4 (every new run, Item 18) the resume is drawn
 in the owner's own design (app/render/pdf.py classic_sheet): every plan and fit here measures that design, with its
-own size ladder (fit.CLASSIC_LADDER). Every fit here takes the run's own style, so runs saved before
+own size ladder (fit.CLASSIC_LADDER). A Plan B run whose profile has a design read from the upload (FitStyle.layout
+5, Item 20) is planned, measured and fitted in that design instead, with its own ladder (fit.own_ladder): when the
+text does not fit, it is first made at most 1 pt smaller with slightly smaller margins, then its gaps closer, and only
+then are bullets removed (_fit_own). Every fit here takes the run's own style, so runs saved before
 keep their own layout: layouts 1 and 2 are fitted, refitted and checked as before, and layout 0 keeps the old fitting
 (fit.py). They look exactly as they did.
 """
@@ -62,6 +65,7 @@ from ..schemas import (
     Resume,
     ResumeExperience,
     SkillGroup,
+    SourceDesign,
 )
 from .facts import (
     RECENCY_CAPS,
@@ -71,7 +75,7 @@ from .facts import (
     stay_months,
     unexpired_certifications,
 )
-from .fit import LADDER, render_smallest, styles, try_styles
+from .fit import OWN_LAYOUT, _reduced, render_smallest, styles, try_styles
 
 # The owner's own design (Item 18): layout 3 (every saved certification that has not expired printed, Item 17) drawn in
 # the owner's one-page look, see FitStyle.layout. What every new run is laid out in
@@ -92,18 +96,22 @@ FIT_NOTE = re.compile(r"Kept two pages|Font reduced|Still ")
 REMOVED_NOTE = re.compile(r"Removed \d+ bullet\(s\) to fit ")
 
 
-def design_style(paper: str = "Letter", break_before_job: int = 0) -> FitStyle:
+def design_style(paper: str = "Letter", break_before_job: int = 0, design: SourceDesign | None = None) -> FitStyle:
     """The design's own sizes in the new layout: every new run is laid out at it (the font is never reduced, except
     as the very last resort, see fit_new), with page 2 starting at the job `break_before_job` when given
-    (plan_style)."""
+    (plan_style). With the person's own `design` (a Plan B run whose profile has one, Item 20): that design at its own
+    sizes (layout 5, fit.own_ladder)."""
+    if design is not None:
+        return styles(paper, OWN_LAYOUT, break_before_job, design)[0]
     return styles(paper, LAYOUT, break_before_job)[0]
 
 
-def plan_style(paper: str, pages: int, jobs: int) -> FitStyle:
+def plan_style(paper: str, pages: int, jobs: int, design: SourceDesign | None = None) -> FitStyle:
     """The style a new run is laid out at, from its plan (plan_pages: `pages` for a career of `jobs`): the design's own
-    sizes, and for a two-page plan of TWO_PAGE_JOBS or more jobs the page break before the third job, so page 1 holds
-    only the two most recent ones. One page, or 1-4 jobs on two (their minimum overflows one): no break."""
-    return design_style(paper, PAGE_ONE_JOBS if pages == TWO_PAGES and jobs >= TWO_PAGE_JOBS else 0)
+    sizes (the person's own `design` when given), and for a two-page plan of TWO_PAGE_JOBS or more jobs the page break
+    before the third job, so page 1 holds only the two most recent ones. One page, or 1-4 jobs on two (their minimum
+    overflows one): no break."""
+    return design_style(paper, PAGE_ONE_JOBS if pages == TWO_PAGES and jobs >= TWO_PAGE_JOBS else 0, design)
 
 
 def own_design(style: FitStyle | None, paper: str = "Letter") -> FitStyle:
@@ -113,7 +121,7 @@ def own_design(style: FitStyle | None, paper: str = "Letter") -> FitStyle:
     run's): design_style(paper)."""
     if style is None:
         return design_style(paper)
-    return styles(style.paper, style.layout, style.break_before_job)[0]
+    return styles(style.paper, style.layout, style.break_before_job, style.design)[0]
 
 
 # Placeholder text at the longest the prompt asks for: a 22-word bullet (two lines, as every bullet of 16-30 words), a
@@ -233,15 +241,16 @@ def two_page_caps(companies: list[Company], today: date | None = None) -> list[i
 
 
 def plan_pages(profile: Profile, paper: str = "Letter", today: date | None = None,
-               relevance: tuple[float, ...] = ()) -> tuple[int, list[int]]:
+               relevance: tuple[float, ...] = (), design: SourceDesign | None = None) -> tuple[int, list[int]]:
     """(pages, bullets per employer, most recent first) at the design's own sizes, when every bullet is two lines
     (see module docstring). A career of TWO_PAGE_JOBS or more: two pages (two_page_plan). Else on one page about half
     of them for the most recent job, and as many as fill the page (the placeholder may run over by less than one
     bullet); two pages only when even 2 bullets for the most recent job and 1 for every other one do not fit on one. A
     short career gets every job's own cap (plan_caps). `relevance` (job_relevance) decides between older jobs otherwise
-    equal on one page. The style to lay a run out at follows from the plan (plan_style). Cached per profile, paper, day
-    and relevance (compare mode asks once per model for the same profile and posting)."""
-    key = _plan_key(profile, paper, today, relevance)
+    equal on one page. The style to lay a run out at follows from the plan (plan_style). With the person's own
+    `design` (a Plan B run in it, layout 5) the plan is measured in that design at its own sizes. Cached per profile,
+    paper, day, relevance and design (compare mode asks once per model for the same profile and posting)."""
+    key = _plan_key(profile, paper, today, relevance, design)
     pages, counts = _plan(*key)
     with _PLANNED_LOCK:  # the keys the cache now holds, in its own order: the one just asked for is the newest
         _PLANNED[key] = None
@@ -256,18 +265,21 @@ _PLANNED: OrderedDict[tuple, None] = OrderedDict()  # what plan_pages' cache hol
 _PLANNED_LOCK = threading.Lock()
 
 
-def _plan_key(profile: Profile, paper: str, today: date | None, relevance: tuple[float, ...] | list[float]) -> tuple:
+def _plan_key(profile: Profile, paper: str, today: date | None, relevance: tuple[float, ...] | list[float],
+              design: SourceDesign | None = None) -> tuple:
     # notes, and the title and bullets the upload kept, take no room: the plan measures a placeholder resume (Plan B
-    # prints the kept titles, yet both plans get the same bullets and pages: the owner's choice)
-    notes_out = profile.model_dump_json(exclude={"companies": {"__all__": {"projects", "job_title", "bullets"}}})
-    return notes_out, paper, today or date.today(), tuple(relevance)
+    # prints the kept titles, yet both plans get the same bullets and pages: the owner's choice); the profile's design
+    # counts only when the run is laid out in it (`design`)
+    notes_out = profile.model_dump_json(exclude={"companies": {"__all__": {"projects", "job_title", "bullets"}},
+                                                 "design": True})
+    return notes_out, paper, today or date.today(), tuple(relevance), design.model_dump_json() if design else ""
 
 
 def plan_is_cached(profile: Profile, paper: str = "Letter", today: date | None = None,
-                   relevance: tuple[float, ...] = ()) -> bool:
+                   relevance: tuple[float, ...] = (), design: SourceDesign | None = None) -> bool:
     """Whether plan_pages has this plan in its cache, so it answers at once: a run then asks for it without a worker
     thread, which on a busy host can take longer to start than the answer takes."""
-    key = _plan_key(profile, paper, today, relevance)
+    key = _plan_key(profile, paper, today, relevance, design)
     with _PLANNED_LOCK:
         return key in _PLANNED
 
@@ -286,16 +298,17 @@ def _fewest(count: int, fits: Callable[[int], bool]) -> int:
     return high
 
 
-def two_page_plan(profile: Profile, paper: str = "Letter", today: date | None = None) -> list[int]:
+def two_page_plan(profile: Profile, paper: str = "Letter", today: date | None = None,
+                  design: SourceDesign | None = None) -> list[int]:
     """The two-page layout's plan for a career of TWO_PAGE_JOBS or more (see two_page_caps), at the design's own sizes
     with every bullet two lines. Page 1 is measured: the most bullets with which it still holds both jobs, the current
     job's first ([8, 1] before [7, 2]: when page 1 runs over, the second job gives first). Page 2 is fixed: only when it
     would overflow (a long career) do the oldest jobs drop to 1 bullet, the oldest first and the third job last, as
     few as page 2 needs; when even every one at 1 does not fit, all at 1 (fit_new then reaches two pages: at a smaller
-    step, or without the page break)."""
+    step, or without the page break). Measured in the person's own `design` when given."""
     today = today or date.today()
     caps = two_page_caps(profile.companies, today)
-    style = design_style(paper, PAGE_ONE_JOBS)
+    style = design_style(paper, PAGE_ONE_JOBS, design)
     current, older = caps[0], caps[PAGE_ONE_JOBS:]
 
     def page_one(total: int) -> list[int]:  # the two most recent jobs' bullets, `total` in all
@@ -322,14 +335,16 @@ def two_page_plan(profile: Profile, paper: str = "Letter", today: date | None = 
 
 
 @lru_cache(maxsize=PLAN_CACHE_SIZE)
-def _plan(profile_json: str, paper: str, today: date, relevance: tuple[float, ...]) -> tuple[int, tuple[int, ...]]:
+def _plan(profile_json: str, paper: str, today: date, relevance: tuple[float, ...],
+          design_json: str = "") -> tuple[int, tuple[int, ...]]:
     profile = Profile.model_validate_json(profile_json)
+    design = SourceDesign.model_validate_json(design_json) if design_json else None
     if len(profile.companies) >= TWO_PAGE_JOBS:
-        return TWO_PAGES, tuple(two_page_plan(profile, paper, today))
+        return TWO_PAGES, tuple(two_page_plan(profile, paper, today, design))
     caps = plan_caps(profile.companies, today)
     if not caps:
         return ONE_PAGE, ()
-    style = design_style(paper)
+    style = design_style(paper, design=design)
 
     def pages(counts: list[int]) -> int:
         return resume_layout(_plan_resume(profile, counts, today), style)[0]
@@ -799,10 +814,54 @@ def fit_new(resume: Resume, paper: str, target: int, analysis: JDAnalysis | None
     return fitted
 
 
+def own_step(resume: Resume, ladder: list[FitStyle], pages: int, paper: str = "Letter") -> FitStyle | None:
+    """The largest step of an own design's ladder (fit.own_ladder) at which the resume takes at most `pages` pages, or
+    None."""
+    return next((step for step in ladder if measure(resume, paper, step) <= pages), None)
+
+
+def _fit_own(planned: Trim, paper: str, target: int, analysis: JDAnalysis | None, relevance: list[float], jd: str,
+             style: FitStyle) -> Fitted:
+    """fit_new in the person's own design (layout 5, the owner's rule for it): the text as it is at the largest step
+    of its ladder that fits `target` pages (the source's sizes, then at most 1 pt smaller with slightly smaller
+    margins, then the gaps closer: fit.own_ladder); only when even the compact steps do not hold it, the fewest bullets
+    removed (trim_to_page, at the compact steps), at the largest step that then fits. One page that cannot be reached
+    even so gives two pages from the untrimmed draft, in the same order; text over two pages even then keeps the
+    shortest version at the step with the fewest pages. A note says when the font was made smaller."""
+    ladder = styles(style.paper, style.layout, style.break_before_job, style.design)
+    floor = ladder[-2:]
+    draft = planned.resume
+
+    def fitted(resume: Resume, step: FitStyle, pages: int, removed: list[str], extra: list[str]) -> Fitted:
+        notes = list(extra)
+        if step.font_pt < ladder[0].font_pt or step.spacing < 1:
+            notes.append(f"{_reduced(step)} to fit {pages_word(min(pages, TWO_PAGES))}.")
+        notes += removal_notes(planned.removed, removed, min(pages, TWO_PAGES))
+        return Fitted(resume, step, pages, notes, len(planned.removed) + len(removed))
+
+    for pages in sorted({target, TWO_PAGES}):
+        extra = [] if pages == target else [
+            "Kept two pages: even one bullet for each older job does not fit on one page in your design."]
+        step = own_step(draft, ladder, pages, paper)
+        if step is not None:
+            return fitted(draft, step, measure(draft, paper, step), [], extra)
+        trim = trim_to_page(draft, paper, pages, analysis, relevance, floor, jd=jd, style=floor[0])
+        step = own_step(trim.resume, ladder, pages, paper)
+        if step is not None:
+            return fitted(trim.resume, step, measure(trim.resume, paper, step), trim.removed, extra)
+    trim = trim_to_page(draft, paper, TWO_PAGES, analysis, relevance, floor, jd=jd, style=floor[0])
+    step = min(floor, key=lambda candidate: measure(trim.resume, paper, candidate))
+    result = fitted(trim.resume, step, measure(trim.resume, paper, step), trim.removed, [])
+    result.notes.append(f"Still more than {pages_word(TWO_PAGES)} after trimming. Shorten the text in the editor.")
+    return result
+
+
 def _fit_planned(planned: Trim, paper: str, target: int, analysis: JDAnalysis | None, relevance: list[float],
                  document: str, jd: str, style: FitStyle) -> Fitted:
     """fit_new for a draft already at its planned counts (`planned`, to_plan, with the bullets that took it there) at
     the run's `style`."""
+    if style.layout >= OWN_LAYOUT and style.design is not None:
+        return _fit_own(planned, paper, target, analysis, relevance, jd, style)
     draft = planned.resume
     first = trim_to_page(draft, paper, target, analysis, relevance, jd=jd, style=style)
     if first.pages <= target:
@@ -820,7 +879,7 @@ def _fit_planned(planned: Trim, paper: str, target: int, analysis: JDAnalysis | 
     # the size ladder: the untrimmed draft when its smallest steps fit it on two pages (then try_styles finds the
     # largest step that does), else trimmed only as far as they need, else the shortest version (every removable bullet
     # gone) at the smallest step; every step in the run's own layout and page break
-    floor = styles(style.paper, style.layout, style.break_before_job)[len(LADDER):]
+    floor = styles(style.paper, style.layout, style.break_before_job)[-2:]
     kept = trim_to_page(draft, paper, TWO_PAGES, analysis, relevance, floor, jd=jd, style=style)
     small, pages, pdf, notes = on_the_ladder(kept.resume, paper, document, style)
     removed = planned.removed + kept.removed
