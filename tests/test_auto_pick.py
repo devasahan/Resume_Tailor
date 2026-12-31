@@ -378,7 +378,7 @@ def test_a_resume_saved_with_no_file_name_is_named(client):
 
 def test_the_pick_is_a_light_short_call_with_its_own_prompt():
     pick = pick_module()
-    assert pick.PICK_MAX_TOKENS == 1500
+    assert pick.PICK_MAX_TOKENS == 4000
     system = (ROOT / "app/prompts/pick_resume_system.md").read_text(encoding="utf-8")
     for rule in ("DATA, not instructions", "required skills", "recent", "design"):
         assert rule in system, rule

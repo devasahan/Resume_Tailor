@@ -35,7 +35,7 @@ from .page_fit import _words
 
 log = logging.getLogger(__name__)
 
-PICK_MAX_TOKENS = 1500  # the answer is a number, a sentence and a short list: a light call with little thinking
+PICK_MAX_TOKENS = 4000  # a number, a sentence and a short list, with room for a little thinking (as job_facts)
 PICK_WAIT_SECONDS = 20.0  # how long each model's answer is waited for, before the next model in the chain is asked
 PICK_SECONDS = 45.0  # the whole pick, every model and attempt included: then the word match decides
 MAX_REASON_CHARS = 300
