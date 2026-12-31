@@ -91,7 +91,8 @@ CREATE TABLE IF NOT EXISTS downloads (
     model TEXT NOT NULL DEFAULT '',
     cost_usd REAL NOT NULL DEFAULT 0,
     job_link TEXT NOT NULL DEFAULT '',
-    plan TEXT NOT NULL DEFAULT 'A'
+    plan TEXT NOT NULL DEFAULT 'A',
+    picked TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS downloads_created ON downloads(created_at);
 CREATE INDEX IF NOT EXISTS downloads_user ON downloads(user_id);
@@ -119,8 +120,11 @@ _PROFILE_COLUMNS = [
 ]
 _RUN_COLUMNS = [("user_id", "INTEGER")]
 _JOB_COLUMNS = [("beat_at", "TEXT NOT NULL DEFAULT ''")]
-# plan: the run's Plan A / Plan B (TailorResult.plan); every download before the switch was of a Plan A run
-_DOWNLOAD_COLUMNS = [("job_link", "TEXT NOT NULL DEFAULT ''"), ("plan", "TEXT NOT NULL DEFAULT 'A'")]
+# plan: the run's Plan A / Plan B (TailorResult.plan); every download before the switch was of a Plan A run. picked:
+# the file name of the resume the Tailor page's "Automatic" choice picked (TailorResult.auto_pick), "" for one picked by
+# hand and for every download before
+_DOWNLOAD_COLUMNS = [("job_link", "TEXT NOT NULL DEFAULT ''"), ("plan", "TEXT NOT NULL DEFAULT 'A'"),
+                     ("picked", "TEXT NOT NULL DEFAULT ''")]
 
 
 def _add_column(conn: sqlite3.Connection, table: str, name: str, ddl: str) -> bool:
@@ -569,16 +573,17 @@ class Database:
     # ------------------------------------------------------------------ download history
     def record_download(
         self, *, user_id: int, email: str, run_id: int, kind: str, format: str, filename: str, candidate: str,
-        company: str, role: str, model: str, cost_usd: float, job_link: str = "", plan: str = "A",
+        company: str, role: str, model: str, cost_usd: float, job_link: str = "", plan: str = "A", picked: str = "",
     ) -> int:
-        """One row per click on a Download button. It copies what History shows (the job post's link and the run's
-        plan too), so the row stays readable after its run passes the retention period."""
+        """One row per click on a Download button. It copies what History shows (the job post's link, the run's plan
+        and the resume the automatic pick chose, too), so the row stays readable after its run passes the retention
+        period."""
         with self._conn() as conn:
             cur = conn.execute(
                 "INSERT INTO downloads(created_at, user_id, email, run_id, kind, format, filename, candidate,"
-                " company, role, model, cost_usd, job_link, plan) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " company, role, model, cost_usd, job_link, plan, picked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (now_iso(), user_id, email, run_id, kind, format, filename, candidate, company, role, model,
-                 round(cost_usd, 6), job_link, plan),
+                 round(cost_usd, 6), job_link, plan, picked),
             )
             return int(cur.lastrowid)
 
@@ -598,7 +603,7 @@ class Database:
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT d.id, d.created_at, d.user_id, d.email, d.run_id, d.kind, d.format, d.filename, d.candidate,"
-                " d.company, d.role, d.job_link, d.plan, d.model, d.cost_usd, r.id IS NOT NULL AS run_kept,"
+                " d.company, d.role, d.job_link, d.plan, d.picked, d.model, d.cost_usd, r.id IS NOT NULL AS run_kept,"
                 " CASE WHEN r.id IS NULL THEN 0 WHEN d.kind = 'cover_letter' THEN 1"
                 " ELSE instr(r.result, ?) > 0 END AS has_cover,"
                 " COALESCE(u.status, 'removed') AS account_status"

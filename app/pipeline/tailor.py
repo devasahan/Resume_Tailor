@@ -28,6 +28,7 @@ from ..prompts import (
 from ..render.pdf import remember_resume_pdf, resume_sheet
 from ..schemas import (
     MAX_CERTIFICATIONS,
+    AutoPick,
     CoverLetter,
     CoverLetterOut,
     FillLines,
@@ -880,6 +881,9 @@ async def run_tailor(
     steps: Steps | None = None,
     time_limit: float | None = None,
     plan: str = "A",
+    auto_pick: AutoPick | None = None,
+    picked: Outcome | None = None,
+    spent: float = 0.0,
 ) -> TailorResult:
     """`spelling`: "us" (American) or "eu" (British) for every word the model writes, the Tailor page's US style / EU
     style buttons. `plan`: the Tailor page's Plan A / Plan B switch: Plan B keeps each job's title as the profile
@@ -893,7 +897,11 @@ async def run_tailor(
     them), or fills a summary, or 3 or more bullets, that end on a short last line (prompt v56), which always runs, so
     such a resume takes a little longer. When short last lines (and certification names in the text) are the only
     problems, the quick line fix runs instead of the full rewrite (prompt v57, QUICK_FIX_SECONDS); the full rewrite
-    runs when it gets no version that passes. The run's timing record names each call and why a fix was asked for."""
+    runs when it gets no version that passes. The run's timing record names each call and why a fix was asked for.
+    The Tailor page's "Automatic" choice (Item 21, app/pipeline/pick_resume.py) picked this resume before the run:
+    `auto_pick` says which and why (kept with the run), `picked` is what that AI call spent (its cost, tokens and
+    timing entry count in the run's, and the daily cost cap counts its cost before every call of the run), and `spent`
+    is the seconds it took, which count against the time limit."""
     started, steps = time.perf_counter(), steps or Steps()
     settings = router.settings()
     paper = settings["paper_size"]
@@ -907,18 +915,22 @@ async def run_tailor(
     # model asked for: a backup that writes the draft writes the letter too)
     letter_reserve = _LETTER_SECONDS.get(cover_model_id or model_id, LETTER_SECONDS_DEFAULT) if cover_letter else 0.0
     # the time the AI calls may take, counted from when the draft is asked for (`deadline`, set then): time saved or
-    # lost before it (the setup, a worker thread that starts late) never decides whether the rewrite pass runs
-    ai_seconds = limit - CHECKS_RESERVE_SECONDS - letter_reserve if limit > 0 else None
+    # lost before it (the setup, a worker thread that starts late) never decides whether the rewrite pass runs; the
+    # automatic pick's time (`spent`) is taken off it
+    ai_seconds = limit - CHECKS_RESERVE_SECONDS - letter_reserve - spent if limit > 0 else None
     deadline: float | None = None
     document = "CV" if spelling == "eu" else "Resume"  # names the PDF in its title and language, as the preview does
     today = date.today()  # one date for the facts, the bullet budget and the stay lengths in the prompt
     facts = candidate_facts(profile, today)
     result = TailorResult(  # job_link (the post's address) is kept for History only: no prompt ever holds it
         requested_model=model_id, prompt_version=PROMPT_VERSION, hints=hints, facts=facts, company_name=company_name,
-        job_link=job_link, jd=jd, metrics_mode=metrics_mode, spelling=spelling, plan=plan,
+        job_link=job_link, jd=jd, metrics_mode=metrics_mode, spelling=spelling, plan=plan, auto_pick=auto_pick,
     )
     plan_b = plan == "B"
     outcome: Outcome = Outcome()
+    if picked is not None:  # the automatic pick's call: the run's cost, tokens and timing record count it
+        _absorb(outcome, picked)
+    pick_cost = outcome.cost_usd  # spent before the run and not saved yet: the draft's cost-cap check counts it
     notes: list[str] = []
     # The cover letter, written alongside the layout: a task with its own outcome, so it shares nothing with the
     # resume's steps while it runs; the run takes in its outcome once it ends.
@@ -1576,7 +1588,7 @@ async def run_tailor(
             router, chain, system=system_prompt, user=user_prompt,
             schema=schema, schema_name="tailor_output", parse=parse, context=context, outcome=outcome,
             refine=refine, deadline=deadline,
-            switch_after=SWITCH_AFTER_SECONDS, last_after=LAST_MODEL_SECONDS,
+            switch_after=SWITCH_AFTER_SECONDS, last_after=LAST_MODEL_SECONDS, pending_cost=pick_cost,
         )
         steps.mark("AI")
         if outcome.final_model_id and outcome.final_model_id != model_id:
@@ -1665,6 +1677,7 @@ async def run_tailor(
                     context={**context, "shorten": True, "bullets": smaller}, outcome=second,
                     refine=None,  # the shorten call is already the extra call; never let it ask a third time
                     last_after=LAST_MODEL_SECONDS,  # bounded (its chain is one model)
+                    pending_cost=pick_cost,
                 )
                 _absorb(outcome, second)
                 short_output, short_resume, short_title_notes = second.value  # type: ignore[misc]

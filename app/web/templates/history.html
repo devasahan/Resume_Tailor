@@ -96,7 +96,9 @@ function row(d) {
     el('td', { text: d.role || '-' }), el('td', { class: 'link-cell' }, postLink(d.job_link)),
     el('td', {}, chip(`${FILES[d.kind] || d.kind} ${d.format.toUpperCase()}`, d.kind === 'cover_letter' ? 'ok' : ''),
       el('div', { class: 'small muted', text: d.filename })),
-    el('td', { text: `Plan ${d.plan || 'A'}` }), el('td', { text: d.model || '-' }),
+    el('td', {}, `Plan ${d.plan || 'A'}`,  // and the resume the Automatic choice picked, when it did
+      d.picked ? el('div', { class: 'small muted', text: `Picked automatically: ${d.picked}` }) : null),
+    el('td', { text: d.model || '-' }),
     el('td', { text: money(d.cost_usd) }),
     el('td', { class: 'nowrap' }, d.run_kept
       ? [opener(d, 'resume.pdf', 'Resume'), d.has_cover ? opener(d, 'cover.pdf', 'Cover letter') : null,

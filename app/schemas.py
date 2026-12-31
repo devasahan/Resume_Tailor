@@ -507,6 +507,42 @@ class JobFacts(BaseModel):
         return value if len(value) <= 120 else ""
 
 
+class PickScore(BaseModel):
+    """How well one resume fits the job post: its number in the list, and a score from 0 to 100."""
+    index: int
+    score: int
+
+
+class ResumePick(BaseModel):
+    """The resume that fits the job post best: its number in the list (`choice`), why, in one short sentence
+    (`reason`), and a score from 0 to 100 for every resume (`scores`)."""
+    # The automatic pick's answer (app/pipeline/pick_resume.py, the Tailor page's "Automatic" choice). The docstring
+    # above is part of its schema; this comment is not. A choice that names no resume in the list is a failed pick.
+    choice: int
+    reason: str
+    scores: list[PickScore]
+
+
+class PickedScore(BaseModel):
+    """One candidate resume of an automatic pick and its score (0-100), as the result shows it."""
+    profile_id: int
+    filename: str
+    score: int
+
+
+class AutoPick(BaseModel):
+    """Which uploaded resume the automatic pick chose for a run (the Tailor page's "Automatic" choice, Item 21), and
+    why: the AI's one-sentence reason and every candidate's score. `fell_back`: the AI could not pick (an error, no
+    answer in time, an answer that names no resume), so the resume that shares the most words with the job post was
+    used; `note` then says so, and the scores are that word match's."""
+    profile_id: int
+    filename: str
+    reason: str = ""
+    scores: list[PickedScore] = Field(default_factory=list)
+    fell_back: bool = False
+    note: str = ""
+
+
 # ---------------------------------------------------------------- merged document
 class ResumeExperience(BaseModel):
     company_index: int  # index into Resume.profile.companies
@@ -684,6 +720,9 @@ class TailorResult(BaseModel):
     # resume writes it and builds its bullets from the job's own; an edit, a certification tick (a run made before
     # layout 3) and a new cover letter keep it.
     plan: Literal["A", "B"] = "A"
+    # The Tailor page's "Automatic" choice (Item 21): the resume the AI picked for this Plan B run, and why. None for a
+    # resume picked by hand, and in runs saved before.
+    auto_pick: AutoPick | None = None
     career_plan: list[CareerStep] = Field(default_factory=list)  # how the model spread the JD across the jobs
     # The model's picks in a run made before layout 3 with Settings > Certifications section on: the rows its "I have
     # it" ticks change (PUT /api/runs/{id}/certifications). [] in every new run (it prints every certification the

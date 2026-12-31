@@ -107,7 +107,8 @@ class Ask(Generic[T]):
     required: bool = False
     # A follow-up's own system prompt (the quick line fix's short rules, prompt v57); None: the draft's
     system: str | None = None
-    # A follow-up's own model settings (less thinking, a shorter answer: job_facts.light_spec), passed to Router.call
+    # The call's own model settings (less thinking, a shorter answer: job_facts.light_spec), passed to Router.call: a
+    # follow-up's, or a first answer's (generate_validated's `light`)
     light: Callable | None = None
     # A follow-up's own longest wait, in seconds (None: the model's): it ends sooner than the model's longest wait
     wait: float | None = None
@@ -282,6 +283,7 @@ async def generate_validated(
     last_after: float | None = None,
     busy_give_up: float | None = None,
     pending_cost: float = 0.0,
+    light: Callable | None = None,
 ) -> Outcome[T]:
     """Try each model in turn. Per model: up to 2 attempts at the draft, the second one told what was wrong, then
     the follow-up `refine` asks for, if any.
@@ -308,9 +310,11 @@ async def generate_validated(
     is used up rests (QUOTA_REST_SECONDS): it is skipped while another model follows it (the last model is always
     tried). A slow or busy model never rests: the next run tries it first again.
     `pending_cost`: spent but not saved yet, which the daily cost cap counts at each call (Router.call).
+    `light`: the first answer's own model settings (less thinking, a shorter answer: job_facts.light_spec), for a small
+    question such as the automatic pick (app/pipeline/pick_resume.py); None: the model's own.
     """
     out = outcome or Outcome()
-    first = Ask(user, schema, schema_name, parse, context)
+    first = Ask(user, schema, schema_name, parse, context, light=light)
     began, errors_before = _clock(), len(out.errors)
     give_up = BUSY_GIVE_UP_SECONDS if busy_give_up is None else busy_give_up
     busy_spent = 0.0  # seconds of turns that ended busy and of the pauses after them, held against give_up

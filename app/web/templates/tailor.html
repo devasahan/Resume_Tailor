@@ -75,6 +75,7 @@
         <h2 class="card-title">Your documents</h2>
         <div class="metrics" id="chips"></div>
       </div>
+      <p class="small hidden" id="pick-note" style="margin:0 0 10px"></p>
       <div class="certs hidden" id="check"></div>
       <p class="small muted hidden" id="timing" style="margin:0 0 10px"></p>
       <div class="downloads" id="downloads"></div>
@@ -97,9 +98,10 @@ let working = false, letterComing = false, ticking = null;
 let timed = null;  // { runId, pageMs }: the run this page just tailored, and how long the page waited for it
 const NO_LETTER = 'Your resume is ready. The cover letter could not be written this time; press Add cover letter to try again.';
 let spelling = 'us';  // the US style / EU style buttons: US each time the page opens
-// The Plan A / Plan B buttons: A each time the page opens. Plan B keeps your job titles and projects as your resume
-// has them, and the look of the uploaded file when the app read it (the resume's profile.design); it needs a resume
-// whose titles and bullets were kept (every job: planBReady), else its button is greyed.
+// The Plan A / Plan B buttons: A each time the page opens (B while Automatic is chosen). Plan B keeps your job titles
+// and projects as your resume has them, and the look of the uploaded file when the app read it (the resume's
+// profile.design); it needs a resume whose titles and bullets were kept (every job: planBReady), else its button is
+// greyed.
 let plan = 'A';
 const PLAN_HINT = {
   A: 'New job titles and bullets, written for this job.',
@@ -115,26 +117,38 @@ const SPELLING_HINT = {
   eu: 'British spelling (optimisation, behaviour), "Kind regards," and "CV".',
 };
 
+// The resume list's first choice when 2 or more resumes are ready for Plan B: the AI reads them next to the job post,
+// picks the best one and tailors it with Plan B at once (POST /api/tailor's auto_pick). The result names the resume it
+// picked and why (pickLine). Plan A is greyed while it is chosen.
+const AUTO = 'auto';
+const AUTO_OPTION = 'Automatic: the AI picks the best resume (Plan B)';
+const AUTO_HINT = 'The AI reads your resumes next to the job post, picks the best one and tailors it with Plan B.';
+
 function recall() { return recallValue('resumeId'); }  // per account, cleared at logout
 function remember(id) { rememberValue('resumeId', id); }
-function chosenId() { return Number($('#resume').value) || null; }
+function chosenId() { return Number($('#resume').value) || null; }  // null for Automatic
+function autoChosen() { return $('#resume').value === AUTO; }
+function chosenKey() { return autoChosen() ? AUTO : chosenId(); }  // what a result was made from: a resume, or AUTO
 // As app/schemas.py plan_b_ready: every job has its title and at least one bullet saved
 function planBReady(r) {
   const jobs = (r && r.profile.companies) || [];
   return jobs.length > 0 && jobs.every(c => (c.job_title || '').trim() && (c.bullets || []).length > 0);
 }
-function choosePlan(value) {  // Plan B only for a resume that has what it needs
+const candidates = () => resumes.filter(planBReady);  // the resumes the automatic pick chooses from
+function choosePlan(value) {  // Plan B only for a resume that has what it needs; Automatic is always Plan B
+  const auto = autoChosen();
   const chosen = resumes.find(x => x.id === chosenId());
-  const ready = planBReady(chosen);
-  plan = value === 'B' && ready ? 'B' : 'A';
+  const ready = auto || planBReady(chosen);
+  plan = auto || (value === 'B' && ready) ? 'B' : 'A';
   for (const [id, name] of [['#plan-a', 'A'], ['#plan-b', 'B']]) {
     $(id).classList.toggle('on', name === plan);
     $(id).setAttribute('aria-pressed', String(name === plan));
   }
+  $('#plan-a').disabled = working || auto || !resumes.length;
   $('#plan-b').disabled = working || !ready;
   $('#plan-b').title = ready ? '' : PLAN_B_NOTE;
   const hint = plan === 'B' && !(chosen && chosen.profile.design) ? PLAN_B_PLAIN : PLAN_HINT[plan];
-  $('#plan-hint').textContent = ready || !resumes.length ? hint : PLAN_B_NOTE;
+  $('#plan-hint').textContent = auto ? AUTO_HINT : ready || !resumes.length ? hint : PLAN_B_NOTE;
 }
 function busy(on, text = '') {
   working = on;
@@ -142,7 +156,8 @@ function busy(on, text = '') {
     $('#spell-eu'), $('#plan-a'), $('#plan-b'), ...$$('#link-rows input')]) {
     if (button) button.disabled = on || !resumes.length;
   }
-  if (!planBReady(resumes.find(x => x.id === chosenId()))) $('#plan-b').disabled = true;
+  if (autoChosen()) $('#plan-a').disabled = true;
+  else if (!planBReady(resumes.find(x => x.id === chosenId()))) $('#plan-b').disabled = true;
   if ($('#status').textContent !== text) $('#status').textContent = text;  // a live region: only real changes are read out
 }
 function say(text) { $('#announce').textContent = text; }  // for screen readers: each new step, never the clock
@@ -175,6 +190,11 @@ function stopClock() { clearInterval(ticking); ticking = null; }
 function endStep(name, state) { stopClock(); stepState(name, state, $('.state', step(name)).textContent); }
 
 function resumeNote() {
+  if (autoChosen()) {
+    $('#resume-note').replaceChildren(`The AI picks from ${candidates().map(x => x.filename || 'saved profile')
+      .join(', ')} · `, el('a', { href: '/profile', text: 'Manage resumes' }));
+    return;
+  }
   const r = resumes.find(x => x.id === chosenId());
   if (!r) { $('#resume-note').textContent = ''; return; }
   const jobs = r.profile.companies.map(c => c.name).join(', ');
@@ -199,10 +219,24 @@ function tickedLinks() {
     return Array.isArray(keys) ? keys.filter(key => typeof key === 'string') : [];
   } catch (err) { return []; }
 }
+// The links the boxes show: the chosen resume's, or for Automatic the links every candidate has saved, at the same
+// address (the picked resume prints only those that are ticked)
+function shownContact() {
+  if (!autoChosen()) {
+    const r = resumes.find(x => x.id === chosenId());
+    return (r && r.profile.contact) || {};
+  }
+  const [first, ...rest] = candidates().map(x => x.profile.contact || {});
+  const shared = {};
+  for (const [kind] of LINKS) {
+    const value = (first && first[kind]) || '';
+    if (value.trim() && rest.every(c => linkKey(kind, c[kind] || '') === linkKey(kind, value))) shared[kind] = value;
+  }
+  return shared;
+}
 // `kept`: ticks to keep as they are on screen, by linkKey, when the same resume's boxes are drawn again
 function showLinks(kept = new Map()) {
-  const r = resumes.find(x => x.id === chosenId());
-  const contact = (r && r.profile.contact) || {};
+  const contact = shownContact();
   const on = new Set(tickedLinks());
   const rows = LINKS.filter(([kind]) => (contact[kind] || '').trim()).map(([kind, name]) => {
     const key = linkKey(kind, contact[kind]);
@@ -224,10 +258,11 @@ function rememberLinks() {  // the boxes ticked now, then the others remembered 
     .slice(0, MAX_TICKED)));
 }
 // The links the next resume prints, as the request names them ('linkedin', 'github', 'website'): the ticked ones, or
-// null when there are no boxes (a resume with no saved link): then every saved link is printed
+// null when there are no boxes (a resume with no saved link): then every saved link is printed. For Automatic always
+// the ticked ones ([] when there are no boxes): a link the candidates do not share has no box, so it is left off.
 function chosenLinks() {
   const boxes = $$('#link-rows input');
-  return boxes.length ? boxes.filter(box => box.checked).map(box => box.dataset.link) : null;
+  return boxes.length || autoChosen() ? boxes.filter(box => box.checked).map(box => box.dataset.link) : null;
 }
 const sameLinks = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 // The links resume `id` has saved now, named and ordered as its boxes are ([] when none, or no such resume)
@@ -252,7 +287,7 @@ async function linksStillShown() {
   try { latest = (await api('/api/resumes')).resumes; }
   catch (err) { busy(false, ''); $('#messages').replaceChildren(notice('bad', err.message)); return false; }
   busy(false, '');
-  if (!latest.some(x => x.id === chosenId())) return true;
+  if (!autoChosen() && !latest.some(x => x.id === chosenId())) return true;
   resumes = latest;
   showLinks(ticks);  // the browser may keep no choice, or another tab of this page another one: the screen's wins
   if (boxes().map(box => box.dataset.key).join('\n') === [...ticks.keys()].join('\n')) return true;
@@ -281,9 +316,24 @@ function showResult(run, view = 'resume') {
         : el('button', { class: 'outline', id: 'add-cover', type: 'button', disabled: working, onclick: () => create(true, true) },
           el('span', { class: 'icon i-plus', 'aria-hidden': 'true' }), 'Add cover letter'));
   $('#toggles').classList.toggle('hidden', !run.cover_letter);
+  showPick(run);
   showCheck(run);
   showTiming(run);
   preview(run.cover_letter ? view : 'resume');
+}
+
+// The resume the Automatic choice picked, in one line above the resume: 'Picked automatically: data_resume.pdf. It
+// shows the Spark and Airflow work the job post asks for. Scores: data_resume.pdf 86, ai_resume.pdf 61.' The AI's
+// reason, or the note that the word match picked; hidden for a resume picked by hand. Words go in as text only.
+function pickLine(picked) {
+  const why = picked.fell_back ? picked.note : picked.reason;
+  const scores = (picked.scores || []).map(row => `${row.filename} ${row.score}`).join(', ');
+  return [`Picked automatically: ${picked.filename}.`, why, scores ? `Scores: ${scores}.` : ''].filter(Boolean)
+    .join(' ');
+}
+function showPick(run) {
+  $('#pick-note').classList.toggle('hidden', !run.auto_pick);
+  $('#pick-note').textContent = run.auto_pick ? pickLine(run.auto_pick) : '';
 }
 
 // Check before you send, for every account: what the job asks for that the resume does not show (run.check, from the
@@ -335,7 +385,7 @@ async function restoreShown() {
   const every = kept.linkBoxes || ME.admin ? [] : savedLinks(kept.profileId);  // the admin's page had the boxes then
   current = { run, jd: kept.jd ?? null, profileId: kept.profileId ?? null, spelling, company: kept.company ?? null,
     links: kept.links ?? (every.length ? every : null), plan: run.plan === 'B' ? 'B' : 'A' };
-  if (Array.isArray(current.links) && current.profileId === chosenId()) {
+  if (Array.isArray(current.links) && current.profileId === chosenKey()) {
     showLinks(new Map($$('#link-rows input').map(box => [box.dataset.key, current.links.includes(box.dataset.link)])));
   }
   showResult(run, kept.view === 'resume' ? 'resume' : 'cover');
@@ -351,11 +401,11 @@ function showTiming(run) {
 
 // 'AI 21.4 s (8,214 in / 1,912 out + 2,105 thinking) · draft 14.2 s, quick line fix 7.2 s (asked for: short
 // endings) · cover letter 6.1 s, alongside · layout and checks 1.3 s · total 27.7 s (this page 28.3 s)'. Each AI call
-// of the resume by kind, with how it ended when not ok, and why a fix was asked for (t.rewrite, prompt v57). The
-// letter runs alongside the layout: the job waited only for the rest of it.
+// of the resume by kind (the automatic pick with its model), with how it ended when not ok, and why a fix was asked
+// for (t.rewrite, prompt v57). The letter runs alongside the layout: the job waited only for the rest of it.
 function timingLine(run, pageMs) {
   const KINDS = {tailor_output: 'draft', fill_lines: 'quick line fix', tailor_revision: 'rewrite',
-    cover_letter: 'cover letter'};
+    cover_letter: 'cover letter', resume_pick: 'resume pick'};
   const t = run.timing;
   const secs = s => `${s.toFixed(1)} s`;
   const count = n => n.toLocaleString('en-US');
@@ -363,12 +413,13 @@ function timingLine(run, pageMs) {
   const drafts = t.calls.filter(c => c.kind !== 'cover_letter');
   const tokens = key => drafts.reduce((sum, c) => sum + c[key], 0);
   const thinking = tokens('thinking');
-  const ai = step('AI') + step('shorter draft'), wait = step('cover letter wait');
+  const ai = step('AI') + step('shorter draft') + step('resume pick'), wait = step('cover letter wait');
   const parts = [`AI ${secs(ai)} (${count(tokens('input'))} in / ${count(tokens('output') - thinking)} out`
     + (thinking ? ` + ${count(thinking)} thinking)` : ')')];
   if (drafts.length) {
     const why = (t.rewrite || []).length ? ` (asked for: ${t.rewrite.join(', ')})` : '';
-    parts.push(drafts.map(c => `${KINDS[c.kind] || c.kind} ${secs(c.seconds)}`
+    const named = c => (c.kind === 'resume_pick' ? ` (${c.model})` : '');  // the pick names its model
+    parts.push(drafts.map(c => `${KINDS[c.kind] || c.kind}${named(c)} ${secs(c.seconds)}`
       + (c.result === 'ok' ? '' : ` ${c.result}`)).join(', ') + why);
   }
   if (t.steps.some(([n]) => n === 'cover letter wait')) {
@@ -409,12 +460,13 @@ function clearResult() {  // no usable result: do not leave the previous one's d
 
 // A new resume, with its cover letter written in the same job when `withLetter` (one wait, one run).
 async function tailorNow(jd, withLetter, company, link) {
-  const profileId = chosenId(), links = chosenLinks();
+  const profileId = chosenKey(), links = chosenLinks();
   const began = Date.now();
   const chosenPlan = plan;
-  const body = { jd, profile_id: profileId, spelling, company_name: company, job_link: link,
+  const auto = profileId === AUTO;  // the server picks the resume, and tailors it with Plan B
+  const body = { jd, profile_id: auto ? null : profileId, spelling, company_name: company, job_link: link,
     ...(withLetter ? { cover_letter: true } : {}), ...(links ? { links } : {}),
-    ...(chosenPlan === 'B' ? { plan: 'B' } : {}) };  // Plan A as before: nothing more sent
+    ...(chosenPlan === 'B' ? { plan: 'B' } : {}), ...(auto ? { auto_pick: true } : {}) };  // Plan A: nothing more
   let run;
   try {
     run = await finished(await api('/api/tailor', { method: 'POST', body }),
@@ -444,7 +496,7 @@ async function create(withLetter, keepResume = false) {
   const link = readLink();  // every button needs the job post's link, checked before any wait
   if (!link) return;
   let company = $('#company').value.trim();
-  const reuse = keepResume && current && current.jd === jd && current.profileId === chosenId()
+  const reuse = keepResume && current && current.jd === jd && current.profileId === chosenKey()
     && current.spelling === spelling && current.company === company  // a new style or company: made again
     && (current.plan || 'A') === plan  // the other plan: made again
     && sameLinks(current.links, chosenLinks());  // other links ticked: made again too
@@ -737,7 +789,7 @@ $('#spell-eu').addEventListener('click', () => chooseSpelling('eu'));
 $('#plan-a').addEventListener('click', () => choosePlan('A'));
 $('#plan-b').addEventListener('click', () => choosePlan('B'));
 $('#rewrite-cover').addEventListener('click', () => create(true, true));  // a new letter for the same resume
-$('#resume').addEventListener('change', () => { remember(chosenId()); resumeNote(); showLinks(); choosePlan(plan); });
+$('#resume').addEventListener('change', () => { remember(chosenKey()); resumeNote(); showLinks(); choosePlan(plan); });
 $('#show-resume').addEventListener('click', () => preview('resume'));
 $('#show-cover').addEventListener('click', () => preview('cover'));
 
@@ -761,11 +813,16 @@ async function init() {
     $('#setup-note').firstChild.append(el('a', { href: '/profile', text: 'Upload one on the Profile page.' }));
   }
   const wanted = Number(new URLSearchParams(location.search).get('resume')) || Number(recall());
-  const pick = resumes.find(x => x.id === wanted) || resumes[0];
-  $('#resume').replaceChildren(...resumes.map(x => el('option', {
-    value: x.id, selected: pick && x.id === pick.id,
-    text: `${x.profile.name} - ${x.filename || 'saved profile'} (${new Date(x.created_at).toLocaleDateString()})` })));
-  if (pick) remember(pick.id);
+  const offerAuto = candidates().length >= 2;  // Automatic is offered with 2 or more resumes ready for Plan B
+  const auto = offerAuto && !new URLSearchParams(location.search).get('resume') && recall() === AUTO;
+  const pick = auto ? null : resumes.find(x => x.id === wanted) || resumes[0];
+  $('#resume').replaceChildren(offerAuto ? el('option', { value: AUTO, selected: auto, text: AUTO_OPTION }) : null,
+    ...resumes.map(x => el('option', {
+      value: x.id, selected: pick && x.id === pick.id,
+      text: `${x.profile.name} - ${x.filename || 'saved profile'} (${new Date(x.created_at).toLocaleDateString()})`,
+    })));
+  if (auto) $('#resume').value = AUTO;
+  else if (pick) remember(pick.id);
   resumeNote();
   showLinks();  // from the resumes just read: nothing more is asked
   busy(false);

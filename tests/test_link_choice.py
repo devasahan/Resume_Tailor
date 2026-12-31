@@ -412,8 +412,8 @@ def test_a_users_ticks_choose_the_links_printed_as_the_admins_do(client, user_cl
     assert response.status_code == 200, response.text
     run = response.json()
     assert set(run) == {"run_id", "status", "error", "pages", "fits", "coverage", "cover_letter", "created_at",
-                        "spelling", "plan", "certifications", "check"}  # nothing new in what a user is sent but the
-    # plan and the Check before you send lists (prompt v54)
+                        "spelling", "plan", "certifications", "check", "auto_pick"}  # nothing new in what a user
+    # is sent but the plan, the Check before you send lists (prompt v54) and the automatic pick (Item 21)
     targets = [MAIL] + [OPENS[kind] for kind in KINDS if kind in kept]
     for name in ("resume", "cover"):
         pdf = user_client.get(f"/api/runs/{run['run_id']}/{name}.pdf").content

@@ -40,6 +40,8 @@ post asks for (area_years, v52).
 Its cover letter has the shape the letter prompt asks for (v48): 4 paragraphs of 280-360 words in plain, confident
 sentences: why the person fits the role, the post's next needs one by one (each named as the post names it, then the
 resume's own result for it), two first steps on the work the post describes ("I will ..."), and a short close.
+Its automatic pick (schema "resume_pick", the Tailor page's "Automatic" choice) is a word match: the resume that shares
+the most words with the post (resume_pick).
 
 Styles:  concise | detailed (too many long bullets, includes one invented number so the check can flag it)
          flaky (returns invalid JSON until the retry feedback appears in the prompt)
@@ -284,6 +286,22 @@ def job_facts(jd: str) -> dict:
     """{company, work_mode, work_mode_detail, salary}: the site's own rules (app/parsing/job_post.py), as a real model
     would answer them for a plain post."""
     return read_job_facts(jd, skip=_VOCAB_SET).model_dump()
+
+
+def resume_pick(jd: str, resumes: list[str]) -> dict:
+    """{choice, reason, scores}: the automatic pick (app/pipeline/pick_resume.py) as a plain word match, so the demo
+    and the tests need no key. Each resume scores its share of the post's words (0-100); the best one is chosen (the
+    first, the newest, on a tie), and the reason names the first two of the post's tools it shows."""
+    post = {word for word in re.findall(r"[a-z0-9+#]+", jd.lower()) if len(word) > 2}
+    shared = [len(post & set(re.findall(r"[a-z0-9+#]+", view.lower()))) for view in resumes]
+    best = max(range(len(resumes)), key=lambda i: (shared[i], -i)) if resumes else 0
+    shown = [term for term in VOCAB if count(jd, term) and resumes and count(resumes[best], term)]
+    tools = sorted(shown, key=lambda term: jd.lower().find(term.lower()))[:2]  # in the post's order
+    reason = (f"It shows the {' and '.join(tools)} work the job post asks for." if tools
+              else "It shares the most words with the job post.")
+    return {"choice": best + 1, "reason": reason,
+            "scores": [{"index": i + 1, "score": round(100 * n / len(post)) if post else 0}
+                       for i, n in enumerate(shared)]}
 
 
 # Each job's first bullet with estimated figures: the job's biggest win, with its size and its result. The result is
@@ -1176,6 +1194,8 @@ class FakeClient(LLMClient):
             data = fill_lines(ctx)
         elif schema_name == "job_facts":
             data = job_facts(ctx.get("jd", ""))
+        elif schema_name == "resume_pick":
+            data = resume_pick(ctx.get("jd", ""), ctx.get("resumes", []))
         elif schema_name == "cover_letter":
             data = self._cover_letter(ctx)
         elif schema_name == "profile":

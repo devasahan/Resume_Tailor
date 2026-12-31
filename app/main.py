@@ -56,6 +56,7 @@ from .pipeline.fit import saved_resume_pdf, saved_style
 from .pipeline.generate import GenerationFailed
 from .pipeline.job_facts import fill_job_facts, fill_model
 from .pipeline.page_fit import pages_word, refitted_notes
+from .pipeline.pick_resume import Candidate, only_one, pick_resume
 from .pipeline.tailor import (
     analysis_terms,
     check_lists,
@@ -156,7 +157,7 @@ PHONE_TYPED = re.compile(r"(?P<number>\+?[0-9().\- ]+)(?: ?(?:ext\.?|x) ?[0-9]{1
 
 class TailorRequest(BaseModel):
     jd: str = Field(min_length=40, max_length=20000)
-    profile_id: int | None = None  # which uploaded resume; None = the newest one
+    profile_id: int | None = None  # which uploaded resume; None = the newest one (ignored with auto_pick)
     hints: str = Field(default="", max_length=4000)
     model: str | None = None  # None = the resume model chosen in Settings
     compare: bool = False  # True: no fallback, no per-task cover-letter model (each model stands on its own)
@@ -171,6 +172,15 @@ class TailorRequest(BaseModel):
     # The Tailor page's tick boxes (every account's): the saved links the resume and its letter print, the others are
     # left off (chosen_links). None: every saved link, as before.
     links: list[Literal["linkedin", "github", "website"]] | None = Field(default=None, max_length=len(LINK_KINDS))
+    # The Tailor page's "Automatic" choice (Item 21): the AI picks the best of the account's resumes that are ready for
+    # Plan B (app/pipeline/pick_resume.py) and that one is tailored with Plan B. It needs plan "B"; profile_id is
+    # ignored.
+    auto_pick: bool = False
+
+
+# What POST /api/tailor says to an automatic pick (TailorRequest.auto_pick) it cannot start
+AUTO_PICK_PLAN = "The automatic pick works with Plan B only."
+NO_READY_RESUME = "None of your resumes is ready for Plan B. Upload them again."
 
 
 class EditRequest(BaseModel):
@@ -375,12 +385,15 @@ def public_error(text: str, names: frozenset[str] = frozenset()) -> str:
 def public_run(result: TailorResult) -> dict:
     """A run as a user sees it: only what the Tailor page needs (no models, costs, notes or attempts). `check`: the
     Check before you send list (prompt v54: what the job asks for that the resume does not show, tailor.check_lists;
-    since prompt v55 nothing of what was added to match it), never anything else of the run's notes."""
+    since prompt v55 nothing of what was added to match it), never anything else of the run's notes. `auto_pick`: the
+    resume the Automatic choice picked, why and every candidate's score (no model name); None for a resume picked by
+    hand."""
     return {
         "run_id": result.run_id, "status": result.status, "error": failure_message(result.error) if result.error else "",
         "pages": result.pages, "fits": result.fits, "coverage": result.coverage.model_dump(),
         "cover_letter": result.cover_letter.model_dump() if result.cover_letter else None,
         "created_at": result.created_at, "spelling": result.spelling or "us", "plan": result.plan,
+        "auto_pick": result.auto_pick.model_dump() if result.auto_pick else None,
         "certifications": [row.model_dump() for row in result.certifications], "check": check_lists(result),
     }
 
@@ -1202,6 +1215,7 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
             user_id=user.id, email=user.email, run_id=run_id, kind=kind, format=fmt, filename=filename,
             candidate=result.resume.profile.name if result.resume else "",
             company=company, role=role, job_link=result.job_link, plan=result.plan,
+            picked=result.auto_pick.filename if result.auto_pick else "",
             model=result.served_model or result.requested_model,
             cost_usd=result.cost_usd + result.cover_cost_usd,
         )
@@ -1821,8 +1835,22 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
     # ------------------------------------------------------------------ tailor
     @app.post("/api/tailor")
     async def api_tailor(body: TailorRequest, user: auth.User = Depends(current_user)):
+        """Tailor one resume for the pasted job post, in a background job (answer_soon). With auto_pick (the Tailor
+        page's "Automatic" choice) the resume is picked first, in the same job: from this account's resumes that are
+        ready for Plan B, the AI picks the best one (pick_resume.py; with one such resume, that one, with no AI
+        call), and it is tailored with Plan B. The run keeps which resume was picked and why
+        (TailorResult.auto_pick)."""
         job_link = checked_job_link(body.job_link)  # before any work: a bad link changes nothing
-        if body.profile_id is not None:
+        candidates: list[Candidate] = []
+        if body.auto_pick:
+            if body.plan != "B":
+                raise PlainError(422, AUTO_PICK_PLAN)
+            candidates = [Candidate(entry["id"], entry["filename"], entry["profile"])
+                          for entry in db.list_profiles(user_id=user.id) if plan_b_ready(entry["profile"])]
+            if not candidates:
+                raise PlainError(409, NO_READY_RESUME)
+            profile_id, profile = candidates[0].profile_id, candidates[0].profile
+        elif body.profile_id is not None:
             chosen_profile = db.get_profile(body.profile_id, user_id=user.id)
             if chosen_profile is None:
                 raise HTTPException(404, "That resume was not found (it may have been deleted). Pick another one.")
@@ -1854,12 +1882,30 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
                         cover_model = chosen
                     except LLMError:
                         cover_model = None
-            return await answer_soon(user, "tailor", lambda steps: run_tailor(
-                router, db, profile=profile, profile_id=profile_id, jd=body.jd, hints=body.hints, model_id=model_id,
-                allow_fallback=not compare, cover_letter=body.cover_letter, cover_model_id=cover_model,
-                company_name=body.company_name.strip(), hiring_manager=body.hiring_manager.strip(), user_id=user.id,
-                spelling=body.spelling, steps=steps, job_link=job_link, plan=body.plan,
-            ))
+
+            async def work(steps: timing.Steps) -> TailorResult:
+                chosen_id, chosen, auto, picked, spent = profile_id, profile, None, None, 0.0
+                if len(candidates) > 1:  # the AI picks, inside the job: the page's waiting screen covers it
+                    began = time.perf_counter()
+                    auto, picked = await pick_resume(router, candidates, body.jd, model_id,
+                                                     allow_fallback=not compare)
+                    spent = time.perf_counter() - began
+                    steps.mark("resume pick")
+                    chosen_id = auto.profile_id
+                    chosen = next(c.profile for c in candidates if c.profile_id == chosen_id)
+                    if body.links is not None:
+                        chosen = chosen_links(chosen, body.links)
+                elif candidates:
+                    auto = only_one(candidates[0])
+                return await run_tailor(
+                    router, db, profile=chosen, profile_id=chosen_id, jd=body.jd, hints=body.hints, model_id=model_id,
+                    allow_fallback=not compare, cover_letter=body.cover_letter, cover_model_id=cover_model,
+                    company_name=body.company_name.strip(), hiring_manager=body.hiring_manager.strip(),
+                    user_id=user.id, spelling=body.spelling, steps=steps, job_link=job_link, plan=body.plan,
+                    auto_pick=auto, picked=picked, spent=spent,
+                )
+
+            return await answer_soon(user, "tailor", work)
 
     @app.get("/api/jobs/{job_id}")
     async def api_job(job_id: str, user: auth.User = Depends(current_user)):

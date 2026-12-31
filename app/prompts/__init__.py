@@ -384,5 +384,18 @@ def job_facts_user(jd: str) -> str:
     return f"<job_description>\n{jd.strip()}\n</job_description>"
 
 
+def pick_resume_system() -> str:
+    """The automatic pick's rules (app/pipeline/pick_resume.py). Not a tailoring prompt: PROMPT_VERSION does not
+    cover it."""
+    return _read("pick_resume_system.md")
+
+
+def pick_resume_user(jd: str, resumes: Sequence[str]) -> str:
+    """The job post, then each resume's short view (pick_resume.resume_view), numbered from 1."""
+    listed = "\n\n".join(f'<resume number="{number}">\nResume {number}\n{view.strip()}\n</resume>'
+                         for number, view in enumerate(resumes, 1))
+    return f"<job_description>\n{jd.strip()}\n</job_description>\n\n<resumes>\n{listed}\n</resumes>"
+
+
 def retry_suffix(error: str) -> str:
     return f"\n\n{RETRY_MARKER}: {error}\nReturn a corrected JSON object that follows the schema exactly."
