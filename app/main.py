@@ -56,7 +56,7 @@ from .pipeline.fit import saved_resume_pdf, saved_style
 from .pipeline.generate import GenerationFailed
 from .pipeline.job_facts import fill_job_facts, fill_model
 from .pipeline.page_fit import pages_word, refitted_notes
-from .pipeline.pick_resume import Candidate, only_one, pick_resume
+from .pipeline.pick_resume import Candidate, candidate_names, only_one, pick_resume
 from .pipeline.tailor import (
     analysis_terms,
     check_lists,
@@ -1845,8 +1845,9 @@ def create_app(db: Database | None = None, registry: Registry | None = None, rou
         if body.auto_pick:
             if body.plan != "B":
                 raise PlainError(422, AUTO_PICK_PLAN)
-            candidates = [Candidate(entry["id"], entry["filename"], entry["profile"])
-                          for entry in db.list_profiles(user_id=user.id) if plan_b_ready(entry["profile"])]
+            ready = [entry for entry in db.list_profiles(user_id=user.id) if plan_b_ready(entry["profile"])]
+            candidates = [Candidate(entry["id"], name, entry["profile"])  # two resume.docx files: told apart
+                          for entry, name in zip(ready, candidate_names(ready), strict=True)]
             if not candidates:
                 raise PlainError(409, NO_READY_RESUME)
             profile_id, profile = candidates[0].profile_id, candidates[0].profile

@@ -298,6 +298,84 @@ def test_the_pick_prompt_holds_no_name_email_phone_or_link(user_client):
     assert "Senior Data Engineer at Fabrikam" in asked["user"]  # the post
 
 
+def test_the_view_cuts_private_details_only_as_whole_words():
+    """A short town ("CA") or a short name is never cut out of a skill word: "CAD Engineer" and "CATIA" stay, as the
+    town is not sent at all. The name, the email and the links are still taken out where they stand alone."""
+    pick = pick_module()
+    person = Profile(name="Taylor Quinn", contact=CONTACT.model_copy(update={"location": "CA"}), companies=[
+        Company(name="Northwind Labs", job_title="CAD Engineer", start="2020", end="Present",
+                bullets=["Built CAD and CAM tools for CATIA users with Taylor Quinn's team.",
+                         "Wrote the Taylorism guide; ask taylor@example.com or see github.com/taylorquinn today."])])
+    view = pick.resume_view(person)
+    assert "CAD Engineer" in view and "CAD and CAM tools for CATIA users" in view
+    assert "Taylorism" in view
+    for private in ("Taylor Quinn", "taylor@example.com", "github.com"):
+        assert private not in view, private
+
+
+def test_a_choice_that_is_not_its_own_best_score_falls_back(router, registry):
+    """The AI chooses resume 2 but scores resume 1 higher: the line would contradict itself, so the answer is sent
+    back, and when it comes again the word match picks, with the note."""
+    pick = pick_module()
+    script = PickScript(FakeClient(registry.get(DEMO)), {"choice": 2, "reason": "It fits.", "scores": [
+        {"index": 1, "score": 95}, {"index": 2, "score": 10}]})
+    router.overrides[DEMO] = script
+    candidates = [pick.Candidate(1, "data_resume.docx", data_resume()),
+                  pick.Candidate(2, "front_end_resume.docx", front_end_resume())]
+    picked, _ = asyncio.run(pick.pick_resume(router, candidates, POST, DEMO, allow_fallback=False))
+    assert picked.fell_back is True and picked.note == pick.FELL_BACK
+    assert picked.filename == "data_resume.docx"
+    assert len(script.picks) >= 2 and "highest score" in json.dumps(script.picks[-1], default=str)
+    script.answer_with = {"choice": 1, "reason": "It fits.", "scores": [
+        {"index": 1, "score": 95}, {"index": 2, "score": 95}]}  # a tie with the best is fine
+    picked, _ = asyncio.run(pick.pick_resume(router, candidates, POST, DEMO, allow_fallback=False))
+    assert picked.fell_back is False and picked.filename == "data_resume.docx"
+    system = (ROOT / "app/prompts/pick_resume_system.md").read_text(encoding="utf-8")
+    assert "The chosen resume has the highest score." in system
+    assert "do not refer to a resume by its number" in system
+
+
+def test_two_resumes_with_the_same_file_name_are_told_apart(user_client):
+    """Two uploads both called resume.docx: the result line, the scores and History name each one apart, by its top
+    job title and upload time. A file name used once stays as it is."""
+    keep(user_client, data_resume(), "resume.docx")
+    keep(user_client, front_end_resume(), "resume.docx")
+    keep(user_client, other_links(data_resume()), "other.docx")
+    scripted(user_client, {"choice": 2, "reason": "It fits.", "scores": [
+        {"index": 1, "score": 40}, {"index": 2, "score": 74}, {"index": 3, "score": 52}]})
+    run = auto(user_client).json()
+    labels = [row["filename"] for row in run["auto_pick"]["scores"]]
+    assert len(set(labels)) == 3, labels
+    picked = run["auto_pick"]["filename"]
+    assert picked.startswith("resume.docx (Front-End Developer, uploaded ") and picked in labels
+    assert "other.docx" in labels
+    assert any(label.startswith("resume.docx (Senior Data Engineer, uploaded ") for label in labels)
+
+
+def test_the_same_file_name_and_title_still_gives_two_names(user_client):
+    """Two copies of one resume under one file name, uploaded in the same second: still two names."""
+    keep(user_client, data_resume(), "resume.docx")
+    keep(user_client, data_resume(), "resume.docx")
+    scripted(user_client, {"choice": 1, "reason": "It fits.", "scores": [
+        {"index": 1, "score": 80}, {"index": 2, "score": 70}]})
+    labels = [row["filename"] for row in auto(user_client).json()["auto_pick"]["scores"]]
+    assert len(set(labels)) == 2, labels
+
+
+def test_a_resume_saved_with_no_file_name_is_named(client):
+    """A profile saved from the admin's Profile form has no file name: the line calls it "saved profile", as the
+    Tailor page's list does, never "Picked automatically: ."."""
+    keep(client, data_resume(), "")
+    keep(client, front_end_resume(), "front.docx")
+    scripted(client, {"choice": 2, "reason": "It fits.", "scores": [
+        {"index": 1, "score": 10}, {"index": 2, "score": 80}]})
+    run = auto(client).json()
+    assert run["auto_pick"]["filename"] == "saved profile"
+    assert {row["filename"] for row in run["auto_pick"]["scores"]} == {"saved profile", "front.docx"}
+    assert client.get(f"/api/runs/{run['run_id']}/resume.pdf?download=1").status_code == 200
+    assert client.get("/api/downloads").json()["downloads"][0]["picked"] == "saved profile"  # History
+
+
 def test_the_pick_is_a_light_short_call_with_its_own_prompt():
     pick = pick_module()
     assert pick.PICK_MAX_TOKENS == 1500
@@ -371,6 +449,7 @@ def test_history_shows_the_picked_resume(client):
 def test_the_readme_explains_the_automatic_pick():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "**Automatic pick.**" in readme and "None of your resumes is ready" not in readme
+    assert "Links that are not saved on every one of these resumes are left off." in readme
 
 
 # ------------------------------------------------------------------ the Tailor page, run with Node.js
@@ -410,6 +489,7 @@ async function show(c) {
     boxes: $$('#link-rows label').map(label => $$('span', label).map(text)),
     remembered: store.resumeId === undefined ? null : store.resumeId,
     pickNote: $('#pick-note').classList.contains('hidden') ? null : text($('#pick-note')),
+    resumeNote: text($('#resume-note')),
     messages: $('#messages').children.map(text),
   });
   const out = { start: seen() };
@@ -436,6 +516,7 @@ async function show(c) {
 """
 AUTO_OPTION = "Automatic: the AI picks the best resume (Plan B)"
 AUTO_HINT = "The AI reads your resumes next to the job post, picks the best one and tailors it with Plan B."
+LEFT_OFF = "Links that are not saved on every one of these resumes are left off."
 
 
 def listed(resume_id: int, filename: str, profile: Profile) -> dict:
@@ -471,6 +552,10 @@ def test_the_tailor_page_offers_the_automatic_pick_only_with_two_ready_resumes(t
         "remembered": {"resumes": [front, data], "store": {"resumeId": "auto"}, "picked": fell_back, "steps": [
             {"name": "made", "create": True}]},
         "one ready": {"resumes": [data, old], "store": {"resumeId": "auto"}},
+        "same links": {"resumes": [listed(6, "front_end_resume.docx", front_end_resume()), data],
+                       "store": {"resumeId": "auto"}},
+        "same name": {"resumes": [listed(6, "resume.docx", front_end_resume()), listed(5, "resume.docx", data_resume()),
+                                  listed(4, "", data_resume())], "store": {"resumeId": "auto"}},
     }
     seen = node_run(tmp_path, AUTO_HARNESS, TAILOR_PAGE, cases)
 
@@ -491,10 +576,18 @@ def test_the_tailor_page_offers_the_automatic_pick_only_with_two_ready_resumes(t
     assert body[0] == "/api/tailor"
     assert body[1]["auto_pick"] is True and body[1]["plan"] == "B" and body[1].get("profile_id") is None
     assert body[1]["links"] == []  # nothing ticked: no link, as for a resume picked by hand
+    # GitHub and the website are not the same on both resumes: they have no box, and the note says so
+    assert chosen["resumeNote"].startswith("The AI picks from front_end_resume.docx, data_resume.docx. " + LEFT_OFF)
     assert made["pickNote"] == ("Picked automatically: data_resume.docx. It matches the post's Spark and Airflow "
                                 "work. Scores: data_resume.docx 86, front_end_resume.docx 61.")
     one = two["back to one"]  # a resume picked by hand again: Plan A can be pressed again
     assert one["value"] == "6" and one["planA"][1] is False and one["remembered"] == "6"
+
+    same = seen["same links"]["start"]  # every link saved on both: a box for each, and no such sentence
+    assert same["value"] == "auto" and len(same["boxes"]) == 3 and LEFT_OFF not in same["resumeNote"]
+    twins = seen["same name"]["start"]["resumeNote"]  # two resumes with one file name: told apart as the result does
+    assert twins.startswith("The AI picks from resume.docx (Front-End Developer, uploaded 2026-11-20 10:00:00), "
+                            "resume.docx (Senior Data Engineer, uploaded 2026-11-20 10:00:00), saved profile.")
 
     remembered = seen["remembered"]
     assert remembered["start"]["value"] == "auto" and remembered["start"]["hint"] == AUTO_HINT

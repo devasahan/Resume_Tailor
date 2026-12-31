@@ -123,6 +123,7 @@ const SPELLING_HINT = {
 const AUTO = 'auto';
 const AUTO_OPTION = 'Automatic: the AI picks the best resume (Plan B)';
 const AUTO_HINT = 'The AI reads your resumes next to the job post, picks the best one and tailors it with Plan B.';
+const LEFT_OFF = 'Links that are not saved on every one of these resumes are left off.';
 
 function recall() { return recallValue('resumeId'); }  // per account, cleared at logout
 function remember(id) { rememberValue('resumeId', id); }
@@ -135,6 +136,26 @@ function planBReady(r) {
   return jobs.length > 0 && jobs.every(c => (c.job_title || '').trim() && (c.bullets || []).length > 0);
 }
 const candidates = () => resumes.filter(planBReady);  // the resumes the automatic pick chooses from
+// The candidates' names as the result names them (app/pipeline/pick_resume.py candidate_names): the file name, or
+// 'saved profile'; two of the same name also get the top job title and upload time, then a number if still the same
+function candidateNames(list) {
+  const counted = names => names.reduce((m, n) => m.set(n, (m.get(n) || 0) + 1), new Map());
+  const names = list.map(x => x.filename || 'saved profile');
+  const first = counted(names);
+  names.forEach((name, i) => {
+    if (first.get(name) < 2) return;
+    const top = list[i].profile.companies[0];
+    const title = top ? ((top.job_title || '').trim() || (top.name || '').trim()) : '';
+    const when = String(list[i].created_at).slice(0, 19).replace('T', ' ');
+    names[i] = title ? `${name} (${title}, uploaded ${when})` : `${name} (uploaded ${when})`;
+  });
+  const again = counted(names), seen = new Map();
+  return names.map(name => {
+    if (again.get(name) < 2) return name;
+    seen.set(name, (seen.get(name) || 0) + 1);
+    return `${name} #${seen.get(name)}`;
+  });
+}
 function choosePlan(value) {  // Plan B only for a resume that has what it needs; Automatic is always Plan B
   const auto = autoChosen();
   const chosen = resumes.find(x => x.id === chosenId());
@@ -190,9 +211,12 @@ function stopClock() { clearInterval(ticking); ticking = null; }
 function endStep(name, state) { stopClock(); stepState(name, state, $('.state', step(name)).textContent); }
 
 function resumeNote() {
-  if (autoChosen()) {
-    $('#resume-note').replaceChildren(`The AI picks from ${candidates().map(x => x.filename || 'saved profile')
-      .join(', ')} · `, el('a', { href: '/profile', text: 'Manage resumes' }));
+  if (autoChosen()) {  // a link saved on only some candidates gets no box (shownContact), and this says so
+    const shown = shownContact();
+    const saved = (x, kind) => ((x.profile.contact || {})[kind] || '').trim();
+    const dropped = LINKS.some(([kind]) => !shown[kind] && candidates().some(x => saved(x, kind)));
+    $('#resume-note').replaceChildren(`The AI picks from ${candidateNames(candidates()).join(', ')}. `
+      + (dropped ? `${LEFT_OFF} ` : '') + '· ', el('a', { href: '/profile', text: 'Manage resumes' }));
     return;
   }
   const r = resumes.find(x => x.id === chosenId());
@@ -220,7 +244,7 @@ function tickedLinks() {
   } catch (err) { return []; }
 }
 // The links the boxes show: the chosen resume's, or for Automatic the links every candidate has saved, at the same
-// address (the picked resume prints only those that are ticked)
+// address (the picked resume prints only those that are ticked; the resume note says when others are left off)
 function shownContact() {
   if (!autoChosen()) {
     const r = resumes.find(x => x.id === chosenId());

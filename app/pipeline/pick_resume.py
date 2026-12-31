@@ -4,8 +4,9 @@ with Plan B at once (app/main.py api_tailor, inside the run's background job, so
 
 The model sees a short, numbered view of each resume (resume_view): job titles, employers, dates, bullets,
 certifications and schools, never the person's name, contact details or links. When it cannot pick (an error, no
-answer in time, an answer that names no resume in the list), the resume that shares the most words with the post is
-used, with a note (FELL_BACK): the run never fails because the pick did. What the pick spent counts in the run's cost
+answer in time, an answer that names no resume in the list or scores another resume higher than the one it chose,
+even when asked again), the resume that shares the most words with the post is used, with a note (FELL_BACK): the run
+never fails because the pick did. What the pick spent counts in the run's cost
 (tailor.run_tailor's `picked`)."""
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import functools
 import logging
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 
 from ..llm.base import LLMError
@@ -45,7 +47,8 @@ _ADDRESS = re.compile(r"\S+@\S+\.\S+|(?:https?://|www\.)\S+", re.IGNORECASE)
 
 @dataclass(frozen=True)
 class Candidate:
-    """One of the person's resumes that the pick may choose: its id, its file name and what it holds."""
+    """One of the person's resumes that the pick may choose: its id, its name as the result shows it (candidate_names:
+    the file name, told apart from another of the same name) and what it holds."""
     profile_id: int
     filename: str
     profile: Profile
@@ -54,7 +57,7 @@ class Candidate:
 def resume_view(profile: Profile) -> str:
     """The resume as the pick's model reads it: each job's title, employer and dates with its bullets, then the
     certifications and the schools. No name, no contact details and no links: each of those the text still holds (a
-    bullet that names a web address) is taken out."""
+    bullet that names a web address) is taken out, only where it stands as a whole word. The town is never sent."""
     lines: list[str] = []
     for company in profile.companies:
         dates = " - ".join(part for part in (company.start, company.end) if part.strip())
@@ -68,11 +71,32 @@ def resume_view(profile: Profile) -> str:
         lines.append("Education: " + ", ".join(part for part in (degree, edu.school.strip(), edu.end.strip()) if part))
     text = _ADDRESS.sub("", "\n".join(lines))
     contact = profile.contact
-    for private in (profile.name, contact.email, contact.phone, contact.linkedin, contact.github, contact.website,
-                    contact.location):
-        if private.strip():
-            text = text.replace(private.strip(), "")
+    for private in (profile.name, contact.email, contact.phone, contact.linkedin, contact.github, contact.website):
+        if private.strip():  # only where it stands alone: a short name never cuts a skill word ("Al" in "Alteryx")
+            text = re.sub(rf"(?<![\w@./]){re.escape(private.strip())}(?![\w@./])", "", text)
     return text
+
+
+def candidate_names(entries: list[dict]) -> list[str]:
+    """How the pick names each resume (db.list_profiles entries) on the result, in its scores and in History: its file
+    name, "saved profile" when it has none (as the Tailor page's list says). When two candidates have the same name,
+    each also gets its top job title and its upload time ("resume.docx (Data Engineer, uploaded 2026-11-20
+    10:00:00)"), and a number after that when even those are the same. The Tailor page names them the same way."""
+    names = [entry["filename"] or "saved profile" for entry in entries]
+    seen = Counter(names)
+    for i, entry in enumerate(entries):
+        if seen[names[i]] > 1:
+            top = entry["profile"].companies[0] if entry["profile"].companies else None
+            title = (top.job_title.strip() or top.name.strip()) if top else ""
+            when = str(entry["created_at"])[:19].replace("T", " ")
+            names[i] += f" ({title}, uploaded {when})" if title else f" (uploaded {when})"
+    again = Counter(names)
+    count: Counter = Counter()
+    for i, name in enumerate(names):
+        if again[name] > 1:
+            count[name] += 1
+            names[i] = f"{name} #{count[name]}"
+    return names
 
 
 def word_scores(candidates: list[Candidate], jd: str) -> list[int]:
@@ -115,6 +139,9 @@ async def pick_resume(router: Router, candidates: list[Candidate], jd: str, mode
         answer = ResumePick.model_validate(data)
         if not 1 <= answer.choice <= len(candidates):
             raise ValueError(f"choice {answer.choice} names no resume: give a number from 1 to {len(candidates)}")
+        given = {row.index: row.score for row in answer.scores}
+        if answer.choice in given and any(score > given[answer.choice] for score in given.values()):
+            raise ValueError("choice must be the resume with the highest score")
         return answer
 
     try:

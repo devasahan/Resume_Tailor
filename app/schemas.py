@@ -533,8 +533,9 @@ class PickedScore(BaseModel):
 class AutoPick(BaseModel):
     """Which uploaded resume the automatic pick chose for a run (the Tailor page's "Automatic" choice, Item 21), and
     why: the AI's one-sentence reason and every candidate's score. `fell_back`: the AI could not pick (an error, no
-    answer in time, an answer that names no resume), so the resume that shares the most words with the job post was
-    used; `note` then says so, and the scores are that word match's."""
+    answer in time, an answer that names no resume or scores another one higher), so the resume that shares the most
+    words with the job post was used; `note` then says so, and the scores are that word match's. `filename`: the file
+    name, or "saved profile" for none, with the top job title and upload time when two resumes share it."""
     profile_id: int
     filename: str
     reason: str = ""
